@@ -252,9 +252,9 @@ function renderSyncDot() {
 }
 
 // Sin cuenta: aviso fijo arriba en Personas
-// Mudanza (versión 80): la app vive ahora en GitHub Pages. La copia de Cloudflare solo avisa de que se ha mudado.
-const NEW_HOME = 'https://regalos-anuska.github.io';
-const movedCard = () => location.host !== 'regalos-anuska.pages.dev' ? '' : NATIVE
+// Mudanza (versión 80; desde la 82, a Firebase Hosting): la app vive ahora en Firebase. La copia de Cloudflare solo avisa de que se ha mudado.
+const NEW_HOME = 'https://miregalario.web.app';
+const movedCard = () => !['regalos-anuska.pages.dev', 'regalos-anuska.github.io'].includes(location.host) ? '' : NATIVE
   ? `<div class="card" style="border:2px solid var(--gold);background:#fffbea"><b>📦 La app se ha mudado de dirección.</b>
       <div class="small" style="margin:4px 0 8px">Actualiza la app para seguir recibiendo las novedades (no se pierde nada).</div>
       <div class="btn-row"><button class="btn small" data-act="apk-update">⬆️ Actualizar la app</button></div></div>`
@@ -270,7 +270,7 @@ const noAccountCard = () => db.getSession() ? '' : `<div class="card" style="bor
 function welcomeSheet() {
   localStorage.welcomed = '1';
   openSheet({
-    title: '👋 Bienvenida a Regalos', cancelLabel: 'Cerrar',
+    title: '👋 Bienvenida a Mi Regalario', cancelLabel: 'Cerrar',
     body: `<p style="margin-top:0">Para apuntar los regalos de Navidad, Reyes y cumpleaños, con listas de deseos, presupuesto y amigo invisible.</p>
       <p><b>Lo primero, crea tu cuenta</b> (es gratis). Con ella tus datos se guardan en la nube, los ves también en el ordenador y puedes compartir con la familia.</p>
       <div class="btn-row"><button type="button" class="btn" id="wcAccount">✉️ Crear cuenta con mi correo</button></div>
@@ -375,7 +375,7 @@ function wishRow(w) {
 function wishSection(p) {
   const ws = wishesOf(p.id);
   if (!ws.length) return `<h2 id="wishes">⭐ Lista de deseos</h2>
-    <div class="card muted small">Aún está vacía. Aquí irán las ideas por revisar: desde WhatsApp, comparte con <b>Regalos</b> un chat exportado, una foto o un enlace y elige <b>⭐ Añadir a su lista de deseos</b>. O copia varios mensajes en WhatsApp y pégalos aquí:</div>
+    <div class="card muted small">Aún está vacía. Aquí irán las ideas por revisar: desde WhatsApp, comparte con <b>Mi Regalario</b> un chat exportado, una foto o un enlace y elige <b>⭐ Añadir a su lista de deseos</b>. O copia varios mensajes en WhatsApp y pégalos aquí:</div>
     <button class="btn secondary small" data-act="paste-chat" data-id="${p.id}" style="margin-bottom:8px">📋 Pegar mensajes de WhatsApp</button>
     <button class="btn secondary small" data-act="chat-file" data-id="${p.id}" style="margin-bottom:8px">📂 Abrir chat exportado</button>`;
   const pend = ws.filter(w => w.status === 'pending'), gift = ws.filter(w => w.status === 'gift'), disc = ws.filter(w => w.status === 'discarded');
@@ -845,7 +845,7 @@ function showGroup(gid) {
   const paidBy = u => sum(boughtGs.filter(g => g.payer === u).map(g => num(g.price)));
   const balance = u => paidBy(u) - share;
   const l = glinkOf(gid);
-  const msg = `Te invito a compartir los regalos de ${info.person_name} (${info.event_name}) en la app Regalos 🎁\n👉 Pulsa aquí para unirte: ${codeLink('unirse', info.code)}\n\nO a mano, código: ${info.code}\n(En la app: Eventos → 🤝 Unirme con un código.)`;
+  const msg = `Te invito a compartir los regalos de ${info.person_name} (${info.event_name}) en la app Mi Regalario 🎁\n👉 Pulsa aquí para unirte: ${codeLink('unirse', info.code)}\n\nO a mano, código: ${info.code}\n(En la app: Eventos → 🤝 Unirme con un código.)`;
   openSheet({
     title: '🤝 Compartido', cancelLabel: 'Cerrar',
     body: `
@@ -904,8 +904,10 @@ function showGroup(gid) {
 // Guía (PDF) y .apk: van en la carpeta descargas/ de la web. En la app Android se abren en el navegador
 // (la app no muestra PDF ni instala por sí misma); con un .apk anterior a la 1.8, se copia el enlace.
 const DL = `${location.origin}/descargas/`;
+// El .apk se descarga de GitHub: el plan gratis de Firebase no deja alojar archivos «ejecutables»
+const APK_URL = 'https://regalos-anuska.github.io/descargas/Regalos.apk';
 // Fecha de la guía: va en su enlace para que los móviles no enseñen una copia antigua. Cambiarla al rehacer la guía.
-const GUIDE = DL + 'guia.pdf?v=20261129b';
+const GUIDE = DL + 'guia.pdf?v=20261129c';
 async function openExternal(url) {
   if (!NATIVE) return window.open(url, '_blank');
   try { await nativeCall('ShareIn', 'openExternal', { url }); }
@@ -947,9 +949,9 @@ function newPasswordForm(fromEmail) {
 
 // 🎁 Novedades: se enseñan una vez al abrir cuando hay algo nuevo desde la última vez (localStorage.newsSeen).
 // Al cambiar la app con algo que se note, añadir una entrada arriba con el número de versión nuevo.
-const WEB_V = 80;
+const WEB_V = 82;
 const NEWS = [
-  [80, ['📦 La app tiene dirección nueva: regalos-anuska.github.io (la anterior dejaba de funcionar durante los partidos de fútbol).']],
+  [82, ['🎁 La app ahora se llama Mi Regalario y tiene dirección nueva: miregalario.web.app (la anterior dejaba de funcionar durante los partidos de fútbol).']],
   [77, ['📤 «Invitar a alguien» (en Ajustes) manda una imagen con lo mejor de la app y, debajo, los enlaces para descargarla.']],
   [71, ['📋 La ubicación de la tienda también se puede guardar sin estar allí: pegando el enlace de Google Maps o buscándola por su nombre.',
         '💰 El rango de precio se escribe en dos casillas: «Desde … hasta …».']],
@@ -1002,12 +1004,12 @@ const apkChanges = () => (apkState.latest?.changes || []).filter(c => !apkState.
 async function apkUpdate() {
   toast('Descargando la versión nueva…', 4000);
   try {
-    const r = await nativeCall('ShareIn', 'installApk', { url: DL + 'Regalos.apk' });
+    const r = await nativeCall('ShareIn', 'installApk', { url: APK_URL });
     if (r?.needsPermission) alert('Android pide permiso para que Regalos pueda instalar su actualización.\n\nActiva «Permitir de esta fuente» en la pantalla que se ha abierto, vuelve aquí y pulsa otra vez «Actualizar».');
   } catch (e) {
     // .apk anterior al 1.9 (sin instalador propio) o fallo: se descarga con el navegador
     if (!/not implemented|no implementado|is not implemented/i.test(e?.message || '')) toast(e?.message || 'No se ha podido descargar', 4000);
-    openExternal(DL + 'Regalos.apk');
+    openExternal(APK_URL);
   }
 }
 
@@ -1015,9 +1017,9 @@ async function apkUpdate() {
 // App Android: ShareIn.shareFile (.apk 2.5; con uno anterior, solo el texto). Navegador del móvil: menú de compartir.
 // Ordenador (si no deja compartir imágenes): se descarga el flyer, se copia el texto y se explica qué hacer.
 async function inviteApp() {
-  const msg = `🎁 Te recomiendo la app Regalos 👆
+  const msg = `🎁 Te recomiendo la app Mi Regalario 👆
 
-📲 Android: ${DL}Regalos.apk
+📲 Android: ${APK_URL}
 🍏 iPhone u ordenador: ${location.origin}/
 📘 Guía: ${GUIDE}`;
   const textOnly = () => window.open('https://wa.me/?text=' + encodeURIComponent(msg), '_blank');
@@ -1543,7 +1545,7 @@ async function shareMyList() {
 
 function showMyListShare() {
   const m = listInfo.mine, fs = listInfo.followers || [];
-  const msg = `Te comparto mi lista de deseos de la app Regalos ⭐\n👉 Pulsa aquí para verla: ${codeLink('lista', m.code)}\n\nO a mano, código: ${m.code}\n(En la app: Listas → 🔗 Abrir una lista con un código.)`;
+  const msg = `Te comparto mi lista de deseos de la app Mi Regalario ⭐\n👉 Pulsa aquí para verla: ${codeLink('lista', m.code)}\n\nO a mano, código: ${m.code}\n(En la app: Listas → 🔗 Abrir una lista con un código.)`;
   openSheet({
     title: '⭐ Compartir mi lista', cancelLabel: 'Cerrar',
     body: `
@@ -2588,14 +2590,14 @@ function viewAjustes() {
   </div>
 
   ${NATIVE ? `<h2>📤 Compartir con la app</h2>
-  <div class="card small">Desde WhatsApp, Contactos o una tienda, pulsa <b>Compartir → Regalos</b> para enviar fotos de cartas, enlaces o contactos.</div>` : `
+  <div class="card small">Desde WhatsApp, Contactos o una tienda, pulsa <b>Compartir → Mi Regalario</b> para enviar fotos de cartas, enlaces o contactos.</div>` : `
   <h2>📱 Instalar en el móvil</h2>
   <div class="card small">
-    En Chrome, abre el menú <b>⋮</b> y elige <b>Añadir a pantalla de inicio</b> → <b>Instalar</b>. Así aparecerá como una app más, y desde WhatsApp podrás <b>Compartir → Regalos</b> para enviarle fotos de cartas o enlaces de tiendas.
+    En Chrome, abre el menú <b>⋮</b> y elige <b>Añadir a pantalla de inicio</b> → <b>Instalar</b>. Así aparecerá como una app más, y desde WhatsApp podrás <b>Compartir → Mi Regalario</b> para enviarle fotos de cartas o enlaces de tiendas.
   </div>`}
   <label class="check" style="margin:18px 4px 6px"><input type="checkbox" data-act="toggle-log" ${localStorage.showLog ? 'checked' : ''}> <span class="small">🔧 Mostrar el registro (para buscar fallos)</span></label>
   ${localStorage.showLog ? `<div class="card small" style="white-space:pre-wrap;word-break:break-word;font-family:monospace">${esc(JSON.parse(localStorage.diag || '[]').join('\n')) || 'Vacío'}</div>` : ''}
-  <p class="muted small" style="text-align:center;margin-top:20px">Regalos de Navidad · versión 81</p>`;
+  <p class="muted small" style="text-align:center;margin-top:20px">Mi Regalario · versión 83</p>`;
 }
 
 // ---------- Hoja (formularios) ----------
@@ -4458,7 +4460,7 @@ document.addEventListener('click', async e => {
     case 'notice-open': await openNotice(id); break;
     case 'notice-amigo': closeSheet(); go('amigo', id); break;
     case 'open-guide': openExternal(GUIDE); break;
-    case 'get-apk': openExternal(DL + 'Regalos.apk'); break;
+    case 'get-apk': openExternal(APK_URL); break;
     case 'invite-app': inviteApp(); break;
     case 'star': { const w = db.items.get(id), n = +el.dataset.n; await db.save({ ...w, stars: (+w.stars || 0) === n ? 0 : n }); break; }
     case 'gone-amigo-del': { const e = db.items.get(id); if (e && confirm(`¿Borrar «${e.name}»?`)) { await removeEvent(e); go('eventos'); toast('Evento borrado'); } break; }

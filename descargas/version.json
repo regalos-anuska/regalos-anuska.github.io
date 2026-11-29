@@ -1,12 +1,12 @@
 {
-  "versionCode": 17,
-  "versionName": "2.6",
+  "versionCode": 18,
+  "versionName": "2.7",
   "changes": [
     {
-      "code": 17,
-      "name": "2.6",
+      "code": 18,
+      "name": "2.7",
       "items": [
-        "Nueva dirección de la app (regalos-anuska.github.io): ya no se queda sin cargar durante los partidos de fútbol"
+        "Ahora se llama Mi Regalario y tiene dirección nueva (miregalario.web.app): ya no se queda sin cargar durante los partidos de fútbol"
       ]
     },
     {

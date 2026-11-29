@@ -1,6 +1,6 @@
 {
-  "name": "Regalos de Navidad",
-  "short_name": "Regalos",
+  "name": "Mi Regalario",
+  "short_name": "Mi Regalario",
   "description": "Lista de regalos, presupuestos, cartas y encargos de Navidad y Reyes",
   "lang": "es",
   "start_url": "./",

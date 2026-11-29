@@ -113,7 +113,7 @@ const av = (p, cls = '') => p.photo ? `<img class="av ${cls}" src="${esc(p.photo
 const fmtDate = d => d ? new Date(d + 'T12:00').toLocaleDateString('es-ES', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }) : '';
 const eur = n => (+n).toLocaleString('es-ES', { style: 'currency', currency: 'EUR', maximumFractionDigits: +n % 1 ? 2 : 0 });
 
-// Si este navegador tiene abierta la app Regalos con una cuenta, se usa (así se crea el evento en la app)
+// Si este navegador tiene abierta la app Mi Regalario con una cuenta, se usa (así se crea el evento en la app)
 async function accessToken() {
   let s; try { s = JSON.parse(localStorage.sbSession || 'null'); } catch { s = null; }
   if (!s) return null;
@@ -179,7 +179,7 @@ async function load() {
   const sv = saved();
   if (sv && (sv.round || 1) < (S.round || 1)) { localStorage.removeItem(store); oldResult = true; }
   header();
-  if (logged) $('#sub').insertAdjacentHTML('afterend', '<div style="margin-top:12px"><a href="./" style="color:#fff;font-size:.9rem">← Volver a la app Regalos</a></div>');
+  if (logged) $('#sub').insertAdjacentHTML('afterend', '<div style="margin-top:12px"><a href="./" style="color:#fff;font-size:.9rem">← Volver a la app Mi Regalario</a></div>');
   if (!S.drawn) return show(`${descCard()}<div class="card center">⏳ El sorteo todavía no se ha hecho.<br><span class="muted small">Vuelve a abrir el enlace más adelante.</span></div>`);
   // ¿Sigue valiendo el nombre guardado en este móvil? (quien organiza puede haberlo liberado)
   const sv0 = saved();
@@ -280,7 +280,7 @@ function result(m, res) {
       ? `<div class="tip">✅ <b>Tu equivocación ya está arreglada.</b> Antes elegiste el nombre de «${esc(res.mistake.wrong)}» por error; ahora te toca regalar a <b>${esc(res.name)}</b>, que es lo mismo que viste entonces. ¡No le cuentes nada a nadie!</div>`
       : `<div class="warn card small" style="margin-top:14px">⚠️ <b>Ojo:</b> antes elegiste por error el nombre de «${esc(res.mistake.wrong)}». <b>Lo que viste entonces NO es tu amigo invisible:</b> el tuyo es <b>${esc(res.name)}</b>. Y guarda el secreto de lo otro 🤫</div>`) : ''}
     <div class="tip">🤫 ¡Es secreto! Si cambias de móvil o borras los datos del navegador, pide a quien organiza que libere tu nombre y vuelve a abrir este enlace: te saldrá la misma persona.</div>
-    ${logged ? '<div class="tip">🎄 Como tienes la app Regalos, se añadirá sola a tus eventos con su presupuesto.</div>' : ''}
+    ${logged ? '<div class="tip">🎄 Como tienes la app Mi Regalario, se añadirá sola a tus eventos con su presupuesto.</div>' : ''}
     <button class="btn sec" id="again" style="margin-top:16px">Volver</button>
     <div class="small muted" style="margin-top:10px">¿Te has equivocado de nombre? <button class="link" id="ntBtn">📨 Avisar a quien organiza</button></div></div>${descCard()}${appCard()}`);
   $('#ntBtn').onclick = () => notifyForm('error', null, m.id);
@@ -293,12 +293,12 @@ function result(m, res) {
   }
 }
 
-// Invitación a la app Regalos (no se enseña si ya se está dentro de la app)
+// Invitación a la app Mi Regalario (no se enseña si ya se está dentro de la app)
 const appCard = () => window.Capacitor ? '' : `<div class="card appcard small">
   <div style="font-size:1.6rem">🎁</div><b>¿Te gustaría organizar tus regalos?</b>
-  <div class="muted" style="margin:4px 0 6px">La app Regalos es gratis: listas de deseos, presupuesto por persona, regalos entre varios… y con ella el amigo invisible se apunta solo en tus eventos.</div>
-  ${/Android/i.test(navigator.userAgent) ? `<a href="descargas/Regalos.apk" download>📲 Instalar la app</a>` : `<a href="./">🌐 Abrir la app</a>`}
-  <a href="descargas/guia.pdf?v=20261129b" target="_blank">📘 Guía rápida</a>
+  <div class="muted" style="margin:4px 0 6px">La app Mi Regalario es gratis: listas de deseos, presupuesto por persona, regalos entre varios… y con ella el amigo invisible se apunta solo en tus eventos.</div>
+  ${/Android/i.test(navigator.userAgent) ? `<a href="https://regalos-anuska.github.io/descargas/Regalos.apk" download>📲 Instalar la app</a>` : `<a href="./">🌐 Abrir la app</a>`}
+  <a href="descargas/guia.pdf?v=20261129c" target="_blank">📘 Guía rápida</a>
   ${/Android/i.test(navigator.userAgent) ? '<div class="muted" style="margin-top:8px">Pulsa Descargar cuando lo pregunte y luego Abrir. Si avisa de origen desconocido, Ajustes → Permitir.</div>' : '<div class="muted" style="margin-top:8px">En iPhone, para tenerla como una app: abre la dirección en Safari → botón Compartir → «Añadir a pantalla de inicio».</div>'}
   <div style="margin-top:10px;padding-top:10px;border-top:1px solid var(--line)">
     <div class="muted">${/Android/i.test(navigator.userAgent) ? 'También puedes usarla sin instalar nada, desde el navegador (y en el ordenador o el iPhone):' : 'Funciona desde el navegador, sin instalar nada. La dirección es:'}</div>
