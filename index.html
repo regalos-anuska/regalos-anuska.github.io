@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#1f4d3a">
+  <title>Regalos de Navidad</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/icon-192.png">
+  <link rel="apple-touch-icon" href="icons/icon-192.png">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="top">
+    <button class="icon-btn" id="back" hidden aria-label="Volver">‹</button>
+    <h1 id="title">Regalos</h1>
+    <button class="bell" id="bell" title="Avisos" aria-label="Avisos">🔔<span class="bell-n" id="bellN" hidden></span></button>
+    <button class="sync-dot" id="syncDot" title="Sincronización" aria-label="Sincronización"></button>
+  </header>
+
+  <main id="view"></main>
+
+  <button class="fab" id="fab" aria-label="Añadir">+</button>
+
+  <nav class="bottom">
+    <button data-nav="personas"><span>👪</span>Personas</button>
+    <button data-nav="eventos"><span>📅</span>Eventos</button>
+    <button data-nav="regalos"><span>🎁</span>Regalos</button>
+    <button data-nav="listas"><span>⭐</span>Listas</button>
+    <button data-nav="cuentas"><span>💶</span>Cuentas</button>
+    <button data-nav="ajustes"><span>⚙️</span>Ajustes</button>
+  </nav>
+
+  <dialog id="sheet"><div id="sheetBody"></div></dialog>
+  <div id="toast" class="toast" hidden></div>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>

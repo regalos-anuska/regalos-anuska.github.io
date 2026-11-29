@@ -1,0 +1,4575 @@
+import * as db from './db.js';
+import { CONFIG } from './config.js';
+
+// ---------- Utilidades ----------
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const eurFmt = new Intl.NumberFormat('es-ES', { style: 'currency', currency: 'EUR' });
+const eur = n => eurFmt.format(n || 0);
+// Precio fijo o aproximado entre dos cifras («20-30», «20 a 30», «entre 20 y 30»).
+// Con rango se guardan priceMin/priceMax y en price el punto medio (es lo que cuentan los totales).
+const isRange = x => x?.priceMax != null && x?.priceMin != null && +x.priceMax !== +x.priceMin;
+const priceTxt = x => isRange(x) ? `${eurFmt.format(x.priceMin).replace(/\s?€$/, '')}–${eur(x.priceMax)}` : eur(num(x.price));
+const hasPrice = x => isRange(x) || (x?.price !== null && x?.price !== undefined && x?.price !== '');
+const priceVal = x => isRange(x) ? `${String(x.priceMin).replace('.', ',')}-${String(x.priceMax).replace('.', ',')}` : (x?.price ?? '');
+function parsePrice(s) {
+  s = String(s ?? '').trim().replace(/€/g, '');
+  if (!s) return { price: null, priceMin: null, priceMax: null };
+  const m = s.match(/^(?:entre\s+)?(\d+(?:[.,]\d+)?)\s*(?:-|–|a|y|hasta)\s*(\d+(?:[.,]\d+)?)$/i);
+  if (m) {
+    let [a, b] = [num(m[1]), num(m[2])]; if (a > b) [a, b] = [b, a];
+    if (a !== b) return { price: Math.round((a + b) / 2 * 100) / 100, priceMin: a, priceMax: b };
+    return { price: a, priceMin: null, priceMax: null };
+  }
+  if (!/^\d+(?:[.,]\d+)?$/.test(s)) throw new Error('Precio no válido. Escribe un número (25) o un rango (20-30).');
+  return { price: num(s), priceMin: null, priceMax: null };
+}
+// Al pasar un regalo de idea a comprado: ¿a qué precio? (si era fijo, se propone ese). Devuelve null si se cancela.
+// Ventana propia (no prompt): en la app Android el prompt no muestra el valor propuesto.
+function askBoughtPrice(g) {
+  return new Promise(res => {
+    const sug = isRange(g) || !hasPrice(g) ? '' : String(g.price).replace('.', ',');
+    const d = document.createElement('dialog');
+    d.className = 'mini-dialog';
+    d.innerHTML = `<form>
+      <p style="margin-top:0"><b>¿A qué precio has comprado «${esc(g.title)}»?</b>${isRange(g) ? `<br><span class="muted small">Lo tenías apuntado a ${priceTxt(g)}</span>` : ''}</p>
+      <input name="p" inputmode="decimal" value="${esc(sug)}" placeholder="Ej: 25,90" autocomplete="off" style="width:100%;font-size:1.2rem">
+      <p class="small" id="mdErr" style="color:var(--red);min-height:1em;margin:6px 0"></p>
+      <div class="btn-row"><button type="button" class="btn secondary" data-x>Cancelar</button><button class="btn">Guardar</button></div></form>`;
+    document.body.append(d);
+    let out = null;
+    const f = d.querySelector('form'), inp = f.p;
+    f.onsubmit = e => {
+      e.preventDefault();
+      let p; try { p = parsePrice(inp.value); } catch (err) { d.querySelector('#mdErr').textContent = err.message; return; }
+      if (p.price === null || p.priceMax != null) { d.querySelector('#mdErr').textContent = 'Escribe el precio exacto al que lo has comprado.'; return; }
+      out = p; d.close();
+    };
+    d.querySelector('[data-x]').onclick = () => d.close();
+    d.addEventListener('close', () => { d.remove(); res(out); });
+    d.showModal();
+    setTimeout(() => { inp.focus(); inp.select(); }, 50);
+  });
+}
+// Estrellas de «Mis deseos»: cuánto lo deseo (1 a 5). Tocables en mi lista; solo se ven en las listas ajenas.
+const starsHtml = w => {
+  const n = +w.stars || 0, mine = isMyWish(w);
+  if (!mine && !n) return '';
+  return `<div class="stars${mine ? '' : ' ro'}" title="${n ? n + ' de 5' : 'Toca para decir cuánto lo deseas'}">${[1, 2, 3, 4, 5].map(k =>
+    mine ? `<button type="button" class="${k <= n ? 'on' : ''}" data-act="star" data-id="${w.id}" data-n="${k}" aria-label="${k} estrellas">★</button>` : `<span class="${k <= n ? 'on' : ''}">★</span>`).join('')}</div>`;
+};
+const num = v => { const n = parseFloat(String(v ?? '').replace(',', '.')); return isNaN(n) ? 0 : n; };
+const sum = arr => arr.reduce((a, b) => a + b, 0);
+
+const STATUS = [
+  ['idea', 'Idea', '💡'],
+  ['pedido', 'Pedido', '📦'],
+  ['casa', 'En casa', '🏠'],
+  ['envuelto', 'Envuelto', '🎀'],
+  ['entregado', 'Entregado', '✅'],
+];
+const statusOf = k => STATUS.find(s => s[0] === k) || STATUS[0];
+// Orden por estado (idea → pedido → en casa → envuelto → entregado), y dentro, por nombre
+const statusIdx = g => Math.max(0, STATUS.findIndex(s => s[0] === (g.status || 'idea')));
+const byStatus = (a, b) => statusIdx(a) - statusIdx(b) || (a.title || '').localeCompare(b.title || '', 'es');
+const sortByStatus = () => localStorage.giftSort === 'status';
+const sortChip = () => `<button class="chip ${sortByStatus() ? 'on' : ''}" data-act="gift-sort">↕ Ordenar por estado</button>`;
+const OCAS = [
+  ['nochebuena', 'Nochebuena', '🎄'],
+  ['reyes', 'Reyes', '👑'],
+  ['', 'Sin decidir', '❔'],
+];
+const ocasOf = k => OCAS.find(o => o[0] === (k || '')) || OCAS[2]; // solo para pasar los datos antiguos a eventos
+
+// ---------- Eventos (Nochebuena, Reyes, cumpleaños…) ----------
+// { kind:'event', name, date:'AAAA-MM-DD', icon, people:[personId], budgets:{ personId: € } }
+// Cada regalo y cada dinero de la familia lleva eventId ('' = sin evento).
+const EV_ICONS = ['🎄', '👑', '🎂', '🎉', '🥳', '💝', '💍', '🎓', '👶', '🏠', '🎃', '🎁'];
+const events = () => db.list('event').sort((a, b) => (a.date || '9999').localeCompare(b.date || '9999') || (a.name || '').localeCompare(b.name || '', 'es'));
+const eventOf = id => { const e = id ? db.items.get(id) : null; return e && !e.deleted && e.kind === 'event' ? e : null; };
+const todayISO = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+// Un evento pasa a «pasado» un mes después de su fecha
+const isPast = ev => !!ev?.date && ev.date < new Date(Date.now() - 30 * 864e5).toISOString().slice(0, 10);
+const activeEvents = () => events().filter(e => !isPast(e));
+// Los totales generales cuentan solo los eventos cercanos (pasados no, y los de dentro de más de 4 meses tampoco)
+const isSoon = ev => !isPast(ev) && (!ev.date || ev.date <= new Date(Date.now() + 120 * 864e5).toISOString().slice(0, 10));
+const soonEvents = () => activeEvents().filter(isSoon);
+const inEvent = (ev, pid) => (ev?.people || []).includes(pid);
+const evName = ev => ev ? `${ev.icon || '📅'} ${ev.name}` : '❔ Sin evento';
+// Evento propuesto para un regalo nuevo: el próximo en el que está esa persona
+const defaultEvent = pid => (pid && activeEvents().find(e => inEvent(e, pid))) || null;
+// ¿Cuenta este regalo/dinero? evId = un evento concreto; sin evId = los próximos (y los que no tienen evento)
+function inScope(x, evId) {
+  if (evId) return x.eventId === evId;
+  const e = eventOf(x.eventId);
+  return !e || isSoon(e);
+}
+
+const isMine = g => { const x = (g.giver || '').trim().toLowerCase(); return !x || x === 'yo'; };
+const giverName = g => isMine(g) ? 'Yo' : g.giver.trim();
+const people = () => db.list('person').sort((a, b) => a.name.localeCompare(b.name, 'es'));
+// Un regalo compartido (groupId) no guarda persona ni evento: cada cuenta los toma de su 'glink'
+const viewGift = g => {
+  if (!g?.groupId) return g;
+  const l = db.list('glink').find(x => x.groupId === g.groupId);
+  return { ...g, personId: l?.personId || '', eventId: l?.eventId || '', _map: ['personId', 'eventId'] };
+};
+const gifts = () => db.list('gift').map(viewGift);
+const person = id => { const p = db.items.get(id); return p && !p.deleted ? p : null; };
+// ¿Estamos dentro de la app de Android?
+const CAP = window.Capacitor;
+const NATIVE = !!(CAP && CAP.isNativePlatform && CAP.isNativePlatform());
+// Móvil o tablet (pantalla táctil): ahí tiene sentido el botón de la cámara
+const TOUCH = NATIVE || (typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches);
+// Leer tiendas: la app Android lo hace sola; en el navegador, con el «lector de tiendas» (lector-tiendas-worker.js)
+const READER = (CONFIG.reader || '').replace(/\/+$/, '');
+const CAN_READ = NATIVE || !!READER;
+const nativeCall = (plugin, method, opts = {}) =>
+  CAP.Plugins?.[plugin]?.[method] ? CAP.Plugins[plugin][method](opts) : CAP.nativePromise(plugin, method, opts);
+
+function toast(msg, ms = 2200) {
+  const t = $('#toast'); t.textContent = msg; t.hidden = false;
+  clearTimeout(toast.t); toast.t = setTimeout(() => t.hidden = true, ms);
+}
+
+function color(s) { let h = 0; for (const c of s) h = (h * 31 + c.charCodeAt(0)) % 360; return `hsl(${h} 42% 42%)`; }
+function avatar(p, cls = '') {
+  if (p?.photo) return `<img class="avatar ${cls}" src="${p.photo}" alt="">`;
+  const name = p?.name || '?';
+  const ini = name.split(/\s+/).filter(Boolean).map(w => w[0]).slice(0, 2).join('').toUpperCase();
+  return `<div class="avatar ${cls}" style="background:${color(name)}">${esc(ini)}</div>`;
+}
+
+// Reduce una foto para que ocupe poco (y se sincronice rápido)
+async function toDataURL(blob, max = 800, q = 0.72) {
+  let src, w, h;
+  try { src = await createImageBitmap(blob); w = src.width; h = src.height; }
+  catch {
+    src = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = URL.createObjectURL(blob); });
+    w = src.naturalWidth; h = src.naturalHeight;
+  }
+  const s = Math.min(1, max / Math.max(w, h));
+  const c = document.createElement('canvas');
+  c.width = Math.round(w * s); c.height = Math.round(h * s);
+  const ctx = c.getContext('2d');
+  ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height);
+  ctx.drawImage(src, 0, 0, c.width, c.height);
+  return c.toDataURL('image/jpeg', q);
+}
+
+// Un regalo en estado "Idea" todavía no está comprado: no cuenta como gasto
+const isIdea = g => (g.status || 'idea') === 'idea';
+const bought = g => !isIdea(g);
+
+// Dinero que da la familia para los regalos de alguien: { kind:'money', personId, from, expected, received }
+// Mientras no se ha recibido cuenta lo previsto; cuando se rellena lo recibido, cuenta lo recibido.
+const moneys = () => db.list('money');
+const moneyOf = pid => moneys().filter(m => m.personId === pid).sort((a, b) => (a.from || '').localeCompare(b.from || '', 'es'));
+const isReceived = m => m.received !== null && m.received !== undefined && m.received !== '';
+const moneyAmount = m => isReceived(m) ? num(m.received) : num(m.expected);
+
+function personStats(pid, evId = null) {
+  const gs = gifts().filter(g => g.personId === pid && inScope(g, evId));
+  const boughtSum = sum(gs.filter(g => isMine(g) && bought(g)).map(myCost));
+  const ideas = sum(gs.filter(g => isMine(g) && isIdea(g)).map(myCost));
+  const others = sum(gs.filter(g => !isMine(g) && bought(g)).map(g => num(g.price)));
+  const ms = moneyOf(pid).filter(m => inScope(m, evId));
+  const family = sum(ms.map(moneyAmount));
+  const evs = evId ? [eventOf(evId)].filter(Boolean) : soonEvents();
+  const budget = sum(evs.map(e => num(e.budgets?.[pid])));
+  // spent = lo que sale de tu bolsillo: lo comprado menos lo que pone la familia (nunca menos de 0).
+  // Si la familia pone más de lo comprado, lo que sobra (famLeft) queda para sus próximos regalos.
+  const famUsed = Math.min(family, boughtSum);
+  return { gs, spent: boughtSum - famUsed, bought: boughtSum, family, famUsed, famLeft: family - famUsed, ms, ideas, others, budget };
+}
+const famLeftNote = st => st.famLeft ? `💶 te quedan ${eur(st.famLeft)} de la familia para sus regalos` : '';
+const familyNote = st => st.family ? `<div class="muted small" style="margin-top:4px">${st.famUsed ? `🛍 Comprado ${eur(st.bought)} − 💶 familia ${eur(st.famUsed)}${st.ms.some(m => !isReceived(m)) ? ' (previsto)' : ''} = <b>tu parte ${eur(st.spent)}</b>` : ''}${st.famUsed && st.famLeft ? '<br>' : ''}${famLeftNote(st)}</div>` : '';
+
+// Barra de presupuesto: verde = gastado; rayado claro = lo que sumarían las ideas
+function budgetBar(spent, budget, ideas = 0) {
+  if (!budget) return '';
+  spent = Math.max(0, spent);
+  const pct = Math.min(100, spent / budget * 100);
+  const pctI = Math.min(100 - pct, ideas / budget * 100);
+  return `<div class="bar ${spent > budget ? 'over' : ''}"><i style="width:${pct}%"></i><i class="ideas" style="width:${pctI}%"></i></div>`;
+}
+
+// ---------- Estado de la pantalla ----------
+// personId: en la vista 'persona' es la persona; en la vista 'evento', el evento
+const ui = { view: 'personas', personId: null, fStatus: '', fEvent: 'next', cEvent: '', fPerson: '', search: '', showDiscarded: false };
+
+function go(view, personId = null, push = true) {
+  ui.view = view; ui.personId = personId;
+  ui.hl = null;
+  if (view === 'lista' && personId && personId !== 'me') takeListHighlights(personId);
+  if (push) history.pushState({ view, personId }, '');
+  render();
+  window.scrollTo(0, 0);
+}
+window.addEventListener('popstate', e => {
+  const s = e.state || { view: 'personas' };
+  ui.view = s.view; ui.personId = s.personId; ui.hl = null;
+  if (ui.view === 'lista' && ui.personId && ui.personId !== 'me') takeListHighlights(ui.personId);
+  render();
+});
+
+// ---------- Pintado ----------
+function render() {
+  const titles = { personas: 'Personas', eventos: 'Eventos', regalos: 'Regalos', listas: 'Listas', cuentas: 'Cuentas y encargos', ajustes: 'Ajustes' };
+  const p = ui.view === 'persona' ? person(ui.personId) : null;
+  const ev = ui.view === 'evento' ? eventOf(ui.personId) : null;
+  if (ui.view === 'persona' && !p) ui.view = 'personas';
+  if (ui.view === 'evento' && !ev) ui.view = 'eventos';
+  // Vista 'lista': personId = 'me' (mi lista) o el id de una lista que me han compartido
+  const lst = ui.view === 'lista' ? (ui.personId === 'me' ? 'me' : listInfo.lists?.[ui.personId]) : null;
+  if (ui.view === 'lista' && !lst) ui.view = 'listas';
+  const ss = ui.view === 'amigo' ? ssOf(ui.personId) : null;
+  if (ui.view === 'amigo' && !ss) ui.view = 'eventos';
+  $('#title').textContent = p ? p.name : ev ? evName(ev) : lst === 'me' ? '⭐ Mis deseos' : lst ? 'Lista de ' + (lst.owner_name || '¿?') : ss ? '🎅 ' + ss.name : titles[ui.view];
+  $('#back').hidden = !p && !ev && !lst && !ss;
+  $('#fab').hidden = ui.view === 'ajustes' || !!(lst && lst !== 'me') || !!ss;
+  const tab = { persona: 'personas', evento: 'eventos', lista: 'listas', amigo: 'eventos' }[ui.view] || ui.view;
+  document.querySelectorAll('[data-nav]').forEach(b => b.classList.toggle('active', b.dataset.nav === tab));
+  const v = $('#view');
+  if (ui.view === 'personas') v.innerHTML = movedCard() + noAccountCard() + viewPersonas();
+  else if (ui.view === 'persona') v.innerHTML = viewPersona(p);
+  else if (ui.view === 'eventos') { v.innerHTML = viewEventos() + amigoSection(); setTimeout(() => refreshAmigo(), 0); }
+  else if (ui.view === 'amigo') { v.innerHTML = viewAmigo(ss); setTimeout(() => refreshAmigo(), 0); }
+  else if (ui.view === 'evento') v.innerHTML = viewEvento(ev);
+  else if (ui.view === 'regalos') { v.innerHTML = viewRegalos(); renderGiftList(); }
+  else if (ui.view === 'listas') v.innerHTML = viewListas();
+  else if (ui.view === 'lista') { v.innerHTML = lst === 'me' ? viewMyList() : viewOtherList(lst); if (lst !== 'me') paintListHighlights(); }
+  else if (ui.view === 'cuentas') v.innerHTML = viewCuentas();
+  else if (ui.view === 'ajustes') v.innerHTML = viewAjustes();
+  renderSyncDot();
+  renderBell();
+}
+
+function renderSyncDot() {
+  const d = $('#syncDot');
+  d.className = 'sync-dot ' + ({ ok: 'ok', busy: 'busy', error: 'error' }[db.syncState.status] || '');
+  d.title = db.syncState.status === 'error' ? db.syncState.message : 'Sincronización';
+}
+
+// Sin cuenta: aviso fijo arriba en Personas
+// Mudanza (versión 80): la app vive ahora en GitHub Pages. La copia de Cloudflare solo avisa de que se ha mudado.
+const NEW_HOME = 'https://regalos-anuska.github.io';
+const movedCard = () => location.host !== 'regalos-anuska.pages.dev' ? '' : NATIVE
+  ? `<div class="card" style="border:2px solid var(--gold);background:#fffbea"><b>📦 La app se ha mudado de dirección.</b>
+      <div class="small" style="margin:4px 0 8px">Actualiza la app para seguir recibiendo las novedades (no se pierde nada).</div>
+      <div class="btn-row"><button class="btn small" data-act="apk-update">⬆️ Actualizar la app</button></div></div>`
+  : `<div class="card" style="border:2px solid var(--gold);background:#fffbea"><b>📦 La app se ha mudado a ${NEW_HOME.replace('https://', '')}</b>
+      <div class="small" style="margin:4px 0 8px">Ábrela en la dirección nueva y entra con tu cuenta: verás lo mismo.${db.getSession() ? '' : ' <b>Si usas la app sin cuenta, crea una antes aquí</b> (Ajustes) para no perder tus datos al cambiar.'}</div>
+      <div class="btn-row"><a class="btn small" href="${NEW_HOME}/">Ir a la dirección nueva</a></div></div>`;
+const noAccountCard = () => db.getSession() ? '' : `<div class="card" style="border:2px solid var(--gold);background:#fffbea">
+  <b>⚠️ Estás usando la app sin cuenta.</b>
+  <div class="small" style="margin:4px 0 8px">Tus datos solo están en este aparato: si lo pierdes o se borran, se pierden. Y sin cuenta no puedes compartir regalos ni listas de deseos, ni organizar un amigo invisible.</div>
+  <div class="btn-row"><button class="btn small" data-act="welcome">Crear cuenta o entrar</button></div></div>`;
+
+// Primera vez que se abre la app (sin cuenta y sin datos): bienvenida
+function welcomeSheet() {
+  localStorage.welcomed = '1';
+  openSheet({
+    title: '👋 Bienvenida a Regalos', cancelLabel: 'Cerrar',
+    body: `<p style="margin-top:0">Para apuntar los regalos de Navidad, Reyes y cumpleaños, con listas de deseos, presupuesto y amigo invisible.</p>
+      <p><b>Lo primero, crea tu cuenta</b> (es gratis). Con ella tus datos se guardan en la nube, los ves también en el ordenador y puedes compartir con la familia.</p>
+      <div class="btn-row"><button type="button" class="btn" id="wcAccount">✉️ Crear cuenta con mi correo</button></div>
+      <div class="btn-row"><button type="button" class="btn secondary" id="wcGoogle"><b style="color:#4285f4">G</b> Entrar con Google</button></div>
+      <div class="btn-row"><button type="button" class="btn secondary" id="wcLogin">Ya tengo cuenta: entrar</button></div>
+      <div style="text-align:center;margin-top:8px"><button type="button" class="link" id="wcSkip">Seguir sin cuenta (solo en este aparato)</button></div>
+      <p class="muted small">Puedes crearla o entrar cuando quieras en ⚙️ Ajustes. ¿Dudas? En Ajustes → «Guía y app» está la guía rápida.</p>`,
+    onOpen: f => {
+      const toLogin = () => { closeSheet(); go('ajustes'); setTimeout(() => $('#loginForm')?.email?.focus(), 300); };
+      f.querySelector('#wcAccount').onclick = () => { toLogin(); toast('Escribe tu correo y una contraseña (mínimo 8) y pulsa «Crear cuenta»', 6000); };
+      f.querySelector('#wcLogin').onclick = toLogin;
+      f.querySelector('#wcGoogle').onclick = () => { closeSheet(); go('ajustes'); setTimeout(() => document.querySelector('[data-act="login-google"]')?.click(), 200); };
+      f.querySelector('#wcSkip').onclick = closeSheet;
+    },
+  });
+}
+
+function viewPersonas() {
+  const ps = people();
+  const contactsBtn = `<button class="btn secondary" data-act="import-contacts">📇 Añadir desde contactos</button>`;
+  if (!ps.length) return `<div class="empty"><b>🎅</b>Aún no hay nadie en la lista.<br>Empieza añadiendo a las personas a las que regalas.
+    <div class="btn-row" style="justify-content:center"><button class="btn" data-act="new-person">Añadir persona</button>${contactsBtn}</div></div>`;
+  const stats = ps.map(p => [p, personStats(p.id)]);
+  const totalBudget = sum(stats.map(([, st]) => st.budget));
+  const totalSpent = sum(stats.map(([, st]) => st.spent));
+  const totalIdeas = sum(stats.map(([, st]) => st.ideas));
+  const totalFamily = sum(stats.map(([, st]) => st.family));
+  const act = activeEvents();
+  return `
+  <div class="stats" style="margin-bottom:4px">
+    <div class="stat"><span class="muted">Presupuesto</span><b>${eur(totalBudget)}</b></div>
+    <div class="stat"><span class="muted">${totalFamily ? 'Tu parte' : 'Gastado (tuyo)'}</span><b style="color:${totalSpent > totalBudget && totalBudget ? 'var(--red)' : 'inherit'}">${eur(totalSpent)}</b>
+      ${totalIdeas ? `<span class="muted small">+ ${eur(totalIdeas)} en ideas</span>` : ''}</div>
+  </div>
+  <p class="muted small" style="margin:0 4px 10px">${soonEvents().length ? 'Cuentan los próximos eventos: ' + soonEvents().map(e => esc(evName(e))).join(', ') + '.' : 'No hay eventos en los próximos meses.'}</p>
+  ${stats.map(([p, st]) => {
+    const { gs, spent, ideas, family, budget } = st;
+    const evs = act.filter(e => inEvent(e, p.id));
+    const pend = gs.filter(g => g.status !== 'envuelto' && g.status !== 'entregado').length;
+    return `<div class="card row clickable" data-act="open-person" data-id="${p.id}">
+      ${avatar(p)}
+      <div class="grow">
+        <div class="title">${esc(p.name)}</div>
+        <div class="muted small">${gs.length} regalo${gs.length === 1 ? '' : 's'}${evs.length ? ' · ' + evs.map(e => `${e.icon || '📅'}${gs.filter(g => g.eventId === e.id).length}`).join(' ') : ''}${pend ? ` · ${pend} sin envolver` : ''}</div>
+        <div class="muted small">${eur(spent)}${budget ? ` de ${eur(budget)}` : ''}${family ? ` · 💶 ${eur(family)} de la familia${st.famLeft ? ` (te quedan ${eur(st.famLeft)})` : ''}` : ''}${ideas ? ` · 💡 ${eur(ideas)} en ideas` : ''}${(() => { const k = wishesOf(p.id).filter(w => w.status === 'pending').length; return k ? ` · ⭐ ${k} deseo${k === 1 ? '' : 's'} por revisar` : ''; })()}</div>
+        ${budgetBar(spent, budget, ideas)}
+      </div>
+    </div>`;
+  }).join('')}
+  <div class="btn-row">${contactsBtn}</div>`;
+}
+
+function giftRow(g, showPerson = true, showEvent = true) {
+  const st = statusOf(g.status);
+  const p = person(g.personId);
+  const bits = [];
+  if (showPerson) bits.push(p ? esc(p.name) : '<i>sin persona</i>');
+  if (showEvent) bits.push(esc(evName(eventOf(g.eventId))));
+  if (hasPrice(g)) bits.push(priceTxt(g) + (g.groupId && nMembers(g.groupId) > 1 ? ` (tu parte ${eur(myCost(g))})` : ''));
+  return `<div class="card row clickable" data-act="edit-gift" data-id="${g.id}">
+    ${g.photo ? `<img class="thumb" src="${g.photo}" alt="">` : `<div class="thumb">🎁</div>`}
+    <div class="grow">
+      <div class="title">${esc(g.title)}</div>
+      <div class="muted small">${bits.join(' · ')}</div>
+      <div class="chips wrap" style="padding:5px 0 0">
+        <button class="chip st-${st[0]}" data-act="cycle" data-id="${g.id}" title="Pulsa para pasar al siguiente estado">${st[2]} ${st[1]}</button>
+        ${g.groupId ? `<span class="chip giver">🤝 ${bought(g) && g.payer ? 'pagó ' + esc(memberName(g.groupId, g.payer)) : 'compartido'}</span>` : isMine(g) ? '' : `<span class="chip giver">de ${esc(giverName(g))}${g.reimbursed ? ' ✔' : ''}</span>`}
+        ${hasShop(g) ? `<button type="button" class="chip" data-act="map" data-id="${g.id}" title="Ver en Google Maps">${shopTxt(g)}${(g.shop || '').trim() ? ' ' + mapTag : ''}</button>` : ''}
+        ${g.links?.length ? `<span class="chip">🔗 ${g.links.length}</span>` : ''}
+        ${g.fromWish?.gone ? '<span class="chip" title="Ya no está en la lista de deseos de donde lo sacaste">⚠️ ya no está en su lista</span>' : ''}
+      </div>
+    </div>
+  </div>`;
+}
+
+// ---------- Lista de deseos ----------
+// Cada deseo: { kind:'wish', personId, url, image, title, price, note, status:'pending'|'gift'|'discarded' }
+const wishesOf = pid => db.list('wish').filter(w => w.personId === pid)
+  .sort((a, b) => (b.date || b.created_at || '').localeCompare(a.date || a.created_at || ''));
+const wishLabel = w => w.title || (w.url ? shortLink(w.url) : 'Foto' + (w.date ? ' del ' + fmtDate(w.date) : ''));
+
+function wishRow(w) {
+  const icon = w.url ? '🔗' : '🖼️';
+  return `<div class="card row clickable" data-act="open-wish" data-id="${w.id}" style="padding:8px 10px">
+    ${w.image ? `<img class="thumb" src="${w.image}" alt="">` : `<div class="thumb">${icon}</div>`}
+    <div class="grow">
+      <div class="title small">${esc(wishLabel(w))}</div>
+      ${w.title && w.url ? `<div class="muted small" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(shortLink(w.url))}</div>` : ''}
+      ${w.note ? `<div class="muted small" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">💬 ${esc(w.note)}</div>` : ''}
+      ${hasPrice(w) ? `<div class="muted small">${priceTxt(w)}</div>` : ''}
+    </div>
+    ${w.status === 'discarded'
+      ? `<div style="display:flex;flex-direction:column;gap:6px">
+          <button class="btn small secondary" data-act="wish-restore" data-id="${w.id}">Recuperar</button>
+          <button class="btn small danger" data-act="wish-delete" data-id="${w.id}">🗑 Borrar</button></div>`
+      : `<div style="display:flex;flex-direction:column;gap:6px">
+          <button class="btn small" data-act="wish-gift" data-id="${w.id}" title="Es un regalo">🎁</button>
+          <button class="btn small danger" data-act="wish-discard" data-id="${w.id}" title="Descartar">✕</button></div>`}
+  </div>`;
+}
+
+function wishSection(p) {
+  const ws = wishesOf(p.id);
+  if (!ws.length) return `<h2 id="wishes">⭐ Lista de deseos</h2>
+    <div class="card muted small">Aún está vacía. Aquí irán las ideas por revisar: desde WhatsApp, comparte con <b>Regalos</b> un chat exportado, una foto o un enlace y elige <b>⭐ Añadir a su lista de deseos</b>. O copia varios mensajes en WhatsApp y pégalos aquí:</div>
+    <button class="btn secondary small" data-act="paste-chat" data-id="${p.id}" style="margin-bottom:8px">📋 Pegar mensajes de WhatsApp</button>
+    <button class="btn secondary small" data-act="chat-file" data-id="${p.id}" style="margin-bottom:8px">📂 Abrir chat exportado</button>`;
+  const pend = ws.filter(w => w.status === 'pending'), gift = ws.filter(w => w.status === 'gift'), disc = ws.filter(w => w.status === 'discarded');
+  return `<h2 id="wishes">⭐ Lista de deseos</h2>
+    <div class="muted small" style="margin:-4px 4px 8px">${pend.length} por revisar · ${gift.length} pasados a regalo · ${disc.length} descartados</div>
+    <button class="btn secondary small" data-act="paste-chat" data-id="${p.id}" style="margin-bottom:8px">📋 Pegar mensajes de WhatsApp</button>
+    <button class="btn secondary small" data-act="chat-file" data-id="${p.id}" style="margin-bottom:8px">📂 Abrir chat exportado</button>
+    ${(() => { const k = pend.filter(w => w.url && !w.image).length;
+      return CAN_READ && k ? `<button class="btn secondary small" data-act="wish-retry-all" data-id="${p.id}" style="margin-bottom:8px">🔄 ${k === 1 ? 'Buscar la foto que falta' : `Buscar las ${k} fotos que faltan`}</button>` : ''; })()}
+    ${pend.length ? pend.map(wishRow).join('') : `<div class="card muted small">No queda nada por revisar 👍</div>`}
+    ${disc.length ? `<button class="btn secondary small" data-act="toggle-discarded" style="margin-bottom:8px">${ui.showDiscarded ? 'Ocultar' : 'Ver'} descartados (${disc.length})</button>
+      ${ui.showDiscarded ? disc.map(wishRow).join('') + `<button class="btn danger small" data-act="wish-empty" data-id="${p.id}" style="margin-bottom:8px">🗑 Vaciar descartados (${disc.length})</button>` : ''}` : ''}`;
+}
+
+function wishView(w) {
+  const p = person(w.personId);
+  openSheet({
+    title: 'Deseo' + (p ? ' de ' + p.name : ''),
+    cancelLabel: 'Cerrar',
+    body: `
+      ${w.image ? `<img class="big-img wish-img" src="${w.image}" alt="">` : ''}
+      <div class="card" style="margin-top:10px">
+        <div class="title" style="white-space:normal">${esc(wishLabel(w))}</div>
+        ${hasPrice(w) ? `<div>${priceTxt(w)}</div>` : ''}
+        ${w.url ? `<a class="link small" href="${esc(w.url)}" target="_blank" rel="noopener">↗ Abrir ${esc(shortLink(w.url))}</a>` : ''}
+        ${w.title ? compareRow(w.title, !!w.image) : ''}
+        ${w.note ? `<div class="small" style="white-space:pre-wrap;margin-top:6px">💬 ${esc(w.note)}</div>` : ''}
+        ${w.date ? `<div class="muted small" style="margin-top:6px">${fmtDate(w.date)}</div>` : ''}
+      </div>
+      ${w.status === 'gift' ? `<p class="muted small">Ya lo pasaste a la lista de regalos.</p>` : ''}
+      <div class="btn-row">
+        ${w.status !== 'gift' ? `<button type="button" class="btn" id="wGift">🎁 Es un regalo</button>` : ''}
+        ${w.status === 'discarded' ? `<button type="button" class="btn secondary" id="wRestore">Recuperar</button>` : `<button type="button" class="btn danger" id="wDiscard">✕ Descartar</button>`}
+      </div>
+      <div class="btn-row">
+        ${CAN_READ && w.url ? `<button type="button" class="btn secondary" id="wRefetch">🔄 Buscar la foto otra vez</button>` : ''}
+        <button type="button" class="btn secondary" id="wIcon">🎨 Poner un dibujo</button>
+      </div>
+      <div class="btn-row"><button type="button" class="btn danger" id="wDelete">🗑 Borrar para siempre</button></div>`,
+    onOpen: form => {
+      form.querySelector('#wGift')?.addEventListener('click', () => wishToGift(w.id));
+      form.querySelector('#wDiscard')?.addEventListener('click', async () => { await setWish(w.id, 'discarded'); closeSheet(); });
+      form.querySelector('#wRestore')?.addEventListener('click', async () => { await setWish(w.id, 'pending'); closeSheet(); });
+      form.querySelector('#wIcon').addEventListener('click', async () => {
+        const ph = await pickIcon(wishLabel(w) + ' ' + (w.note || ''));
+        if (!ph) return;
+        await db.save({ ...db.items.get(w.id), image: ph });
+        wishView(db.items.get(w.id));
+      });
+      form.querySelector('#wRefetch')?.addEventListener('click', async e => {
+        e.target.disabled = true; e.target.textContent = '🔍 Buscando…';
+        const ok = await fetchWishPreview(w.id, true);
+        toast(ok ? 'Foto actualizada' : 'La tienda no ha dado la foto. Prueba más tarde.', 3500);
+        wishView(db.items.get(w.id));
+      });
+      form.querySelector('#wDelete').addEventListener('click', async () => {
+        if (!confirm('¿Borrar esta idea para siempre? No se podrá recuperar.')) return;
+        await db.remove(w.id); closeSheet(); toast('Idea borrada');
+      });
+    },
+  });
+}
+
+const setWish = (id, status, extra = {}) => db.save({ ...db.items.get(id), status, ...extra });
+
+function wishToGift(id) {
+  const w = db.items.get(id);
+  giftForm({}, {
+    personId: w.personId, title: w.title || '', links: w.url ? [w.url] : [],
+    photo: w.image || null, price: w.price ?? null, notes: w.note || '',
+  }, { onSaved: g => setWish(id, 'gift', { giftId: g.id }) });
+}
+
+// Crea deseos evitando repetir enlaces que esa persona ya tenga
+async function addWishes(personId, list) {
+  const have = new Set(db.list('wish').filter(w => w.personId === personId && w.url).map(w => normLink(w.url)));
+  gifts().filter(g => g.personId === personId).forEach(g => (g.links || []).forEach(l => have.add(normLink(l))));
+  let n = 0;
+  for (const it of list) {
+    if (it.url) { const k = normLink(it.url); if (have.has(k)) continue; have.add(k); }
+    await db.save({ kind: 'wish', personId, status: 'pending', url: it.url || '', image: it.image || null, title: it.title || '', price: it.price ?? null, note: it.note || '', date: it.date || '' });
+    n++;
+  }
+  enrichWishes();
+  return n;
+}
+
+// Igual, para Mis deseos
+async function addMyWishes(list) {
+  const have = new Set(myWishes().filter(w => w.url).map(w => normLink(w.url)));
+  let n = 0;
+  for (const it of list) {
+    if (it.url) { const k = normLink(it.url); if (have.has(k)) continue; have.add(k); }
+    await db.save({ kind: 'mywish', listId: myListId(), url: it.url || '', image: it.image || null, title: it.title || '', price: it.price ?? null, note: it.note || '', previewTried: !it.url || !!it.image });
+    n++;
+  }
+  enrichWishes();
+  return n;
+}
+
+// En segundo plano: intenta coger foto, nombre y precio de los enlaces de la lista de deseos
+let enriching = false;
+// Si en la web (lector de tiendas) no sale la foto, se marca solo para la web (webTried): el móvil Android lo intentará después
+const tried = gotPhoto => NATIVE || gotPhoto ? { previewTried: true } : { previewTried: false, webTried: true };
+const toTry = x => !x.previewTried && (NATIVE || !x.webTried);
+
+async function enrichWishes() {
+  if (!CAN_READ || enriching) return;
+  enriching = true;
+  try {
+    for (;;) {
+      const w = db.list('wish').find(x => x.url && toTry(x) && x.status === 'pending');
+      if (w) { await fetchWishPreview(w.id); continue; }
+      const mw = db.list('mywish').find(x => isMyWish(x) && x.url && toTry(x) && !x.image);
+      if (mw) { await fetchWishPreview(mw.id); continue; }
+      // Regalos con enlace pero sin foto (por ejemplo, añadidos desde el ordenador)
+      const g = gifts().find(x => !x.photo && toTry(x) && (x.links || []).some(Boolean));
+      if (g) { await fetchGiftPreview(g.id); continue; }
+      break;
+    }
+  } finally { enriching = false; }
+}
+
+// Completa la foto (y el precio si falta) de un regalo a partir de su primer enlace
+async function fetchGiftPreview(id) {
+  const g = db.items.get(id);
+  const upd = { previewTried: true };
+  try {
+    const pv = await withTimeout(linkPreview(g.links.find(Boolean)), 15000);
+    if (pv?.image) { const ph = await imageFromUrl(pv.image).catch(() => null); if (ph) upd.photo = ph; }
+    if (pv?.price) upd.price = pv.price;
+  } catch { }
+  const cur = db.items.get(id);
+  // Solo se rellena lo que siga vacío (por si se ha cambiado algo mientras tanto)
+  const photo = cur.photo || upd.photo || null;
+  await db.save({ ...cur, ...tried(!!photo), photo, price: cur.price ?? upd.price ?? null });
+  diag(`Regalo «${cur.title}»: foto ${upd.photo ? 'completada' : 'no encontrada'}`);
+}
+
+// Lee la tienda de un deseo. Con force, sustituye la foto si encuentra otra.
+async function fetchWishPreview(id, force = false) {
+  const w = db.items.get(id);
+  const upd = { previewTried: true };
+  let ok = false;
+  try {
+    const pv = await withTimeout(linkPreview(w.url), 15000);
+    if (pv?.title) upd.title = pv.title;
+    if (pv?.price) upd.price = pv.price;
+    if (pv?.image && (force || !w.image)) { const ph = await imageFromUrl(pv.image).catch(() => null); if (ph) { upd.image = ph; ok = true; } }
+  } catch { }
+  const cur = db.items.get(id);
+  await db.save({ ...cur, ...upd, ...tried(!!(upd.image || cur.image)), title: cur.title || upd.title || '', price: cur.price ?? upd.price ?? null });
+  return ok;
+}
+
+// Botón "Buscar fotos que faltan": vuelve a intentarlo con los deseos sin foto
+async function retryMissingWishPhotos(pid) {
+  const list = wishesOf(pid).filter(w => w.status === 'pending' && w.url && !w.image);
+  toast(`Buscando ${list.length} foto${list.length === 1 ? '' : 's'}…`, 2500);
+  let n = 0;
+  for (const w of list) if (await fetchWishPreview(w.id)) n++;
+  toast(n ? `He encontrado ${n} de ${list.length} fotos` : 'Ninguna tienda ha dado la foto esta vez', 3500);
+}
+
+function viewPersona(p) {
+  const st = personStats(p.id);
+  const { spent, ideas, others, budget } = st;
+  const allP = gifts().filter(g => g.personId === p.id);
+  if (ui.pStatus?.pid !== p.id) ui.pStatus = { pid: p.id, v: '' };
+  const fv = ui.pStatus.v;
+  const all = allP.filter(g => !fv || (g.status || 'idea') === fv);
+  if (sortByStatus()) all.sort(byStatus);
+  const pcnt = k => allP.filter(g => (g.status || 'idea') === k).length;
+  const filterBar = allP.length > 1 ? `<h2>🎁 Regalos (${allP.length})</h2>
+    <div class="chips" style="flex-wrap:wrap">
+      <button class="chip ${!fv ? 'on' : ''}" data-act="p-status" data-v="">Todos</button>
+      ${STATUS.filter(s => pcnt(s[0]) || fv === s[0]).map(s => `<button class="chip ${fv === s[0] ? 'on' : ''}" data-act="p-status" data-v="${s[0]}">${s[2]} ${s[1]} (${pcnt(s[0])})</button>`).join('')}
+      ${sortChip()}
+    </div>${fv && !all.length ? `<div class="muted small" style="margin:0 4px 10px">Ningún regalo «${statusOf(fv)[1]}».</div>` : ''}` : '';
+  const letters = db.list('letter').filter(l => l.personId === p.id)
+    .sort((a, b) => (a.created_at || '').localeCompare(b.created_at || ''));
+  // Regalos agrupados por evento: próximos, sin evento y, al final, los de eventos pasados
+  const evs = events().filter(e => inEvent(e, p.id) || allP.some(g => g.eventId === e.id));
+  const groups = [...evs.filter(e => !isPast(e)), null, ...evs.filter(isPast).reverse()]
+    .map(e => [e, all.filter(g => e ? g.eventId === e.id : !eventOf(g.eventId))])
+    .filter(([e, l]) => l.length || (e && !isPast(e) && !fv));
+  const myEvents = activeEvents().filter(e => inEvent(e, p.id));
+  return `
+  <div class="card" style="text-align:center">
+    <div style="display:flex;justify-content:center;margin-bottom:8px">${avatar(p, 'big')}</div>
+    <div class="muted">${budget ? `${st.family ? 'Tu parte' : 'Gastado'} ${eur(spent)} de ${eur(budget)} · ${spent > budget ? `<b style="color:var(--red)">te pasas ${eur(spent - budget)}</b>` : `quedan ${eur(budget - spent)}`}` : `Gastado ${eur(spent)} (sin presupuesto)`}</div>
+    ${budgetBar(spent, budget, ideas)}
+    ${familyNote(st)}
+    ${ideas ? `<div class="muted small" style="margin-top:6px">💡 Ideas sin comprar: ${eur(ideas)}${budget ? ` · si las compras todas: ${eur(spent + ideas)} de ${eur(budget)}${spent + ideas > budget ? ' <b style="color:var(--red)">(te pasarías)</b>' : ''}` : ''}</div>` : ''}
+    ${others ? `<div class="muted small" style="margin-top:6px">Además, encargos de otros: ${eur(others)}</div>` : ''}
+    <div class="chips" style="justify-content:center;flex-wrap:wrap;margin-top:8px">${myEvents.length ? myEvents.map(e => `<button class="chip" data-act="open-event" data-id="${e.id}">${esc(evName(e))}</button>`).join('') : '<span class="muted small">No está en ningún evento próximo</span>'}</div>
+    ${p.notes ? `<div class="small" style="margin-top:8px;white-space:pre-wrap">${esc(p.notes)}</div>` : ''}
+    <div class="btn-row"><button class="btn secondary small" data-act="edit-person" data-id="${p.id}">Editar persona</button><button class="btn secondary small" data-act="new-money" data-id="${p.id}">💶 Dinero de la familia</button></div>
+    ${listsOfPerson(p.id).map(l => `<div class="btn-row"><button class="btn small" data-act="open-list" data-id="${l.listId}">⭐ Su lista de deseos compartida (${visibleWishes(l.listId).length})</button></div>`).join('')}
+  </div>
+
+  <h2>✉️ Cartas</h2>
+  <div class="letters">
+    ${letters.map(l => l.image
+      ? `<img class="thumb" src="${l.image}" data-act="open-letter" data-id="${l.id}" alt="carta">`
+      : `<div class="letter-text" data-act="open-letter" data-id="${l.id}">${l.chat ? '<b>💬 WhatsApp</b><br>' : ''}${esc((l.text || '').slice(0, 200))}</div>`).join('')}
+    <button class="thumb" style="border:2px dashed var(--line);width:72px;height:92px;font-size:.75rem" data-act="add-letter">＋<br>Añadir carta</button>
+  </div>
+
+  ${filterBar}
+  ${groups.length ? groups.map(([e, l]) => {
+    if (!e) return `<h2>❔ Sin evento (${l.length})</h2>${l.map(g => giftRow(g, false, false)).join('')}`;
+    const s = personStats(p.id, e.id);
+    return `<h2><span class="clickable" data-act="open-event" data-id="${e.id}">${esc(evName(e))}</span> (${l.length})${isPast(e) ? ' <span class="muted small">· pasado</span>' : ''}</h2>
+      <div class="muted small" style="margin:-4px 4px 8px;display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+        ${s.budget || s.bought ? `<span>${eur(s.spent)}${s.budget ? ` de ${eur(s.budget)}` : ''}${s.family ? ` (💶 ${eur(s.family)} de la familia)` : ''}</span>` : ''}
+        ${isPast(e) ? '' : `<button class="chip" data-act="edit-budget" data-person="${p.id}" data-event="${e.id}">€ ${s.budget ? 'Presupuesto' : 'Poner presupuesto'}</button>${shareChip(p.id, e.id)}`}
+      </div>
+      ${l.map(g => giftRow(g, false, false)).join('') || '<div class="muted small" style="margin:0 4px 10px">Sin regalos todavía.</div>'}`;
+  }).join('')
+    : fv ? '' : `<div class="empty">Todavía no hay regalos para ${esc(p.name)}.<br>Pulsa <b style="display:inline;font-size:1rem">+</b> para añadir uno.</div>`}
+
+  ${wishSection(p)}
+  `;
+}
+
+// ---------- Eventos ----------
+function eventStats(ev) {
+  const st = (ev.people || []).filter(person).map(pid => personStats(pid, ev.id));
+  return {
+    n: st.length, gifts: sum(st.map(s => s.gs.length)),
+    spent: sum(st.map(s => s.spent)), budget: sum(st.map(s => s.budget)), ideas: sum(st.map(s => s.ideas)),
+  };
+}
+function daysTo(ev) {
+  if (!ev.date) return '';
+  const d = Math.round((new Date(ev.date + 'T12:00') - new Date(todayISO() + 'T12:00')) / 864e5);
+  return d > 1 ? `faltan ${d} días` : d === 1 ? 'es mañana' : d === 0 ? '¡es hoy!' : '';
+}
+function eventCard(ev) {
+  const s = eventStats(ev);
+  const when = [ev.date ? fmtDate(ev.date) : 'Sin fecha', daysTo(ev)].filter(Boolean).join(' · ');
+  return `<div class="card row clickable" data-act="open-event" data-id="${ev.id}"${isPast(ev) ? ' style="opacity:.7"' : ''}>
+    <div class="thumb" style="font-size:1.9rem">${ev.icon || '📅'}</div>
+    <div class="grow">
+      <div class="title">${esc(ev.name)}</div>
+      <div class="muted small">${when}</div>
+      <div class="muted small">${s.n} persona${s.n === 1 ? '' : 's'} · ${s.gifts} regalo${s.gifts === 1 ? '' : 's'} · ${eur(s.spent)}${s.budget ? ` de ${eur(s.budget)}` : ''}${s.ideas ? ` · 💡 ${eur(s.ideas)}` : ''}</div>
+      ${budgetBar(s.spent, s.budget, s.ideas)}
+    </div>
+  </div>`;
+}
+function viewEventos() {
+  const act = activeEvents(), past = events().filter(isPast).reverse();
+  if (!act.length && !past.length) return `<div class="empty"><b>📅</b>No hay eventos.<br>Crea uno (Navidad, Reyes, un cumpleaños…) y elige a quién regalas.
+    <div class="btn-row" style="justify-content:center"><button class="btn" data-act="new-event">Crear evento</button></div></div>`;
+  return `${act.length ? act.map(eventCard).join('') : '<div class="card muted">No hay eventos próximos.</div>'}
+  <div class="btn-row"><button class="btn secondary" data-act="new-event">＋ Nuevo evento (cumpleaños, fiesta…)</button><button class="btn secondary" data-act="join-group">🤝 Unirme con un código</button></div>
+  ${past.length ? `<h2>🕰 Pasados</h2>${past.map(eventCard).join('')}` : ''}`;
+}
+// Borra un evento; sus regalos y su dinero pasan a «Sin evento»
+async function removeEvent(ev) {
+  for (const g of gifts().filter(g => g.eventId === ev.id)) await db.save({ ...db.items.get(g.id), eventId: '' });
+  for (const m of moneys().filter(m => m.eventId === ev.id)) await db.save({ ...m, eventId: '' });
+  await db.remove(ev.id);
+}
+
+function viewEvento(ev) {
+  const s = eventStats(ev);
+  const ps = (ev.people || []).map(person).filter(Boolean).sort((a, b) => a.name.localeCompare(b.name, 'es'));
+  const loose = gifts().filter(g => g.eventId === ev.id && !inEvent(ev, g.personId));
+  return `
+  ${ev.amigoGone ? `<div class="card" style="border:2px solid var(--red)">⚠️ <b>Este amigo invisible ya no existe:</b> la organización lo ha borrado y el sorteo <b>ya no es válido</b>. Te recomendamos borrar este evento (si tiene regalos, no se pierden: pasan a «Sin evento»).
+    <div class="btn-row"><button class="btn danger small" data-act="gone-amigo-del" data-id="${ev.id}">🗑️ Borrar este evento</button></div></div>` : ''}
+  <div class="card" style="text-align:center">
+    <div style="font-size:2.6rem;line-height:1.2">${ev.icon || '📅'}</div>
+    <div class="muted">${[ev.date ? fmtDate(ev.date) : 'Sin fecha', daysTo(ev)].filter(Boolean).join(' · ')}</div>
+    <div class="muted" style="margin-top:6px">${s.budget ? `Tu parte ${eur(s.spent)} de ${eur(s.budget)} · ${s.spent > s.budget ? `<b style="color:var(--red)">te pasas ${eur(s.spent - s.budget)}</b>` : `quedan ${eur(s.budget - s.spent)}`}` : `Gastado ${eur(s.spent)}`}</div>
+    ${budgetBar(s.spent, s.budget, s.ideas)}
+    ${s.ideas ? `<div class="muted small" style="margin-top:6px">💡 Ideas sin comprar: ${eur(s.ideas)}</div>` : ''}
+    <div class="btn-row"><button class="btn secondary small" data-act="edit-event" data-id="${ev.id}">✏️ Editar evento</button><button class="btn secondary small" data-act="repeat-event" data-id="${ev.id}">🔁 Repetir el año que viene</button></div>
+  </div>
+  ${ps.length ? ps.map(p => {
+    const st = personStats(p.id, ev.id);
+    return `<div class="card">
+      <div class="row clickable" data-act="open-person" data-id="${p.id}">${avatar(p)}
+        <div class="grow"><div class="title">${esc(p.name)}</div>
+          <div class="muted small">${eur(st.spent)}${st.budget ? ` de ${eur(st.budget)}` : ' (sin presupuesto)'}${st.family ? ` · 💶 ${eur(st.family)} de la familia${st.famLeft ? ` (te quedan ${eur(st.famLeft)})` : ''}` : ''}${st.ideas ? ` · 💡 ${eur(st.ideas)} en ideas` : ''}</div>
+          ${budgetBar(st.spent, st.budget, st.ideas)}</div></div>
+      <div class="chips" style="padding:8px 0 0">
+        <button class="chip" data-act="new-gift" data-person="${p.id}" data-event="${ev.id}">＋ Regalo</button>
+        <button class="chip" data-act="edit-budget" data-person="${p.id}" data-event="${ev.id}">€ Presupuesto</button>
+        ${shareChip(p.id, ev.id)}
+      </div>
+    </div>
+    ${st.gs.length ? `<div style="margin:-4px 0 14px 18px">${st.gs.map(g => giftRow(g, false, false)).join('')}</div>` : ''}`;
+  }).join('')
+    : `<div class="empty">Todavía no hay nadie en este evento.<div class="btn-row" style="justify-content:center"><button class="btn" data-act="edit-event" data-id="${ev.id}">Elegir personas</button></div></div>`}
+  ${loose.length ? `<h2>Otros regalos de este evento</h2>${loose.map(g => giftRow(g, true, false)).join('')}` : ''}`;
+}
+
+function eventForm(ev = {}) {
+  const ps = people();
+  const icon0 = ev.icon || '🎉';
+  openSheet({
+    title: ev.id ? 'Editar evento' : 'Nuevo evento',
+    body: `
+      <label class="field"><span>Nombre</span><input name="name" value="${esc(ev.name)}" placeholder="Ej: Cumpleaños de Katy" required></label>
+      <label class="field"><span>Fecha</span><input type="date" name="date" value="${esc(ev.date)}"></label>
+      <div class="field"><span>Dibujo</span><div class="seg">${EV_ICONS.map(i => `<label style="flex:0 0 auto"><input type="radio" name="icon" value="${i}" ${i === icon0 ? 'checked' : ''}><span style="font-size:1.4rem;padding:6px 10px">${i}</span></label>`).join('')}</div></div>
+      <div class="field"><span>¿A quién regalas? Marca a cada persona y, si quieres, ponle presupuesto</span>
+        ${ps.length ? ps.map(p => `<div class="row ev-person" style="gap:10px;margin:8px 0">
+          <input type="checkbox" name="pp" value="${p.id}" ${inEvent(ev, p.id) ? 'checked' : ''} style="width:22px;height:22px;flex:none">
+          ${avatar(p)}<span class="grow clickable">${esc(p.name)}</span>
+          <input name="b_${p.id}" inputmode="decimal" placeholder="€" value="${esc(ev.budgets?.[p.id] ?? '')}" style="width:84px;padding:9px;border-radius:10px;border:1px solid var(--line);background:#fff">
+        </div>`).join('') : '<p class="muted small">Primero añade personas en la pestaña Personas.</p>'}
+      </div>
+      ${ev.id ? `<button type="button" class="btn danger" id="delEvent" style="width:100%;margin-top:10px">Borrar evento</button>` : ''}`,
+    onOpen: form => {
+      form.querySelectorAll('.ev-person').forEach(row => {
+        const cb = row.querySelector('[name=pp]');
+        row.querySelector('.grow').onclick = () => { cb.checked = !cb.checked; };
+        row.querySelector('[name^="b_"]').addEventListener('input', e => { if (e.target.value.trim()) cb.checked = true; });
+      });
+      form.querySelector('#delEvent')?.addEventListener('click', async () => {
+        const gs = gifts().filter(g => g.eventId === ev.id);
+        if (!confirm(`¿Borrar «${ev.name}»?${gs.length ? `\n\nSus ${gs.length} regalos NO se borran: pasarán a «Sin evento».` : ''}`)) return;
+        await removeEvent(ev); closeSheet(); go('eventos'); toast('Evento borrado');
+      });
+    },
+    onSave: async fd => {
+      const name = fd.get('name').trim();
+      if (!name) throw new Error('Escribe el nombre del evento.');
+      const sel = fd.getAll('pp');
+      const withGifts = (ev.people || []).filter(pid => !sel.includes(pid) && person(pid) && gifts().some(g => g.personId === pid && g.eventId === ev.id));
+      if (withGifts.length && !confirm(`${withGifts.map(pid => person(pid).name).join(', ')} ya tiene regalos en este evento. Si lo quitas, esos regalos pasarán a «Sin evento».\n\n¿Seguir?`)) return false;
+      for (const pid of withGifts) for (const g of gifts().filter(g => g.personId === pid && g.eventId === ev.id)) await db.save({ ...g, eventId: '' });
+      const budgets = {};
+      sel.forEach(pid => { const v = (fd.get('b_' + pid) || '').trim(); if (v) budgets[pid] = num(v); });
+      const saved = await db.save({ ...ev, kind: 'event', name, date: fd.get('date') || '', icon: fd.get('icon') || '📅', people: sel, budgets });
+      toast('Guardado');
+      if (!ev.id) go('evento', saved.id);
+    },
+  });
+}
+
+function budgetForm(evId, pid) {
+  const ev = eventOf(evId), p = person(pid);
+  if (!ev || !p) return;
+  openSheet({
+    title: 'Presupuesto',
+    body: `<p><b>${esc(p.name)}</b> · ${esc(evName(ev))}</p>
+      <label class="field"><span>Presupuesto para este evento (€)</span><input name="budget" inputmode="decimal" value="${esc(ev.budgets?.[pid] ?? '')}" placeholder="Sin presupuesto"></label>`,
+    onOpen: f => f.budget.focus(),
+    onSave: async fd => {
+      const v = fd.get('budget').trim();
+      const budgets = { ...(ev.budgets || {}) };
+      if (v) budgets[pid] = num(v); else delete budgets[pid];
+      await db.save({ ...ev, budgets, people: inEvent(ev, pid) ? ev.people : [...(ev.people || []), pid] });
+      toast('Guardado');
+    },
+  });
+}
+
+// Copia un evento al año siguiente: mismas personas y presupuestos, sin regalos
+async function repeatEvent(ev) {
+  const next = d => d ? (+d.slice(0, 4) + 1) + d.slice(4) : '';
+  const name = /\b20\d\d\b/.test(ev.name) ? ev.name.replace(/\b(20\d\d)\b/g, y => +y + 1) : ev.name;
+  const date = next(ev.date);
+  const exists = events().find(e => e.name === name && (e.date || '') === date);
+  if (exists) { toast('Ese evento ya existe'); return go('evento', exists.id); }
+  if (!confirm(`Se creará «${name}»${date ? ` (${fmtDate(date)})` : ''} con las mismas personas y presupuestos, sin regalos.\n\n¿Crear?`)) return;
+  const saved = await db.save({ kind: 'event', name, date, icon: ev.icon, people: [...(ev.people || [])], budgets: { ...(ev.budgets || {}) } });
+  go('evento', saved.id); toast('Evento creado');
+}
+
+// ---------- Compartir ----------
+// Un grupo = varias cuentas comparten los regalos de UNA persona en UN evento.
+// En el servidor: tablas groups (código, nombres) y group_members (ver compartir.sql).
+// Cada cuenta guarda en un 'glink' privado a qué persona y evento suyos corresponde el grupo.
+let groupInfo = (() => { try { return JSON.parse(localStorage.groupInfo || '{}'); } catch { return {}; } })();
+const glinkOf = gid => db.list('glink').find(l => l.groupId === gid);
+const glinkFor = (pid, evId) => pid && evId ? db.list('glink').find(l => l.personId === pid && l.eventId === evId && groupInfo[l.groupId]) : null;
+const members = gid => [...(groupInfo[gid]?.members || []),
+  ...(groupInfo[gid]?.guests || []).map(x => ({ user_id: 'guest:' + x.id, name: x.name, guestId: x.id, guest: true }))];
+const nMembers = gid => Math.max(1, members(gid).length);
+const memberName = (gid, uid) => uid === db.userId() ? 'yo' : (members(gid).find(m => m.user_id === uid)?.name || 'otra persona');
+// Lo que me toca pagar de un regalo: si es compartido, a partes iguales
+const myCost = g => g.groupId ? num(g.price) / nMembers(g.groupId) : num(g.price);
+const normName = s => (s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').trim().toLowerCase();
+
+async function refreshGroups() {
+  if (!db.getSession()) return;
+  try {
+    const [gs, ms, guests] = await Promise.all([
+      db.api('groups?select=id,code,person_name,event_name,event_date'),
+      db.api('group_members?select=group_id,user_id,name&order=joined_at.asc'),
+      // Participantes sin app (si aún no se ha ejecutado compartir-sin-app.sql, no hay)
+      db.api('group_guests?select=id,group_id,name&order=created_at.asc').catch(() => []),
+    ]);
+    const info = {};
+    gs.forEach(g => { info[g.id] = { ...g, members: ms.filter(m => m.group_id === g.id), guests: guests.filter(x => x.group_id === g.id) }; });
+    const changed = JSON.stringify(info) !== JSON.stringify(groupInfo);
+    groupInfo = info; localStorage.groupInfo = JSON.stringify(info);
+    await dedupeLinks('glink', 'groupId');
+    if (changed && !sheet.open) render();
+  } catch (e) { /* sin compartir.sql en Supabase o sin conexión */ }
+}
+
+function shareChip(pid, evId) {
+  const l = glinkFor(pid, evId);
+  if (l) {
+    const others = members(l.groupId).filter(m => m.user_id !== db.userId());
+    return `<button class="chip giver" data-act="open-group" data-id="${l.groupId}">🤝 ${others.length ? 'Con ' + esc(others.map(m => m.name).join(', ')) : 'Compartido · invita'}</button>`;
+  }
+  return `<button class="chip" data-act="share-person" data-person="${pid}" data-event="${evId}">🤝 Compartir</button>`;
+}
+
+const newCode = () => [...crypto.getRandomValues(new Uint8Array(8))].map(b => 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'[b % 32]).join('');
+
+function startShare(pid, evId) {
+  if (!db.getSession()) return toast('Para compartir tienes que entrar con tu cuenta (en Ajustes).', 4000);
+  const p = person(pid), ev = eventOf(evId);
+  if (!p || !ev) return;
+  const gs = gifts().filter(g => g.personId === pid && g.eventId === evId && !g.groupId);
+  openSheet({
+    title: 'Compartir', saveLabel: 'Crear',
+    body: `
+      <p style="margin-top:0">Vas a compartir los regalos de <b>${esc(p.name)}</b> en <b>${esc(evName(ev))}</b> con otras personas que usen la app, por ejemplo para un regalo entre varios. Todo lo demás sigue siendo solo tuyo.</p>
+      <label class="field"><span>Tu nombre (lo verán los demás)</span><input name="me" value="${esc(localStorage.myName || '')}" placeholder="Ej: Anuska" required></label>
+      ${gs.length ? `<div class="field"><span>¿Compartir también alguno de los regalos que ya tienes? Los que no marques seguirán siendo solo tuyos.</span>
+        ${gs.map(g => `<label class="check"><input type="checkbox" name="g" value="${g.id}"> ${esc(g.title)}${hasPrice(g) ? ' · ' + priceTxt(g) : ''}</label>`).join('')}</div>` : ''}
+      <p class="muted small">Después te daré un código para mandárselo por WhatsApp. Lo que cuesten los regalos compartidos se reparte a partes iguales entre quienes participéis.</p>`,
+    onSave: async fd => {
+      const me = fd.get('me').trim();
+      if (!me) throw new Error('Escribe tu nombre.');
+      localStorage.myName = me;
+      let gid;
+      try {
+        const [gr] = await db.api('groups?select=id', { method: 'POST', headers: { Prefer: 'return=representation' },
+          body: JSON.stringify({ code: newCode(), person_name: p.name, event_name: ev.name, event_date: ev.date || '' }) });
+        gid = gr.id;
+        await db.api('group_members', { method: 'POST', headers: { Prefer: 'return=minimal' }, body: JSON.stringify({ group_id: gid, name: me }) });
+      } catch (e) {
+        throw new Error('No se ha podido crear. ¿Has ejecutado compartir.sql en Supabase? (' + e.message + ')');
+      }
+      await db.save({ id: await uuidFrom('glink:' + gid), kind: 'glink', groupId: gid, personId: pid, eventId: evId });
+      for (const id of fd.getAll('g')) {
+        const { personId, eventId, ...rest } = db.items.get(id);
+        await db.save({ ...rest, groupId: gid, payer: db.userId(), giver: 'Yo', reimbursed: false });
+      }
+      await refreshGroups();
+      showGroup(gid);
+      return false;
+    },
+  });
+}
+
+function showGroup(gid) {
+  const info = groupInfo[gid];
+  if (!info) return toast('Todavía no tengo los datos de ese grupo. Prueba a sincronizar.');
+  const uid = db.userId();
+  const gs = gifts().filter(g => g.groupId === gid);
+  const boughtGs = gs.filter(bought);
+  const total = sum(boughtGs.map(g => num(g.price)));
+  const ms = members(gid), n = nMembers(gid), share = total / n;
+  const paidBy = u => sum(boughtGs.filter(g => g.payer === u).map(g => num(g.price)));
+  const balance = u => paidBy(u) - share;
+  const l = glinkOf(gid);
+  const msg = `Te invito a compartir los regalos de ${info.person_name} (${info.event_name}) en la app Regalos 🎁\n👉 Pulsa aquí para unirte: ${codeLink('unirse', info.code)}\n\nO a mano, código: ${info.code}\n(En la app: Eventos → 🤝 Unirme con un código.)`;
+  openSheet({
+    title: '🤝 Compartido', cancelLabel: 'Cerrar',
+    body: `
+      <div class="card"><b>${esc(info.person_name)}</b> · ${esc(info.event_name)}${info.event_date ? ` · ${fmtDate(info.event_date)}` : ''}
+        ${l ? '' : `<div class="btn-row"><button type="button" class="btn small" id="linkIt">Elegir dónde verlo en mi lista</button></div>`}</div>
+      <div class="card" style="text-align:center">
+        <div class="muted small">Código para invitar</div>
+        <div style="font-size:1.9rem;font-weight:700;letter-spacing:4px;margin:4px 0">${esc(info.code)}</div>
+        <div class="btn-row"><button type="button" class="btn" id="sendCode">📤 Enviar por WhatsApp</button><button type="button" class="btn secondary" id="copyCode">Copiar</button></div>
+      </div>
+      <h2>Quiénes participan (${ms.length})</h2>
+      <div class="card">${ms.map(m => `<div class="money-line"><span>${m.guest ? `<button type="button" class="chip" data-guest="${m.guestId}" title="Quitar" style="padding:0 7px">✕</button> ` : ''}${esc(m.name || '¿?')}${m.user_id === uid ? ' <span class="muted small">(tú)</span>' : m.guest ? ' <span class="muted small">(sin app)</span>' : ''}</span>
+        <span class="small">${total ? `pagado ${eur(paidBy(m.user_id))} · ${Math.abs(balance(m.user_id)) < 0.01 ? 'al día ✔' : balance(m.user_id) > 0 ? `<b style="color:var(--green-2)">le deben ${eur(balance(m.user_id))}</b>` : `<b style="color:var(--red)">debe ${eur(-balance(m.user_id))}</b>`}` : ''}</span></div>`).join('')}
+        ${ms.length < 2 ? '<p class="muted small" style="margin-bottom:0">Aún no se ha unido nadie más. Mándales el código.</p>' : ''}
+        <div class="row" style="gap:8px;margin-top:10px"><input id="guestName" placeholder="Alguien sin la app (nombre)" maxlength="40" style="flex:1;min-width:0;padding:9px 10px;border-radius:10px;border:1px solid var(--line);background:#fff"><button type="button" class="btn small secondary" id="addGuest">＋ Añadir</button></div>
+        <p class="muted small" style="margin:6px 0 0">Las personas sin app cuentan en el reparto y pueden figurar en «Lo pagó». Cualquiera del grupo puede añadirlas o quitarlas.</p></div>
+      <h2>Cuentas</h2>
+      <div class="card">
+        <div class="money-line"><span>Comprado entre todos</span><b>${eur(total)}</b></div>
+        <div class="money-line"><span>A cada uno (${n})</span><b>${eur(share)}</b></div>
+        ${gs.filter(isIdea).length ? `<div class="money-line muted"><span>💡 Ideas sin comprar</span><span>${eur(sum(gs.filter(isIdea).map(g => num(g.price))))}</span></div>` : ''}
+      </div>
+      <p class="muted small">Los regalos compartidos llevan 🤝. Al abrir uno, en «Lo pagó» se elige quién lo pagó. En tus cuentas solo cuenta tu parte.</p>
+      ${l && eventOf(l.eventId) ? `<div class="btn-row"><button type="button" class="btn secondary" id="goEvent">Ver los regalos</button></div>` : ''}`,
+    onOpen: f => {
+      f.querySelector('#sendCode').onclick = () => {
+        const url = 'https://wa.me/?text=' + encodeURIComponent(msg);
+        if (!NATIVE && navigator.share) navigator.share({ text: msg }).catch(() => {}); else window.open(url, '_blank');
+      };
+      f.querySelector('#copyCode').onclick = async () => {
+        try { await navigator.clipboard.writeText(msg); toast('Copiado. Pégalo en WhatsApp.'); } catch { toast('Código: ' + info.code, 5000); }
+      };
+      f.querySelector('#linkIt')?.addEventListener('click', () => linkGroupForm(gid));
+      const reload = async () => { await refreshGroups(); render(); showGroup(gid); };
+      f.querySelector('#addGuest').onclick = async () => {
+        const name = f.querySelector('#guestName').value.trim();
+        if (!name) return toast('Escribe su nombre');
+        try { await db.api('group_guests', { method: 'POST', headers: { Prefer: 'return=minimal' }, body: JSON.stringify({ group_id: gid, name }) }); }
+        catch (e) { return toast('No se ha podido añadir. ¿Has ejecutado compartir-sin-app.sql en Supabase? (' + e.message + ')', 6000); }
+        toast(`${name} añadida al reparto`); reload();
+      };
+      f.querySelector('#guestName').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); f.querySelector('#addGuest').click(); } });
+      f.querySelectorAll('[data-guest]').forEach(b => b.onclick = async () => {
+        const m = ms.find(x => x.guestId === b.dataset.guest);
+        const paid = paidBy(m.user_id);
+        if (!confirm(`¿Quitar a ${m.name} del reparto?${paid ? `\n\nOjo: figura que pagó ${eur(paid)}; esos regalos quedarán como pagados por «otra persona».` : ''}`)) return;
+        try { await db.api('group_guests?id=eq.' + encodeURIComponent(m.guestId), { method: 'DELETE', headers: { Prefer: 'return=minimal' } }); }
+        catch (e) { return toast('No se ha podido quitar: ' + e.message, 5000); }
+        reload();
+      });
+      f.querySelector('#goEvent')?.addEventListener('click', () => { closeSheet(); go('evento', l.eventId); });
+    },
+  });
+}
+
+// Guía (PDF) y .apk: van en la carpeta descargas/ de la web. En la app Android se abren en el navegador
+// (la app no muestra PDF ni instala por sí misma); con un .apk anterior a la 1.8, se copia el enlace.
+const DL = `${location.origin}/descargas/`;
+// Fecha de la guía: va en su enlace para que los móviles no enseñen una copia antigua. Cambiarla al rehacer la guía.
+const GUIDE = DL + 'guia.pdf?v=20261129b';
+async function openExternal(url) {
+  if (!NATIVE) return window.open(url, '_blank');
+  try { await nativeCall('ShareIn', 'openExternal', { url }); }
+  catch {
+    try { await navigator.clipboard.writeText(url); } catch { }
+    alert(`Abre este enlace en Chrome (lo he copiado, solo tienes que pegarlo):\n\n${url}`);
+  }
+}
+
+// Vuelta de «Entrar con Google» o del enlace del correo para recuperar la contraseña: la sesión llega en la dirección
+async function handleAuthReturn() {
+  const h = location.hash.slice(1);
+  if (!/(^|&)(access_token|error)=/.test(h)) return;
+  const q = new URLSearchParams(h);
+  history.replaceState(history.state, '', location.pathname);
+  if (q.get('error')) return toast('No se ha podido entrar: ' + (q.get('error_description') || q.get('error')), 7000);
+  try { await db.loginWithTokens({ access_token: q.get('access_token'), refresh_token: q.get('refresh_token'), expires_in: q.get('expires_in') }); }
+  catch (e) { return toast(e.message, 6000); }
+  diag('Entrada ' + (q.get('type') === 'recovery' ? 'con el enlace del correo' : 'con Google'));
+  if (q.get('type') === 'recovery') whenUnlocked(() => newPasswordForm(true));
+  else toast('¡Dentro! ✔', 3000);
+}
+function newPasswordForm(fromEmail) {
+  openSheet({
+    title: '🔑 ' + (fromEmail ? 'Contraseña nueva' : 'Cambiar contraseña'), saveLabel: 'Guardar',
+    body: `${fromEmail ? '<p style="margin-top:0">Ya has entrado con el enlace del correo. Pon ahora tu contraseña nueva.</p>' : ''}
+      <label class="field"><span>Contraseña nueva (mínimo 8 caracteres)</span><input name="p1" type="password" autocomplete="new-password"></label>
+      <label class="field"><span>Repítela</span><input name="p2" type="password" autocomplete="new-password"></label>
+      <p class="muted small">Mejor una que no uses en otras webs. Si entras con Google, no la necesitas, pero así también podrás entrar con tu correo.</p>`,
+    onSave: async fd => {
+      const p1 = fd.get('p1'), p2 = fd.get('p2');
+      if (p1.length < 8) throw new Error('Debe tener al menos 8 caracteres.');
+      if (p1 !== p2) throw new Error('Las dos no coinciden.');
+      await db.setPassword(p1);
+      toast('Contraseña guardada ✔', 3000);
+    },
+  });
+}
+
+// 🎁 Novedades: se enseñan una vez al abrir cuando hay algo nuevo desde la última vez (localStorage.newsSeen).
+// Al cambiar la app con algo que se note, añadir una entrada arriba con el número de versión nuevo.
+const WEB_V = 80;
+const NEWS = [
+  [80, ['📦 La app tiene dirección nueva: regalos-anuska.github.io (la anterior dejaba de funcionar durante los partidos de fútbol).']],
+  [77, ['📤 «Invitar a alguien» (en Ajustes) manda una imagen con lo mejor de la app y, debajo, los enlaces para descargarla.']],
+  [71, ['📋 La ubicación de la tienda también se puede guardar sin estar allí: pegando el enlace de Google Maps o buscándola por su nombre.',
+        '💰 El rango de precio se escribe en dos casillas: «Desde … hasta …».']],
+  [69, ['🎁 Esta ventana de novedades: cuando haya cambios en la app, te los contará aquí.']],
+  [68, ['💶 «Comparar precios»: busca el mismo artículo más barato (Google, idealo) o parecidos más baratos (AliExpress, Temu, Shein).',
+        '📷 «Buscar por la foto»: Google Lens te enseña tiendas con ese artículo o parecidos.',
+        '🖼 La foto tiene un solo botón con todas las opciones (cámara, galería, pegar, Google, dibujo).',
+        '💰 Precio: «+ Poner un rango» para escribir «desde – hasta» con el teclado de números.',
+        '📍 Tienda: «Estoy aquí» guarda dónde está, y con «📍 Mapa» la abres en Google Maps.']],
+  [64, ['📷 Puedes hacer la foto directamente con la cámara.', '🏬 Puedes apuntar en qué tienda lo has visto.']],
+  [63, ['⚡ Si la web va lenta o está bloqueada, la app abre la copia guardada en vez de quedarse cargando.']],
+  [62, ['🔎 En la ficha de cada persona, filtrar y ordenar los regalos por estado (idea, pedido, en casa…).']],
+  [61, ['🔑 Entrar con Google y recuperar la contraseña por correo.']],
+];
+function newsSheet(all) {
+  const seen = +localStorage.newsSeen || 0;
+  const list = NEWS.filter(([v]) => all || v > seen);
+  localStorage.newsSeen = WEB_V;
+  if (!list.length) return;
+  openSheet({
+    title: '🎁 Novedades', cancelLabel: 'Cerrar',
+    body: `<p class="muted small" style="margin-top:0">${all ? 'Lo último que se ha añadido a la app:' : 'Desde la última vez que la abriste:'}</p>
+      <ul style="padding-left:20px;margin:0">${list.flatMap(([, it]) => it).map(t => `<li style="margin-bottom:8px">${esc(t)}</li>`).join('')}</ul>`,
+  });
+}
+function checkNews() {
+  // Primera vez con esta función: a quien ya usaba la app se le enseñan las novedades recientes; a quien empieza, nada
+  if (localStorage.newsSeen == null) localStorage.newsSeen = db.items.size ? 60 : WEB_V;
+  if (+localStorage.newsSeen >= WEB_V) return;
+  whenUnlocked(() => setTimeout(() => { if (!sheet.open) newsSheet(false); }, 1500));
+}
+
+// ¿Hay un .apk más nuevo? (solo en la app Android). descargas/version.json dice cuál es el último.
+// Con un .apk anterior al 1.9 no se sabe cuál hay instalado: se da por antiguo.
+let apkState = { installed: null, latest: null, checked: false };
+const apkNewer = () => !!(apkState.latest && (!apkState.installed || apkState.installed.versionCode < apkState.latest.versionCode));
+async function checkApkUpdate() {
+  if (!NATIVE || !navigator.onLine) return;
+  try { apkState.installed = await nativeCall('ShareIn', 'appInfo'); } catch { apkState.installed = null; }
+  try { apkState.latest = await (await fetch(DL + 'version.json', { cache: 'no-store' })).json(); } catch { return; }
+  apkState.checked = true;
+  if (apkNewer()) {
+    await addNotice(`apk:${apkState.latest.versionCode}`, { src: 'apk', text: `📲 Hay una versión nueva de la app (${apkState.latest.versionName}). Toca aquí para ver qué trae y pulsa «Actualizar».` });
+    renderBell();
+  }
+  if (ui.view === 'ajustes' && !sheet.open) render();
+}
+// Qué trae la app nueva respecto a la instalada (descargas/version.json → changes)
+const apkChanges = () => (apkState.latest?.changes || []).filter(c => !apkState.installed || c.code > apkState.installed.versionCode);
+async function apkUpdate() {
+  toast('Descargando la versión nueva…', 4000);
+  try {
+    const r = await nativeCall('ShareIn', 'installApk', { url: DL + 'Regalos.apk' });
+    if (r?.needsPermission) alert('Android pide permiso para que Regalos pueda instalar su actualización.\n\nActiva «Permitir de esta fuente» en la pantalla que se ha abierto, vuelve aquí y pulsa otra vez «Actualizar».');
+  } catch (e) {
+    // .apk anterior al 1.9 (sin instalador propio) o fallo: se descarga con el navegador
+    if (!/not implemented|no implementado|is not implemented/i.test(e?.message || '')) toast(e?.message || 'No se ha podido descargar', 4000);
+    openExternal(DL + 'Regalos.apk');
+  }
+}
+
+// 📤 Invitar a alguien: el flyer (descargas/flyer.jpg) con el texto y los enlaces como pie de foto.
+// App Android: ShareIn.shareFile (.apk 2.5; con uno anterior, solo el texto). Navegador del móvil: menú de compartir.
+// Ordenador (si no deja compartir imágenes): se descarga el flyer, se copia el texto y se explica qué hacer.
+async function inviteApp() {
+  const msg = `🎁 Te recomiendo la app Regalos 👆
+
+📲 Android: ${DL}Regalos.apk
+🍏 iPhone u ordenador: ${location.origin}/
+📘 Guía: ${GUIDE}`;
+  const textOnly = () => window.open('https://wa.me/?text=' + encodeURIComponent(msg), '_blank');
+  let blob = null;
+  try { const r = await fetch(DL + 'flyer.jpg', { cache: 'no-store' }); if (r.ok) blob = await r.blob(); } catch { }
+  if (NATIVE) {
+    if (!blob) return textOnly();
+    try {
+      const data = await new Promise(r => { const fr = new FileReader(); fr.onload = () => r(String(fr.result).split(',')[1]); fr.readAsDataURL(blob); });
+      expectReturn();
+      await nativeCall('ShareIn', 'shareFile', { data, mime: 'image/jpeg', text: msg, title: 'Invitar con…' });
+    } catch { textOnly(); }   // .apk anterior al 2.5: solo el texto
+    return;
+  }
+  const file = blob && new File([blob], 'Regalos.jpg', { type: 'image/jpeg' });
+  if (file && navigator.canShare?.({ files: [file], text: msg })) {
+    try { await navigator.share({ files: [file], text: msg }); } catch { }
+    return;
+  }
+  if (!file) { if (navigator.share) navigator.share({ text: msg }).catch(() => { }); else textOnly(); return; }
+  // Ordenador: descargar la imagen y copiar el texto
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'Regalos.jpg'; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+  let copied = true; try { await navigator.clipboard.writeText(msg); } catch { copied = false; }
+  const d = document.createElement('dialog');
+  d.className = 'mini-dialog';
+  d.innerHTML = `<p style="margin-top:0"><b>📤 Invitar a alguien</b></p>
+    <p class="small">He descargado la imagen (<b>Regalos.jpg</b>, en Descargas)${copied ? ' y he copiado el texto' : ''}. En WhatsApp:</p>
+    <ol class="small" style="padding-left:20px;margin:0 0 10px;line-height:1.5">
+      <li>Abre el chat de la persona.</li>
+      <li>Pulsa el <b>clip</b> 📎 → <b>Fotos y vídeos</b> y elige <b>Regalos.jpg</b>.</li>
+      <li>En el comentario de la foto, ${copied ? 'pulsa <b>Ctrl + V</b> para pegar el texto' : 'pega este texto'}, y envía.</li></ol>
+    ${copied ? '' : `<textarea readonly rows="5" style="width:100%">${esc(msg)}</textarea>`}
+    <div class="btn-row"><button type="button" class="btn secondary" data-x>Cerrar</button><button type="button" class="btn" data-w>Abrir WhatsApp Web</button></div>`;
+  document.body.append(d);
+  d.querySelector('[data-x]').onclick = () => d.close();
+  d.querySelector('[data-w]').onclick = () => { window.open('https://web.whatsapp.com/', '_blank'); d.close(); };
+  d.addEventListener('close', () => d.remove());
+  d.showModal();
+}
+
+// Enlaces con el código ya puesto (https://…/?unirse=CÓDIGO o ?lista=CÓDIGO): abren la app Android (si está
+// instalada y la dirección verificada, ver .well-known/assetlinks.json) o la web, con el formulario relleno.
+const codeLink = (kind, code) => `${location.origin}/?${kind}=${encodeURIComponent(code)}`;
+function handleCodeLink() {
+  const q = new URLSearchParams(location.search), g = q.get('unirse'), l = q.get('lista');
+  if (!g && !l) return;
+  history.replaceState(history.state, '', location.pathname);   // que no se vuelva a abrir al recargar
+  whenUnlocked(() => {
+    if (!db.getSession()) return toast('Para usar el código, primero entra con tu cuenta (⚙️ Ajustes) y vuelve a abrir el enlace.', 6000);
+    if (g) joinGroupForm(g); else followListForm(l);
+  });
+}
+
+function joinGroupForm(code = '') {
+  if (!db.getSession()) return toast('Primero entra con tu cuenta (en Ajustes).', 4000);
+  openSheet({
+    title: 'Unirme con un código', saveLabel: 'Unirme',
+    body: `
+      <label class="field"><span>Código que te han mandado</span><input name="code" value="${esc(code)}" placeholder="Ej: K7P2QX9M" autocapitalize="characters" autocomplete="off" style="text-transform:uppercase;letter-spacing:3px;font-size:1.2rem" required></label>
+      <label class="field"><span>Tu nombre (lo verán los demás)</span><input name="me" value="${esc(localStorage.myName || '')}" placeholder="Ej: Anuska" required></label>
+      <p class="muted small">Verás los regalos compartidos de esa persona y podrás añadir más. Tus demás datos siguen siendo solo tuyos.</p>`,
+    onSave: async fd => {
+      const code = (fd.get('code') || '').replace(/[^a-z0-9]/gi, '').toUpperCase(), me = fd.get('me').trim();
+      if (!code || !me) throw new Error('Escribe el código y tu nombre.');
+      localStorage.myName = me;
+      let gid;
+      try { gid = await db.rpc('join_group', { p_code: code, p_name: me }); }
+      catch (e) { throw new Error(/no v[aá]lido/i.test(e.message) ? 'Ese código no existe. Revísalo.' : 'No se ha podido unir: ' + e.message); }
+      await refreshGroups();
+      if (glinkOf(gid)) { showGroup(gid); return false; }
+      linkGroupForm(gid);
+      return false;
+    },
+  });
+}
+
+// Persona nueva al unirse a un grupo o abrir una lista: nombre a mano o cogida de mis contactos (con foto)
+const canContacts = () => NATIVE || 'contacts' in navigator;
+// Foto de un contacto elegido en Android. Si el contacto tiene varias (sus «copias» de Google, teléfono, Samsung…),
+// se deja elegir cuál (ContactPhotosPlugin, .apk 1.7). Con un .apk anterior, la que da el selector, como antes.
+async function nativeContactImage(c) {
+  let img = c.image?.base64String || '';
+  if (img && !img.startsWith('data:')) img = 'data:image/png;base64,' + img;
+  if (!c.contactId) return img || null;
+  let photos = [];
+  try { photos = (await nativeCall('ContactPhotos', 'list', { contactId: String(c.contactId) }))?.photos || []; }
+  catch (e) { return img || null; }
+  // Quitar repetidas
+  const seen = new Set();
+  photos = photos.filter(p => { const k = p.image.length + p.image.slice(-80); if (seen.has(k)) return false; seen.add(k); return true; });
+  if (photos.length === 0) return img || null;
+  if (photos.length === 1) return photos[0].image;
+  return choosePhoto(photos);
+}
+function choosePhoto(photos) {
+  return new Promise(res => {
+    const d = document.createElement('dialog');
+    d.className = 'mini-dialog';
+    d.innerHTML = `<p style="margin-top:0"><b>Este contacto tiene varias fotos.</b> ¿Cuál pongo?</p>
+      <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(96px,1fr));gap:10px">
+        ${photos.map((p, i) => `<button type="button" data-i="${i}" style="background:none;border:2px solid ${p.primary ? '#f2b01e' : 'transparent'};border-radius:12px;padding:4px;cursor:pointer">
+          <img src="${p.image}" alt="" style="width:100%;aspect-ratio:1;object-fit:cover;border-radius:50%">
+          <div class="muted small">${esc(p.account || '')}${p.primary ? '<br>⭐ principal' : ''}</div></button>`).join('')}
+      </div>
+      <div class="btn-row" style="margin-top:12px"><button type="button" class="btn secondary" data-none>Sin foto</button></div>`;
+    document.body.append(d);
+    let out = null;
+    d.addEventListener('click', e => {
+      const b = e.target.closest('[data-i]');
+      if (b) { out = photos[+b.dataset.i].image; d.close(); }
+      else if (e.target.closest('[data-none]')) d.close();
+    });
+    d.addEventListener('close', () => { d.remove(); res(out); });
+    d.showModal();
+  });
+}
+
+async function pickOneContact() {
+  if (NATIVE) {
+    expectReturn();
+    const r = await nativeCall('Contacts', 'pickContact', { projection: { name: true, image: true } });
+    const c = r?.contact || {}, nm = c.name || {};
+    const name = (nm.display || [nm.given, nm.middle, nm.family].filter(Boolean).join(' ') || '').trim();
+    if (!name) return null;
+    const img = await nativeContactImage(c);
+    let photo = null;
+    if (img) try { photo = await withTimeout(fetch(img).then(x => x.blob()).then(b => toDataURL(b, 300, 0.8)), 4000); } catch { }
+    return name ? { name, photo } : null;
+  }
+  const [c] = (await pickContacts(false)) || [];
+  const name = c && (c.name || []).map(x => (x || '').trim()).find(Boolean);
+  return name ? { name, photo: await contactPhoto(c) } : null;
+}
+const newPersonBlock = name => `<div id="newP" hidden>
+  <label class="field"><span>Nombre de la persona nueva</span><input name="newName" value="${esc(name || '')}"></label>
+  <div style="display:flex;gap:10px;align-items:center;margin:-4px 0 12px"><span id="npPh"></span>
+    ${canContacts() ? '<button type="button" class="btn small secondary" id="npC">📇 Cogerla de mis contactos</button>' : ''}</div></div>`;
+function bindNewPerson(form, st) {
+  const sel = form.pid, box = form.querySelector('#newP');
+  const show = () => { form.querySelector('#npPh').innerHTML = st.photo ? `<img src="${st.photo}" alt="" style="width:44px;height:44px;border-radius:50%;object-fit:cover">` : ''; };
+  const upd = () => { box.hidden = sel.value !== ''; };
+  sel.addEventListener('change', upd); upd();
+  form.querySelector('#npC')?.addEventListener('click', async () => {
+    try {
+      const c = await pickOneContact();
+      if (!c) return toast('No ha llegado ningún contacto.', 3500);
+      const same = people().find(p => normName(p.name) === normName(c.name));
+      if (same) { sel.value = same.id; upd(); return toast(`${same.name} ya estaba en tu lista: la he elegido`, 3500); }
+      form.newName.value = c.name; st.photo = c.photo; show();
+    } catch (e) { toast(/permission/i.test(e?.message || '') ? 'Hace falta dar permiso para ver los contactos.' : 'Problema con los contactos: ' + (e?.message || e), 5000); }
+  });
+}
+const saveNewPerson = (fd, st, fallback) => db.save({ kind: 'person', name: (fd.get('newName') || '').trim() || fallback || 'Sin nombre', budget: null, evMigrated: true, notes: '', photo: st.photo || null });
+
+// Al unirse: ¿con qué persona y evento de mi lista corresponde?
+function linkGroupForm(gid) {
+  const info = groupInfo[gid] || {};
+  const ps = people(), evs = activeEvents();
+  const pm = ps.find(p => normName(p.name) === normName(info.person_name));
+  const em = evs.find(e => normName(e.name) === normName(info.event_name)) || evs.find(e => info.event_date && e.date === info.event_date);
+  const st = { photo: null };
+  openSheet({
+    title: '¿Dónde lo guardo?', saveLabel: 'Guardar',
+    body: `
+      <p style="margin-top:0">Te has unido a los regalos de <b>${esc(info.person_name)}</b> en <b>${esc(info.event_name)}</b>. ¿Con qué persona y evento de tu lista se corresponde?</p>
+      <label class="field"><span>Persona</span><select name="pid">${ps.map(p => `<option value="${p.id}" ${p === pm ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}<option value="" ${pm ? '' : 'selected'}>＋ Persona nueva</option></select></label>
+      ${newPersonBlock(info.person_name)}
+      <label class="field"><span>Evento</span><select name="eid">${evs.map(e => `<option value="${e.id}" ${e === em ? 'selected' : ''}>${esc(evName(e))}</option>`).join('')}<option value="" ${em ? '' : 'selected'}>＋ Nuevo: ${esc(info.event_name)}</option></select></label>`,
+    onOpen: form => bindNewPerson(form, st),
+    onSave: async fd => {
+      let pid = fd.get('pid'), eid = fd.get('eid');
+      if (!pid) pid = (await saveNewPerson(fd, st, info.person_name)).id;
+      if (!eid) eid = (await db.save({ kind: 'event', name: info.event_name || 'Evento', date: info.event_date || '', icon: '🎁', people: [pid], budgets: {} })).id;
+      else { const e = eventOf(eid); if (!inEvent(e, pid)) await db.save({ ...e, people: [...(e.people || []), pid] }); }
+      const old = glinkOf(gid);
+      await db.save({ id: await uuidFrom('glink:' + gid), ...(old || {}), kind: 'glink', groupId: gid, personId: pid, eventId: eid });
+      try { await db.pullGroup(gid); } catch { }
+      closeSheet(); go('evento', eid); toast('¡Listo! Ya compartís los regalos 🤝', 3500);
+      return false;
+    },
+  });
+}
+
+// ---------- Listas: «Mis deseos» y las listas que me han compartido ----------
+// Mi lista: elementos 'mywish' { listId, title, url, image, price, note }. Una lista por cuenta (tabla wishlists, ver listas.sql).
+// Las listas que sigo: sus 'mywish' llegan con la sincronización (solo lectura). 'wlink' (privado) = esa lista → una persona mía.
+// Marcas «ya está cogido» (wish_marks): solo las ven quienes siguen la lista, sin saber quién fue; la dueña no las ve.
+let listInfo = (() => { try { return JSON.parse(localStorage.listInfo || '{}'); } catch { return {}; } })();
+const byNew = (a, b) => (b.created_at || '').localeCompare(a.created_at || '');
+const myListId = () => listInfo.mine?.id || localStorage.myListId || '';
+const isMyWish = w => !w.listId || w.listId === myListId();
+const myWishes = () => db.list('mywish').filter(isMyWish).sort(byNew);
+const followedLists = () => Object.values(listInfo.lists || {}).sort((a, b) => (a.owner_name || '').localeCompare(b.owner_name || '', 'es'));
+const listWishes = lid => db.list('mywish').filter(w => w.listId === lid).sort(byNew);
+const markOf = wid => listInfo.marks?.[wid];
+const visibleWishes = lid => listWishes(lid).filter(w => !markOf(w.id));
+const wlinkOf = lid => db.list('wlink').find(l => l.listId === lid);
+const listsOfPerson = pid => db.list('wlink').filter((l, i, all) => l.personId === pid && listInfo.lists?.[l.listId] && all.findIndex(x => x.listId === l.listId && x.personId === pid) === i);
+// Enlaces repetidos (mismo grupo o misma lista, creados en dos dispositivos): se deja uno y se borran los demás.
+// Todos los dispositivos eligen el mismo (primero el que apunta a una persona que existe, luego por id).
+async function dedupeLinks(kind, key) {
+  const by = {};
+  for (const l of db.list(kind)) (by[l[key]] ||= []).push(l);
+  for (const ls of Object.values(by)) {
+    if (ls.length < 2) continue;
+    ls.sort((a, b) => (!!person(b.personId) - !!person(a.personId)) || a.id.localeCompare(b.id));
+    for (const x of ls.slice(1)) await db.remove(x.id);
+    diag(`Enlaces repetidos (${kind}) quitados: ${ls.length - 1}`);
+  }
+}
+const giftFromWish = wid => gifts().find(g => g.fromWish?.wishId === wid);
+const wishLinks = w => (w.links?.length ? w.links : (w.url ? [w.url] : [])).filter(Boolean);
+const myWishLabel = w => w.title || (w.url ? shortLink(w.url) : 'Sin nombre');
+const linkList = ls => ls.map(u => `<a class="link small" href="${esc(u)}" target="_blank" rel="noopener" style="display:block">↗ Abrir ${esc(shortLink(u))}</a>`).join('');
+
+async function refreshLists() {
+  if (!db.getSession()) return;
+  try {
+    const uid = db.userId();
+    const [ls, fs, marks] = await Promise.all([
+      db.api('wishlists?select=id,owner,code,owner_name'),
+      db.api('wishlist_followers?select=list_id,user_id,name&order=joined_at.asc'),
+      db.rpc('list_marks', {}),
+    ]);
+    const mine = ls.find(l => l.owner === uid) || null;
+    const info = {
+      mine,
+      followers: mine ? fs.filter(f => f.list_id === mine.id && f.user_id !== uid) : [],
+      lists: Object.fromEntries(ls.filter(l => l.owner !== uid).map(l => [l.id, l])),
+      marks: Object.fromEntries((marks || []).map(m => [m.wish_id, { list: m.list_id, mine: m.mine }])),
+    };
+    if (mine) localStorage.myListId = mine.id;
+    const changed = JSON.stringify(info) !== JSON.stringify(listInfo);
+    listInfo = info; localStorage.listInfo = JSON.stringify(info);
+    // Lista recién abierta (o en otro dispositivo): bajar también sus deseos antiguos
+    const keep = new Set([...Object.keys(info.lists), mine?.id, localStorage.myListId].filter(Boolean));
+    const pulled = JSON.parse(localStorage.pulledLists || '[]').filter(id => keep.has(id));
+    for (const id of Object.keys(info.lists)) if (!pulled.includes(id)) { await db.pullList(id); pulled.push(id); }
+    localStorage.pulledLists = JSON.stringify(pulled);
+    // Listas que ya no veo: se olvidan sus deseos en este dispositivo
+    const gone = [...db.items.values()].filter(i => i.kind === 'mywish' && i.listId && !keep.has(i.listId)).map(i => i.id);
+    if (gone.length) await db.forget(gone);
+    await dedupeLinks('wlink', 'listId');
+    await checkGoneWishes();
+    await detectListChanges();
+    if (changed && !sheet.open) render();
+  } catch (e) { /* sin listas.sql en Supabase o sin conexión */ }
+}
+
+async function markWish(w, on) {
+  try { await db.rpc(on ? 'mark_wish' : 'unmark_wish', { p_list: w.listId, p_wish: w.id }); }
+  catch (e) { toast(`No se ha podido ${on ? 'quitar' : 'deshacer'}: ${navigator.onLine ? e.message : 'no hay conexión'}`, 4000); return false; }
+  await refreshLists(); render();
+  return true;
+}
+
+function myWishRow(w, actions = '') {
+  const line = 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap';
+  return `<div class="card row clickable" data-act="${isMyWish(w) ? 'edit-mywish' : 'view-mywish'}" data-id="${w.id}" style="padding:8px 10px">
+    ${w.image ? `<img class="thumb" src="${w.image}" alt="">` : `<div class="thumb">${w.url ? '🔗' : '⭐'}</div>`}
+    <div class="grow">
+      <div class="title small">${esc(myWishLabel(w))}</div>
+      ${starsHtml(w)}
+      ${hasPrice(w) ? `<div class="muted small">${priceTxt(w)}</div>` : ''}
+      ${w.title && w.url ? `<div class="muted small" style="${line}">${esc(shortLink(w.url))}${wishLinks(w).length > 1 ? ` <b>+${wishLinks(w).length - 1}</b>` : ''}</div>` : ''}
+      ${hasShop(w) ? `<div class="muted small" style="${line}">${shopTxt(w)} ${mapBtn(w)}</div>` : ''}
+      ${w.note ? `<div class="muted small" style="${line}">💬 ${esc(w.note)}</div>` : ''}
+    </div>${actions}</div>`;
+}
+
+function viewListas() {
+  const mine = myWishes(), fs = listInfo.followers || [];
+  const per = people().map(p => [p, wishesOf(p.id)]).filter(([, ws]) => ws.length);
+  return `
+  <h2>⭐ Mis deseos</h2>
+  <div class="card row clickable" data-act="open-list" data-id="me">
+    <div class="thumb">⭐</div>
+    <div class="grow"><div class="title">Mi lista de deseos</div>
+      <div class="muted small">${mine.length} deseo${mine.length === 1 ? '' : 's'} · ${fs.length ? '👀 la ven ' + esc(fs.map(f => f.name || '¿?').join(', ')) : 'sin compartir'}</div></div>
+  </div>
+  <h2>🎁 Listas que me han compartido</h2>
+  ${followedLists().map(l => {
+    const n = visibleWishes(l.id).length, pl = wlinkOf(l.id), p = pl && person(pl.personId);
+    return `<div class="card row clickable" data-act="open-list" data-id="${l.id}">
+      ${p ? avatar(p) : '<div class="thumb">⭐</div>'}
+      <div class="grow"><div class="title">Lista de ${esc(l.owner_name || '¿?')}</div>
+        <div class="muted small">${n} deseo${n === 1 ? '' : 's'} disponible${n === 1 ? '' : 's'}</div></div></div>`;
+  }).join('') || '<div class="card muted small">Nadie te ha compartido su lista todavía. Si te mandan un código, pulsa el botón de abajo.</div>'}
+  <div class="btn-row"><button class="btn secondary" data-act="follow-list">🔗 Abrir una lista con un código</button></div>
+  <h2>📝 Listas de deseos de cada persona</h2>
+  <p class="muted small" style="margin:-4px 4px 8px">Las ideas que recoges tú para cada persona (desde WhatsApp o con enlaces).</p>
+  ${per.map(([p, ws]) => {
+    const k = ws.filter(w => w.status === 'pending').length;
+    return `<div class="card row clickable" data-act="open-person-wishes" data-id="${p.id}">${avatar(p)}
+      <div class="grow"><div class="title">${esc(p.name)}</div><div class="muted small">${k ? `⭐ ${k} por revisar` : 'todo revisado 👍'} · ${ws.length} en total</div></div></div>`;
+  }).join('') || '<div class="card muted small">Todavía no hay deseos recogidos para nadie.</div>'}`;
+}
+
+function viewMyList() {
+  const ws = myWishes(), fs = listInfo.followers || [];
+  return `<div class="card">
+    <div class="muted small">Ve apuntando lo que te gustaría que te regalaran, en cualquier momento del año. No cuenta en ningún presupuesto.</div>
+    <div class="small" style="margin-top:6px">${fs.length ? '👀 La ven: <b>' + esc(fs.map(f => f.name || '¿?').join(', ')) + '</b>' : '<span class="muted">Todavía no la has compartido con nadie.</span>'}</div>
+    <div class="btn-row"><button class="btn small" data-act="share-list">📤 Compartir mi lista</button><button class="btn small secondary" data-act="reset-list">🔄 Actualizar para todos</button></div>
+  </div>
+  <button class="btn secondary small" data-act="paste-chat" data-id="__me" style="margin-bottom:8px">📋 Pegar mensajes de WhatsApp</button>
+    <button class="btn secondary small" data-act="chat-file" data-id="__me" style="margin-bottom:8px">📂 Abrir chat exportado</button>
+  ${ws.map(w => myWishRow(w)).join('') || '<div class="empty">Aún no hay nada.<br>Pulsa <b style="display:inline;font-size:1rem">+</b> para añadir un deseo.</div>'}`;
+}
+
+function viewOtherList(l) {
+  const all = listWishes(l.id), vis = all.filter(w => !markOf(w.id)), mineMarked = all.filter(w => markOf(w.id)?.mine);
+  const pl = wlinkOf(l.id), p = pl && person(pl.personId), who = esc(l.owner_name || 'esta persona');
+  const acts = w => {
+    const g = giftFromWish(w.id);
+    return `<div style="display:flex;flex-direction:column;gap:6px">
+      ${g ? `<button class="btn small secondary" data-act="edit-gift" data-id="${g.id}" title="Ya está en tus regalos">💡✔</button>` : `<button class="btn small" data-act="wish-idea" data-id="${w.id}" title="Pasar a mis ideas">💡</button>`}
+      <button class="btn small secondary" data-act="wish-mark" data-id="${w.id}" title="Ya está cogido: quitarlo para los demás">✔ Cogido</button></div>`;
+  };
+  return `<div class="card">
+    <div class="muted small">Lo que a ${who} le gustaría que le regalaran.<br>💡 lo pasa a tus ideas${p ? ` para <b>${esc(p.name)}</b>` : ''}. ✔ Cogido lo quita para los demás que ven esta lista: ${who} lo sigue viendo y nadie sabe quién fue.</div>
+    ${p ? '' : `<div class="btn-row"><button class="btn small" data-act="link-list" data-id="${l.id}">Elegir a quién corresponde en mi lista</button></div>`}
+  </div>
+  ${vis.map(w => myWishRow(w, acts(w))).join('') || '<div class="card muted small">No queda nada disponible en esta lista.</div>'}
+  ${mineMarked.length ? `<h2>✔ Quitados por ti (${mineMarked.length})</h2>
+    <p class="muted small" style="margin:-4px 4px 8px">Los demás ya no los ven. Si fue un error, deshazlo.</p>
+    ${mineMarked.map(w => myWishRow(w, `<button class="btn small secondary" data-act="wish-unmark" data-id="${w.id}">↩ Deshacer</button>`)).join('')}` : ''}
+  <div class="btn-row"><button class="btn danger small" data-act="unfollow-list" data-id="${l.id}">Dejar de ver esta lista</button></div>`;
+}
+
+function myWishForm(w = {}) {
+  const st = { photo: w.image || null, loc: w.shopLoc || null };
+  openSheet({
+    title: w.id ? 'Mi deseo' : 'Nuevo deseo',
+    body: `
+      ${photoField(st.photo, false, '⭐')}
+      <label class="field"><span>¿Qué te gustaría?</span><input name="title" value="${esc(w.title || '')}" placeholder="Ej: Unos auriculares"></label>
+${shopField(w)}
+      <div class="field"><span class="muted small">Dónde comprarlo (enlaces, si los tienes)</span>
+        <div id="links" style="margin-top:4px">${(wishLinks(w).length ? wishLinks(w) : ['']).map(linkRow).join('')}</div>
+        ${linkList(wishLinks(w))}
+        <button type="button" class="btn small secondary" id="addLink" style="margin-top:4px">+ Otro enlace</button>
+        ${compareRow()}
+      </div>
+      <div class="field"><span>¿Cuánto lo deseas?</span><div class="stars big" id="wStars">${[1, 2, 3, 4, 5].map(k => `<button type="button" class="${k <= (+w.stars || 0) ? 'on' : ''}" data-k="${k}">★</button>`).join('')}</div></div>
+      ${priceField(w, 'Precio aproximado (€)')}
+      <label class="field"><span>Notas (talla, color, modelo…)</span><textarea name="note">${esc(w.note || '')}</textarea></label>
+      ${w.id ? '<button type="button" class="btn danger" id="delW" style="width:100%;margin-top:10px">Quitar de mi lista</button>' : ''}`,
+    onOpen: form => {
+      const show = bindPhoto(form, st, 800, '⭐');
+      bindPrice(form); bindShopLoc(form, st);
+      st.stars = +w.stars || 0;
+      form.querySelector('#wStars').addEventListener('click', e => {
+        const k = +e.target.closest('[data-k]')?.dataset.k; if (!k) return;
+        st.stars = st.stars === k ? 0 : k;
+        form.querySelectorAll('#wStars button').forEach(b => b.classList.toggle('on', +b.dataset.k <= st.stars));
+      });
+      form.querySelector('.photo-pick').insertAdjacentHTML('afterend', '<p class="muted small" id="linkInfo" hidden style="margin:-4px 0 12px"></p>');
+      form.querySelector('.ph-opts').insertAdjacentHTML('beforeend', '<button type="button" class="btn small secondary" id="pickIcon">🎨 Poner un dibujo</button>');
+      form.querySelector('#pickIcon').onclick = async () => { const ph = await pickIcon(form.title.value); if (ph) { st.photo = ph; show(); } };
+      const links = form.querySelector('#links');
+      links.addEventListener('change', e => { const v = e.target.value?.trim(); if (e.target.name === 'link' && v && !st.photo) fillFromLink(form, st, show, v); });
+      form.querySelector('#addLink').onclick = () => { links.insertAdjacentHTML('beforeend', linkRow()); links.lastElementChild.querySelector('input').focus(); };
+      links.addEventListener('click', e => {
+        if (e.target.closest('.rm-link')) { const r = e.target.closest('.link-row'); if (links.children.length > 1) r.remove(); else r.querySelector('input').value = ''; }
+      });
+      if (!w.id && w.url && !st.photo) fillFromLink(form, st, show, w.url);
+      form.querySelector('#delW')?.addEventListener('click', async () => {
+        if (!confirm(`¿Quitar «${myWishLabel(w)}» de tu lista? Dejará de verse para todos.
+
+Si alguien ya lo tenía apuntado, se le avisará.`)) return;
+        await db.remove(w.id); closeSheet(); toast('Quitado de tu lista');
+      });
+    },
+    onSave: async fd => {
+      const title = fd.get('title').trim(), links = fd.getAll('link').map(x => x.trim()).filter(Boolean), url = links[0] || '';
+      if (!title && !url) throw new Error('Escribe qué te gustaría (o pega un enlace).');
+      await db.save({
+        ...w, kind: 'mywish', listId: w.listId || myListId(), title, url, links,
+        ...parsePrice(priceInput(fd)), stars: st.stars || 0, note: fd.get('note').trim(), shop: (fd.get('shop') || '').trim(), shopLoc: st.loc || null, image: st.photo,
+        // En el móvil el formulario ya ha leído la tienda; si se guarda en el PC, el móvil lo intentará luego
+        ...(st.photo || !url ? { previewTried: true } : tried(false)),
+      });
+      toast('Guardado en tu lista');
+    },
+  });
+}
+
+// Deseo de una lista ajena: solo se ve (no se puede cambiar)
+function otherWishView(w) {
+  const l = listInfo.lists?.[w.listId] || {}, g = giftFromWish(w.id), mk = markOf(w.id);
+  openSheet({
+    title: 'Deseo de ' + (l.owner_name || '¿?'), cancelLabel: 'Cerrar',
+    body: `
+      ${w.image ? `<img class="big-img wish-img" src="${w.image}" alt="">` : ''}
+      <div class="card" style="margin-top:10px">
+        <div class="title" style="white-space:normal">${esc(myWishLabel(w))}</div>
+        ${starsHtml(w)}
+        ${hasPrice(w) ? `<div>${priceTxt(w)}</div>` : ''}
+        ${linkList(wishLinks(w))}
+        ${hasShop(w) ? `<div class="small" style="margin-top:6px">${shopTxt(w)} ${mapBtn(w)}</div>` : ''}
+        ${w.title ? compareRow(w.title, !!w.image) : ''}
+        ${w.note ? `<div class="small" style="white-space:pre-wrap;margin-top:6px">💬 ${esc(w.note)}</div>` : ''}
+      </div>
+      ${g ? '<p class="muted small">Ya está en tus regalos.</p>' : ''}
+      <div class="btn-row">
+        ${g ? '' : '<button type="button" class="btn" id="oIdea">💡 Pasar a mis ideas</button>'}
+        ${mk ? (mk.mine ? '<button type="button" class="btn secondary" id="oUnmark">↩ Deshacer «cogido»</button>' : '') : '<button type="button" class="btn secondary" id="oMark">✔ Ya está cogido</button>'}
+      </div>`,
+    onOpen: f => {
+      f.querySelector('#oIdea')?.addEventListener('click', () => wishToIdea(w.id));
+      f.querySelector('#oMark')?.addEventListener('click', async () => { if (await askMark(w)) closeSheet(); });
+      f.querySelector('#oUnmark')?.addEventListener('click', async () => { if (await markWish(w, false)) { closeSheet(); toast('Vuelve a estar en la lista para todos'); } });
+    },
+  });
+}
+
+async function askMark(w) {
+  const l = listInfo.lists?.[w.listId] || {};
+  if (!confirm(`¿Quitar «${myWishLabel(w)}» de la lista para los demás?\n\n${l.owner_name || 'Su dueña'} lo seguirá viendo y nadie sabrá que fuiste tú. Podrás deshacerlo.`)) return false;
+  const ok = await markWish(w, true);
+  if (ok) toast('Quitado para los demás');
+  return ok;
+}
+
+function wishToIdea(id) {
+  const w = db.items.get(id), l = wlinkOf(w.listId);
+  if (!l || !person(l.personId)) return linkListForm(w.listId, () => wishToIdea(id));
+  giftForm({}, {
+    personId: l.personId, title: w.title || '', links: wishLinks(w), photo: w.image || null,
+    price: w.price ?? null, priceMin: w.priceMin ?? null, priceMax: w.priceMax ?? null, notes: w.note || '', shop: w.shop || '', shopLoc: w.shopLoc || null, fromWish: { listId: w.listId, wishId: w.id },
+  });
+}
+
+// Al comprar un regalo sacado de una lista compartida: ¿quitarlo de esa lista para los demás? (se pregunta una vez)
+async function offerUnmark(g) {
+  const fw = g?.fromWish;
+  if (!fw || fw.asked || !bought(g)) return;
+  const w = db.items.get(fw.wishId), l = listInfo.lists?.[fw.listId];
+  if (!w || w.deleted || !l || markOf(w.id)) return;
+  const cur = db.items.get(g.id);
+  if (cur) await db.save({ ...cur, fromWish: { ...fw, asked: true } });
+  if (confirm(`«${g.title}» está en la lista de deseos de ${l.owner_name}.\n\n¿Lo quito de su lista para los demás, para que nadie más lo compre? ${l.owner_name} lo seguirá viendo y nadie sabrá que fuiste tú. Podrás deshacerlo desde su lista.`)) {
+    if (await markWish(w, true)) toast('Quitado de la lista para los demás', 3000);
+  }
+}
+
+// Regalo sacado de una lista ajena cuyo deseo ya no está (la dueña lo borró u otra persona lo marcó como cogido).
+// Mismo aviso en los dos casos, para no dar pistas del motivo. Se avisa una vez (fromWish.gone, se sincroniza).
+async function checkGoneWishes() {
+  const pulled = JSON.parse(localStorage.pulledLists || '[]'), news = [];
+  for (const g0 of gifts()) {
+    const fw = g0.fromWish;
+    if (!fw?.listId || !listInfo.lists?.[fw.listId] || !pulled.includes(fw.listId)) continue;
+    const w = db.items.get(fw.wishId), mk = w && markOf(w.id);
+    const gone = !w || !!w.deleted || !!(mk && !mk.mine);
+    if (gone === !!fw.gone) continue;
+    const cur = db.items.get(g0.id); if (!cur) continue;
+    const { gone: _, ...rest } = fw;
+    await db.save({ ...cur, fromWish: gone ? { ...rest, gone: todayISO() } : rest });
+    if (gone) news.push(g0);
+  }
+  if (!news.length) return;
+  for (const g of news) await addNotice(`gift:${g.id}:gone:${todayISO()}`, { src: 'gift', giftId: g.id,
+    text: `⚠️ «${g.title}» ya no está en la lista de deseos de ${listInfo.lists[g.fromWish.listId]?.owner_name || '¿?'}: ${bought(g) ? 'si ya lo has comprado, mira si puedes devolverlo o cambiarlo.' : 'mejor no lo compres.'} (Puede que ya no lo quiera o que alguien se haya adelantado.)` });
+  renderBell();
+  toast(`🔔 ${news.length === 1 ? 'Un regalo tuyo ya no está' : news.length + ' regalos tuyos ya no están'} en la lista de deseos de donde lo sacaste. Míralo en los avisos.`, 6000);
+}
+
+// ¿Con qué persona de mi lista se corresponde una lista compartida?
+function linkListForm(lid, then) {
+  const l = listInfo.lists?.[lid] || {}, ps = people();
+  const pm = ps.find(p => normName(p.name) === normName(l.owner_name)), st = { photo: null };
+  openSheet({
+    title: '¿De quién es esta lista?', saveLabel: 'Guardar',
+    body: `
+      <p style="margin-top:0">Es la lista de deseos de <b>${esc(l.owner_name || '¿?')}</b>. ¿Con qué persona de tu lista se corresponde? Ahí irán las ideas que saques de ella.</p>
+      <label class="field"><span>Persona</span><select name="pid">${ps.map(p => `<option value="${p.id}" ${p === pm ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}<option value="" ${pm ? '' : 'selected'}>＋ Persona nueva</option></select></label>
+      ${newPersonBlock(l.owner_name)}`,
+    onOpen: form => bindNewPerson(form, st),
+    onSave: async fd => {
+      let pid = fd.get('pid');
+      if (!pid) pid = (await saveNewPerson(fd, st, l.owner_name)).id;
+      const old = wlinkOf(lid);
+      await db.save({ id: await uuidFrom('wlink:' + lid), ...(old || {}), kind: 'wlink', listId: lid, personId: pid });
+      if (then) { then(); return false; }
+      closeSheet(); go('lista', lid); toast(`Lista de ${l.owner_name} guardada ⭐`, 3000);
+      return false;
+    },
+  });
+}
+
+async function createMyList(name) {
+  const [l] = await db.api('wishlists?select=id,owner,code,owner_name', {
+    method: 'POST', headers: { Prefer: 'return=representation' }, body: JSON.stringify({ code: newCode(), owner_name: name }),
+  });
+  listInfo = { ...listInfo, mine: l, followers: [] };
+  localStorage.myListId = l.id; localStorage.listInfo = JSON.stringify(listInfo);
+  for (const w of db.list('mywish').filter(w => !w.listId)) await db.save({ ...w, listId: l.id });
+}
+
+async function shareMyList() {
+  if (!db.getSession()) return toast('Para compartir tu lista tienes que entrar con tu cuenta (en Ajustes).', 4000);
+  if (!listInfo.mine) await refreshLists();
+  if (listInfo.mine) return showMyListShare();
+  openSheet({
+    title: 'Compartir mi lista', saveLabel: 'Crear código',
+    body: `
+      <p style="margin-top:0">Te daré un código para mandarlo por WhatsApp. Quien lo tenga podrá ver tu lista, pero no cambiarla.</p>
+      <label class="field"><span>Tu nombre (lo verán los demás)</span><input name="me" value="${esc(localStorage.myName || '')}" placeholder="Ej: Anuska" required></label>`,
+    onSave: async fd => {
+      const me = fd.get('me').trim();
+      if (!me) throw new Error('Escribe tu nombre.');
+      localStorage.myName = me;
+      try { await createMyList(me); }
+      catch (e) { throw new Error('No se ha podido crear. ¿Has ejecutado listas.sql en Supabase? (' + e.message + ')'); }
+      showMyListShare();
+      return false;
+    },
+  });
+}
+
+function showMyListShare() {
+  const m = listInfo.mine, fs = listInfo.followers || [];
+  const msg = `Te comparto mi lista de deseos de la app Regalos ⭐\n👉 Pulsa aquí para verla: ${codeLink('lista', m.code)}\n\nO a mano, código: ${m.code}\n(En la app: Listas → 🔗 Abrir una lista con un código.)`;
+  openSheet({
+    title: '⭐ Compartir mi lista', cancelLabel: 'Cerrar',
+    body: `
+      <div class="card" style="text-align:center">
+        <div class="muted small">Código de tu lista</div>
+        <div style="font-size:1.9rem;font-weight:700;letter-spacing:4px;margin:4px 0">${esc(m.code)}</div>
+        <div class="btn-row"><button type="button" class="btn" id="sendCode">📤 Enviar por WhatsApp</button><button type="button" class="btn secondary" id="copyCode">Copiar</button></div>
+      </div>
+      <h2>Quién la ve (${fs.length})</h2>
+      <div class="card">${fs.map(f => `<div class="money-line"><span>${esc(f.name || '¿?')}</span><button type="button" class="chip" data-unshare="${f.user_id}">✕ Dejar de compartir</button></div>`).join('') || '<p class="muted small" style="margin:0">Todavía nadie. Mándales el código.</p>'}</div>
+      <p class="muted small">La ven pero no pueden cambiarla. Si alguien marca que algo ya está cogido, desaparece para los demás; tú lo sigues viendo y no sabrás quién fue.</p>`,
+    onOpen: f => {
+      f.querySelector('#sendCode').onclick = () => {
+        if (!NATIVE && navigator.share) navigator.share({ text: msg }).catch(() => {}); else window.open('https://wa.me/?text=' + encodeURIComponent(msg), '_blank');
+      };
+      f.querySelector('#copyCode').onclick = async () => {
+        try { await navigator.clipboard.writeText(msg); toast('Copiado. Pégalo en WhatsApp.'); } catch { toast('Código: ' + m.code, 5000); }
+      };
+      f.querySelectorAll('[data-unshare]').forEach(b => b.onclick = async () => {
+        const who = fs.find(x => x.user_id === b.dataset.unshare);
+        if (!confirm(`¿Dejar de compartir tu lista con ${who?.name || 'esta persona'}? Ya no la verá (podrás volver a mandarle el código).`)) return;
+        try { await db.api(`wishlist_followers?list_id=eq.${m.id}&user_id=eq.${b.dataset.unshare}`, { method: 'DELETE', headers: { Prefer: 'return=minimal' } }); }
+        catch (e) { return toast('No se ha podido: ' + e.message, 4000); }
+        await refreshLists(); showMyListShare();
+      });
+    },
+  });
+}
+
+function followListForm(code = '') {
+  if (!db.getSession()) return toast('Primero entra con tu cuenta (en Ajustes).', 4000);
+  openSheet({
+    title: 'Abrir una lista', saveLabel: 'Abrir',
+    body: `
+      <label class="field"><span>Código que te han mandado</span><input name="code" value="${esc(code)}" placeholder="Ej: K7P2QX9M" autocapitalize="characters" autocomplete="off" style="text-transform:uppercase;letter-spacing:3px;font-size:1.2rem" required></label>
+      <label class="field"><span>Tu nombre (lo verá quien te la compartió)</span><input name="me" value="${esc(localStorage.myName || '')}" placeholder="Ej: Anuska" required></label>
+      <p class="muted small">Verás su lista de deseos y podrás pasar cosas a tus ideas o marcar que ya están cogidas.</p>`,
+    onSave: async fd => {
+      const code = (fd.get('code') || '').replace(/[^a-z0-9]/gi, '').toUpperCase(), me = fd.get('me').trim();
+      if (!code || !me) throw new Error('Escribe el código y tu nombre.');
+      localStorage.myName = me;
+      let lid;
+      try { lid = await db.rpc('follow_list', { p_code: code, p_name: me }); }
+      catch (e) {
+        throw new Error(/propia/i.test(e.message) ? 'Ese es el código de tu propia lista 🙂'
+          : /no v[aá]lido/i.test(e.message) ? 'Ese código no existe. Revísalo (los de los regalos compartidos se ponen en Eventos).'
+          : 'No se ha podido abrir: ' + e.message);
+      }
+      await refreshLists();
+      if (wlinkOf(lid)) { closeSheet(); go('lista', lid); return false; }
+      linkListForm(lid);
+      return false;
+    },
+  });
+}
+
+// ---------- 🎅 Amigo invisible (requiere amigo.sql) ----------
+// El sorteo vive solo en el servidor (tablas ss, ss_people, ss_excl). La organizadora nunca ve el resultado:
+// cada participante lo descubre en amigo.html?c=CÓDIGO. Quien lo ve con su cuenta recibe un evento (ss_mine).
+let ssInfo = { list: [], people: {}, excl: {}, loaded: 0, missing: false, sig: '' };
+const ssOf = id => ssInfo.list.find(s => s.id === id);
+const ssPeople = id => (ssInfo.people[id] || []).slice().sort((a, b) => a.name.localeCompare(b.name, 'es'));
+const ssExcl = id => ssInfo.excl[id] || [];
+const ssNotes = id => ssInfo.notes?.[id] || [];
+const amigoUrl = s => new URL('amigo.html?c=' + s.code, location.href).href;
+const ssMissing = e => /404|PGRST20|does not exist|schema cache/i.test(e?.message || '');
+
+async function refreshAmigo(force) {
+  if (!db.getSession()) return;
+  if (!force && Date.now() - ssInfo.loaded < 15000) return;
+  ssInfo.loaded = Date.now();
+  try {
+    const [list, ps, ex, ns] = await Promise.all([
+      db.api('ss?select=*&order=created_at.desc'),
+      db.api('ss_people?select=id,ss_id,name,photo,claimed_at,seen_before,user_id&order=created_at.asc'),
+      db.api('ss_excl?select=*'),
+      // Avisos de los participantes (versión 53; sin el amigo.sql nuevo, no hay)
+      db.api('ss_notes?select=id,ss_id,from_person,about_person,kind,message,created_at&done_at=is.null&order=created_at.asc').catch(() => []),
+    ]);
+    list.forEach(x => { x.date = x.date ? String(x.date).slice(0, 10) : null; });
+    const sig = JSON.stringify([list, ps, ex, ns]);
+    const people = {}, excl = {}, notes = {};
+    ps.forEach(p => (people[p.ss_id] ||= []).push(p));
+    ex.forEach(x => (excl[x.ss_id] ||= []).push(x));
+    ns.forEach(x => (notes[x.ss_id] ||= []).push(x));
+    const changed = sig !== ssInfo.sig || ssInfo.missing;
+    ssInfo = { list, people, excl, notes, loaded: Date.now(), missing: false, sig };
+    // Aviso nuevo: se dice una vez
+    const seenN = new Set(JSON.parse(localStorage.amigoNotesSeen || '[]'));
+    const fresh = ns.filter(x => !seenN.has(x.id));
+    if (fresh.length) {
+      localStorage.amigoNotesSeen = JSON.stringify(ns.map(x => x.id));
+      const s1 = list.find(x => x.id === fresh[0].ss_id);
+      toast(`📨 ${fresh.length === 1 ? 'Tienes un aviso' : `Tienes ${fresh.length} avisos`} en el amigo invisible «${s1?.name || ''}». Míralo en Eventos.`, 6000);
+    }
+    if (changed && (ui.view === 'eventos' || ui.view === 'amigo')) render();
+  } catch (e) {
+    if (ssMissing(e)) { const was = ssInfo.missing; ssInfo.missing = true; if (!was && ui.view === 'eventos') render(); }
+  }
+}
+
+// Sorteos que he desvelado con mi cuenta → evento con la persona que me tocó y el presupuesto
+async function syncAmigoEvents() {
+  if (!db.getSession() || ssInfo.missing) return;
+  let rows;
+  try { rows = await db.rpc('ss_mine', {}); } catch { return; }
+  const mine = new Set();
+  for (const r of rows || []) {
+    const evId = await uuidFrom('amigo-ev:' + r.person_id);
+    mine.add(evId);
+    let ev = db.items.get(evId);
+    if (ev?.deleted) continue;                       // lo borraste: no se vuelve a crear
+    if (ev && r.ss_id && ev.amigoSs !== r.ss_id) ev = await db.save({ ...ev, amigoSs: r.ss_id, amigoGone: null });
+    const tag = (r.round || 1) + ':' + (r.receiver_name || '');
+    if (ev ? ev.amigoTag === tag : !r.receiver_name) continue;
+    let pid = null;
+    if (r.receiver_name) {
+      const norm = normText(r.receiver_name);
+      let p = people().find(x => normText(x.name) === norm);
+      if (!p) {
+        const id = await uuidFrom('amigo-p:' + r.person_id + ':' + norm);
+        const cur = db.items.get(id);
+        p = cur && !cur.deleted ? cur : await db.save({ id, kind: 'person', name: r.receiver_name, budget: null, evMigrated: true, notes: '', photo: r.receiver_photo || null });
+      }
+      pid = p.id;
+    }
+    const name = (/amigo/i.test(r.ss_name || '') ? r.ss_name : 'Amigo invisible ' + (r.ss_name || '')).trim();
+    const b = num(r.budget);
+    if (!ev) {
+      await db.save({ id: evId, kind: 'event', name, date: r.ss_date || '', icon: '🎅', people: [pid], budgets: b ? { [pid]: b } : {}, amigoTag: tag, amigoPerson: pid, amigoSs: r.ss_id || null });
+      toast(`🎅 ${name}: añadido a tus eventos`, 4000);
+    } else {
+      // Se repitió el sorteo: se quita a la persona de antes y se pone la nueva (si ya ha vuelto a entrar)
+      const old = ev.amigoPerson;
+      const ppl = (ev.people || []).filter(x => x !== old);
+      if (pid && !ppl.includes(pid)) ppl.push(pid);
+      const budgets = { ...(ev.budgets || {}) };
+      if (old) delete budgets[old];
+      if (pid && b) budgets[pid] = b;
+      await db.save({ ...ev, people: ppl, budgets, amigoTag: tag, amigoPerson: pid });
+      toast(pid ? `🎅 ${name}: con el sorteo repetido te toca ${r.receiver_name}` : `🎅 ${name}: se ha repetido el sorteo y lo anterior no vale. Vuelve a abrir el enlace.`, 7000);
+    }
+  }
+  // Eventos de sorteos que ya no me salen: ¿se ha borrado el sorteo? (si solo me liberaron el nombre, sigue existiendo)
+  const lost = db.list('event').filter(e => e.amigoSs && !e.amigoGone && !mine.has(e.id));
+  if (!lost.length) return;
+  let alive;
+  try { alive = await db.rpc('ss_alive', { p_ids: [...new Set(lost.map(e => e.amigoSs))] }) || []; } catch { return; }
+  for (const e of lost.filter(e => !alive.includes(e.amigoSs))) {
+    await db.save({ ...e, amigoGone: todayISO() });
+    await addNotice(`amigo-gone:${e.id}`, { src: 'amigo-gone', eventId: e.id, text: `🗑️ La organización ha borrado el amigo invisible «${e.name}»: ya no es válido.` });
+    if (ui.view === 'evento' && ui.personId === e.id) render();
+    askRemoveGoneAmigo(e);
+  }
+}
+
+async function askRemoveGoneAmigo(e) {
+  const n = gifts().filter(g => g.eventId === e.id).length;
+  if (!confirm(`🗑️ La organización ha borrado el amigo invisible «${e.name}».\n\nEse sorteo ya NO es válido, así que se recomienda borrar este evento de tu lista.${n ? `\n\nSus ${n} regalo${n === 1 ? '' : 's'} no se borran: pasan a «Sin evento».` : ''}\n\n¿Lo borro ahora?`)) {
+    return toast('Lo tienes marcado con ⚠️ en Eventos, por si lo quieres borrar luego.', 5000);
+  }
+  await removeEvent(db.items.get(e.id));
+  if (ui.view === 'evento' && ui.personId === e.id) go('eventos'); else render();
+  toast('Evento borrado');
+}
+
+function amigoSection() {
+  let body;
+  if (!db.getSession()) body = '<div class="card muted small">Para organizar un amigo invisible hay que entrar con tu cuenta (⚙️ Ajustes).</div>';
+  else if (ssInfo.missing) body = '<div class="card muted small">Falta preparar el servidor: ejecuta <b>amigo.sql</b> en Supabase (mira GUIA.md).</div>';
+  else body = ssInfo.list.map(s => {
+    const ps = ssPeople(s.id), seen = ps.filter(p => p.claimed_at).length;
+    return `<div class="card clickable" data-act="open-amigo" data-id="${s.id}"><div class="row">
+      <div style="font-size:2rem">🎅</div>
+      <div class="grow"><div class="title">${esc(s.name || 'Sin nombre')}</div>
+        <div class="muted small">${[s.date ? fmtDate(s.date) : '', `${ps.length} participante${ps.length === 1 ? '' : 's'}`, s.budget ? eur(s.budget) : ''].filter(Boolean).join(' · ')}</div>
+        <div class="small">${s.drawn_at ? `✅ Sorteado · lo han visto ${seen} de ${ps.length}` : '⏳ Sin sortear'}</div>
+        ${ssNotes(s.id).length ? `<div class="small" style="color:var(--red);font-weight:600;margin-top:2px">📨 ${ssNotes(s.id).length} aviso${ssNotes(s.id).length === 1 ? '' : 's'} sin leer</div>` : ''}</div></div></div>`;
+  }).join('') + `<div class="btn-row"><button class="btn secondary" data-act="new-amigo">🎅 Organizar un amigo invisible</button></div>`;
+  return `<h2>🎅 Amigo invisible</h2>${body}`;
+}
+
+function viewAmigo(s) {
+  const ps = ssPeople(s.id), ex = ssExcl(s.id);
+  const seen = ps.filter(p => p.claimed_at).length, drawn = !!s.drawn_at;
+  // En cuanto alguien ha visto su resultado (aunque luego se liberara su nombre), el sorteo ya no se puede tocar
+  const locked = !!s.locked_at || ps.some(p => p.claimed_at || p.seen_before);
+  const nameOf = id => ps.find(p => p.id === id)?.name || '¿?';
+  const prev = s.avoid_prev ? ssOf(s.avoid_prev) : null;
+  const others = ssInfo.list.filter(x => x.id !== s.id);
+  const nts = ssNotes(s.id);
+  const pOf = id => ps.find(p => p.id === id);
+  const notesCard = nts.length ? `<div class="card" style="border:2px solid var(--red)">
+    <div class="title">📨 Avisos de los participantes (${nts.length})</div>
+    ${nts.map(n => { const ab = pOf(n.about_person); return `<div style="border-top:1px solid var(--line, #e4dfd6);padding-top:8px;margin-top:8px">
+      <div class="small"><b>${esc(pOf(n.from_person)?.name || 'Alguien')}</b> · <span class="muted">${new Date(n.created_at).toLocaleString('es-ES', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}</span></div>
+      <div class="small" style="white-space:pre-wrap;margin:4px 0">${esc(n.message)}</div>
+      <div class="chips" style="padding:0">
+        ${n.kind === 'auto' ? ''
+          : n.kind === 'error' && n.from_person && n.about_person && n.from_person !== n.about_person
+          ? `<button class="chip" data-act="note-fix-amigo" data-id="${n.id}">🔄 Arreglar la equivocación</button>`
+          : ab && ab.claimed_at ? `<button class="chip" data-act="note-release-amigo" data-id="${n.id}">🔓 Liberar «${esc(ab.name)}»</button>` : ''}
+        <button class="chip" data-act="note-done-amigo" data-id="${n.id}">✔ Hecho</button></div></div>`; }).join('')}
+    <p class="muted small" style="margin:8px 0 0">Liberar un nombre no desvela nada: esa persona vuelve a entrar con el enlace y le sale la misma persona de antes.</p></div>` : '';
+  return `${notesCard}
+  <div class="card">
+    <div class="muted small">${[s.date ? '📅 ' + fmtDate(s.date) : 'Sin fecha', s.budget ? '💶 ' + eur(s.budget) : 'Sin presupuesto'].join(' · ')}</div>
+    ${s.description ? `<div class="small" style="white-space:pre-wrap;margin-top:6px">${esc(s.description)}</div>` : ''}
+    <div class="btn-row"><button class="btn secondary small" data-act="edit-amigo" data-id="${s.id}">✏️ Editar</button></div>
+  </div>
+  ${drawn ? `<div class="card">
+      <div><b>✅ Sorteo hecho.</b> Lo han visto ${seen} de ${ps.length}.</div>
+      <div class="muted small">Nadie puede ver quién regala a quién, tampoco tú: cada uno lo descubre con el enlace.</div>
+      <div class="btn-row"><button class="btn" data-act="share-amigo" data-id="${s.id}">📤 Enviar el enlace</button><button class="btn secondary" data-act="mine-amigo" data-id="${s.id}">🎁 Ver el mío</button></div>
+    </div>`
+    : s.round > 1 ? `<div class="card small" style="border:2px solid var(--red)">⚠️ <b>Has repetido el sorteo desde cero.</b> Cambia a la gente si hace falta, pulsa <b>🎲 Hacer el sorteo</b> y vuelve a enviar el enlace: el mensaje avisará de que lo anterior ya no vale.</div>`
+    : `<div class="card muted small">Añade a los participantes (mínimo 3), pon las limitaciones si las hay y pulsa <b>🎲 Hacer el sorteo</b>. Después envías el enlace por WhatsApp.</div>`}
+  <h2>Participantes (${ps.length})</h2>
+  ${ps.map(p => {
+    const no = ex.filter(x => x.giver === p.id).map(x => nameOf(x.receiver));
+    return `<div class="card"><div class="row">${avatar(p)}
+      <div class="grow"><div class="title">${esc(p.name)}</div>
+        ${no.length ? `<div class="muted small">🚫 No regala a: ${esc(no.join(', '))}</div>` : ''}
+        ${drawn ? `<div class="small">${p.claimed_at ? '✅ Ya lo ha visto' : p.seen_before ? '🔓 Nombre liberado: puede volver a entrar' : '⏳ Todavía no ha entrado'}</div>` : ''}</div></div>
+      <div class="chips" style="padding:8px 0 0">
+        ${!locked ? `<button class="chip" data-act="excl-amigo" data-id="${p.id}">🚫 Limitaciones</button><button class="chip" data-act="rm-amigo-person" data-id="${p.id}">✕ Quitar</button>` : ''}
+        ${p.claimed_at ? `<button class="chip" data-act="release-amigo" data-id="${p.id}">🔓 Liberar su nombre</button>` : ''}
+      </div></div>`;
+  }).join('') || '<div class="card muted small">Todavía no hay nadie.</div>'}
+  ${!locked ? `<div class="btn-row">
+      <button class="btn secondary small" data-act="add-amigo-people" data-id="${s.id}">👪 De mis personas</button>
+      ${NATIVE || 'contacts' in navigator ? `<button class="btn secondary small" data-act="add-amigo-contact" data-id="${s.id}">📇 De los contactos</button>` : ''}
+      <button class="btn secondary small" data-act="add-amigo-name" data-id="${s.id}">✍️ Escribir un nombre</button></div>
+    ${others.length ? `<div class="card small" style="margin-top:10px">🔁 No repetir parejas de: <b>${prev ? esc(prev.name) : 'ninguno'}</b>
+      <button class="chip" data-act="prev-amigo" data-id="${s.id}" style="margin-left:6px">Cambiar</button></div>` : ''}
+    <div class="btn-row"><button class="btn" data-act="draw-amigo" data-id="${s.id}" style="width:100%">🎲 ${drawn ? 'Repetir el sorteo' : 'Hacer el sorteo'}</button></div>`
+    : `<p class="muted small">Como ya hay quien lo ha visto, no se pueden cambiar los participantes ni repetir el sorteo. Si alguien cambia de móvil o eligió un nombre que no era el suyo, pulsa <b>🔓 Liberar su nombre</b>: al volver a entrar le saldrá la misma persona.</p>
+    <div class="card small">Si alguien se apunta o se borra a última hora, puedes <b>repetir el sorteo desde cero</b> (es excepcional: lo que salió antes deja de valer para todos).
+      <div class="btn-row"><button class="btn danger small" data-act="reset-amigo" data-id="${s.id}">⚠️ Repetir el sorteo desde cero</button></div></div>`}
+  <div class="btn-row" style="margin-top:18px">
+    <button class="btn secondary small" data-act="copy-amigo" data-id="${s.id}">🔁 Preparar el del año que viene</button>
+    <button class="btn danger small" data-act="del-amigo" data-id="${s.id}">🗑 Borrar sorteo</button></div>`;
+}
+
+function amigoForm(s = {}) {
+  openSheet({
+    title: s.id ? 'Editar amigo invisible' : '🎅 Nuevo amigo invisible',
+    body: `
+      <label class="field"><span>Nombre</span><input name="name" value="${esc(s.name || '')}" placeholder="Amigo invisible primos" required></label>
+      <label class="field"><span>Fecha del intercambio</span><input type="date" name="date" value="${esc(s.date || '')}"></label>
+      <label class="field"><span>Presupuesto por persona (€)</span><input name="budget" inputmode="decimal" value="${esc(s.budget ?? '')}" placeholder="Sin presupuesto"></label>
+      <label class="field"><span>Descripción (lugar, normas…)</span><textarea name="description" placeholder="Comida en casa de la abuela. Nada de calcetines 😄">${esc(s.description || '')}</textarea></label>
+      <label class="field"><span>Tu nombre (lo verán los participantes, para saber a quién avisar)</span><input name="owner_name" value="${esc(s.owner_name ?? localStorage.myName ?? '')}" placeholder="Ej: Ana"></label>`,
+    onSave: async fd => {
+      const name = fd.get('name').trim();
+      if (!name) throw new Error('Escribe un nombre.');
+      const body = { name, date: fd.get('date') || null, budget: num(fd.get('budget')) || null, description: fd.get('description').trim(), owner_name: fd.get('owner_name').trim() };
+      if (body.owner_name) localStorage.myName = localStorage.myName || body.owner_name;
+      // Sin el amigo.sql de la versión 53 no existe la columna owner_name: se guarda sin ella
+      const send = async (path, opts) => { try { return await db.api(path, { ...opts, body: JSON.stringify(body) }); } catch (e) { if (!/owner_name/.test(e.message)) throw e; delete body.owner_name; return db.api(path, { ...opts, body: JSON.stringify(body) }); } };
+      if (s.id) await send(`ss?id=eq.${s.id}`, { method: 'PATCH', headers: { Prefer: 'return=minimal' } });
+      else {
+        const [row] = await send('ss', { method: 'POST', headers: { Prefer: 'return=representation' } });
+        await refreshAmigo(true); go('amigo', row.id); return;
+      }
+      await refreshAmigo(true); render();
+    },
+  });
+}
+
+// Foto pequeña para el sorteo (la ven todos los participantes)
+async function ssPhoto(src) {
+  if (!src) return null;
+  try { return await withTimeout(fetch(src).then(r => r.blob()).then(b => toDataURL(b, 160, 0.75)), 5000); } catch { return null; }
+}
+async function addAmigoPeople(ssId, list) {
+  const have = new Set(ssPeople(ssId).map(p => normText(p.name)));
+  const rows = [], dup = [];
+  for (const x of list) {
+    const n = (x.name || '').trim();
+    if (!n) continue;
+    if (have.has(normText(n))) { dup.push(n); continue; }
+    have.add(normText(n));
+    rows.push({ ss_id: ssId, name: n, photo: await ssPhoto(x.photo) });
+  }
+  if (rows.length) {
+    try { await db.api('ss_people', { method: 'POST', headers: { Prefer: 'return=minimal' }, body: JSON.stringify(rows) }); }
+    catch (e) { return toast('No se ha podido: ' + amigoErr(e), 5000); }
+  }
+  await refreshAmigo(true); render();
+  toast(rows.length ? `${rows.length} añadido${rows.length === 1 ? '' : 's'}${dup.length ? ` (${dup.join(', ')} ya estaba${dup.length === 1 ? '' : 'n'})` : ''}` : dup.length ? 'Ya estaba en el sorteo' : 'No se ha añadido nadie', 3500);
+}
+const amigoErr = e => { const m = String(e?.message || e); const j = m.match(/"message":"([^"]+)"/); return j ? j[1] : m; };
+
+function amigoFromPeople(ssId) {
+  const have = new Set(ssPeople(ssId).map(p => normText(p.name)));
+  const ps = people().filter(p => !have.has(normText(p.name)));
+  if (!ps.length) return toast('No hay más personas en tu lista. Usa los contactos o escribe el nombre.', 4000);
+  openSheet({
+    title: 'Elegir de mis personas', saveLabel: 'Añadir',
+    body: ps.map(p => `<label class="check" style="margin-bottom:8px;display:flex;align-items:center;gap:10px"><input type="checkbox" name="p" value="${p.id}"> ${avatar(p, 'sm')} ${esc(p.name)}</label>`).join(''),
+    onSave: async fd => {
+      const sel = fd.getAll('p').map(id => db.items.get(id)).filter(Boolean);
+      if (!sel.length) throw new Error('Marca al menos una persona.');
+      closeSheet();
+      await addAmigoPeople(ssId, sel.map(p => ({ name: p.name, photo: p.photo })));
+      return false;
+    },
+  });
+}
+
+async function amigoFromContacts(ssId) {
+  try {
+    if (NATIVE) {
+      expectReturn();
+      const r = await nativeCall('Contacts', 'pickContact', { projection: { name: true, image: true } });
+      const c = r?.contact || {}, nm = c.name || {};
+      const name = (nm.display || [nm.given, nm.middle, nm.family].filter(Boolean).join(' ') || '').trim();
+      if (!name) return toast('El contacto elegido no tiene nombre.', 3500);
+      const img = await nativeContactImage(c);
+      return addAmigoPeople(ssId, [{ name, photo: img || null }]);
+    }
+    const cs = await pickContacts(true);
+    if (!cs?.length) return toast('No ha llegado ningún contacto.', 3500);
+    const list = [];
+    for (const c of cs) list.push({ name: (c.name || []).map(x => (x || '').trim()).find(Boolean), photo: await contactPhoto(c) });
+    await addAmigoPeople(ssId, list);
+  } catch (e) {
+    toast(/permission/i.test(e?.message || '') ? 'Hace falta dar permiso para ver los contactos.' : 'Problema con los contactos: ' + (e?.message || e), 5000);
+  }
+}
+
+function amigoNameForm(ssId) {
+  openSheet({
+    title: 'Añadir participante', saveLabel: 'Añadir',
+    body: `<label class="field"><span>Nombre (como lo reconocerá en la lista)</span><input name="name" required></label>`,
+    onOpen: f => setTimeout(() => f.name.focus(), 100),
+    onSave: async fd => {
+      const n = fd.get('name').trim();
+      if (!n) throw new Error('Escribe el nombre.');
+      const p = people().find(x => normText(x.name) === normText(n));
+      closeSheet();
+      await addAmigoPeople(ssId, [{ name: n, photo: p?.photo }]);
+      return false;
+    },
+  });
+}
+
+function amigoExclForm(pid) {
+  const me = Object.values(ssInfo.people).flat().find(p => p.id === pid);
+  if (!me) return;
+  const s = ssOf(me.ss_id), ps = ssPeople(s.id).filter(p => p.id !== pid), ex = ssExcl(s.id);
+  const has = (g, r) => ex.some(x => x.giver === g && x.receiver === r);
+  openSheet({
+    title: `🚫 ${me.name}`,
+    body: `<p class="muted small" style="margin-top:0">${esc(me.name)} <b>no puede</b> regalar a:</p>
+      ${ps.map(p => `<label class="check" style="margin-bottom:8px;display:flex;align-items:center;gap:10px"><input type="checkbox" name="r" value="${p.id}" ${has(pid, p.id) ? 'checked' : ''}> ${avatar(p, 'sm')} ${esc(p.name)}</label>`).join('')}
+      <label class="check" style="margin-top:12px"><input type="checkbox" name="both" checked> Y al revés (útil para parejas)</label>`,
+    onSave: async fd => {
+      const want = new Set(fd.getAll('r')), both = fd.get('both');
+      const add = [], del = [];
+      for (const p of ps) {
+        const on = want.has(p.id);
+        const pairs = both ? [[pid, p.id], [p.id, pid]] : [[pid, p.id]];
+        for (const [g, r] of pairs) {
+          if (on && !has(g, r)) add.push({ ss_id: s.id, giver: g, receiver: r });
+          if (!on && has(g, r)) del.push([g, r]);
+        }
+      }
+      try {
+        if (add.length) await db.api('ss_excl', { method: 'POST', headers: { Prefer: 'return=minimal' }, body: JSON.stringify(add) });
+        for (const [g, r] of del) await db.api(`ss_excl?giver=eq.${g}&receiver=eq.${r}`, { method: 'DELETE', headers: { Prefer: 'return=minimal' } });
+      } catch (e) { throw new Error('No se ha podido: ' + amigoErr(e)); }
+      await refreshAmigo(true); render();
+      if ((add.length || del.length) && s.drawn_at) toast('Como has cambiado las limitaciones, hay que repetir el sorteo', 4000);
+    },
+  });
+}
+
+function amigoPrevForm(s) {
+  const others = ssInfo.list.filter(x => x.id !== s.id);
+  openSheet({
+    title: '🔁 No repetir parejas',
+    body: `<p class="muted small" style="margin-top:0">Nadie regalará a la misma persona que en el sorteo que elijas (se comparan los nombres). No verás cuáles eran.</p>
+      <label class="check" style="margin-bottom:8px"><input type="radio" name="prev" value="" ${!s.avoid_prev ? 'checked' : ''}> Ninguno</label>
+      ${others.map(x => `<label class="check" style="margin-bottom:8px"><input type="radio" name="prev" value="${x.id}" ${s.avoid_prev === x.id ? 'checked' : ''}> ${esc(x.name)}${x.date ? ` <span class="muted small">(${fmtDate(x.date)})</span>` : ''}${x.drawn_at ? '' : ' <span class="muted small">(sin sortear)</span>'}</label>`).join('')}`,
+    onSave: async fd => {
+      await db.api(`ss?id=eq.${s.id}`, { method: 'PATCH', headers: { Prefer: 'return=minimal' }, body: JSON.stringify({ avoid_prev: fd.get('prev') || null }) });
+      await refreshAmigo(true); render();
+      if (s.drawn_at) toast('Pulsa «Repetir el sorteo» para aplicarlo', 3500);
+    },
+  });
+}
+
+function amigoShare(s) {
+  const again = s.round > 1 ? '⚠️ SE HA REPETIDO EL SORTEO: lo que os salió antes ya NO vale. Volved a entrar y elegid vuestro nombre.\n\n' : '';
+  const msg = again + `🎅 ${/amigo/i.test(s.name) ? s.name : 'Amigo invisible: ' + s.name}${s.date ? `\n📅 ${fmtDate(s.date)}` : ''}${s.budget ? `\n💶 Presupuesto: ${eur(s.budget)}` : ''}\n\nEntra aquí, elige tu nombre y descubre a quién le regalas 🤫\n${amigoUrl(s)}`;
+  openSheet({
+    title: '📤 Enviar el enlace', cancelLabel: 'Cerrar',
+    body: `<div class="card small" style="white-space:pre-wrap;word-break:break-word">${esc(msg)}</div>
+      <div class="btn-row"><button type="button" class="btn" id="waAmigo">📤 Enviar por WhatsApp</button><button type="button" class="btn secondary" id="cpAmigo">Copiar</button></div>
+      <p class="muted small">Mándalo al grupo de WhatsApp. No hace falta tener la app: se abre en el navegador. Quien tenga la app y entre con su cuenta recibirá el evento con la persona que le toque.</p>`,
+    onOpen: f => {
+      f.querySelector('#waAmigo').onclick = () => { if (!NATIVE && navigator.share) navigator.share({ text: msg }).catch(() => {}); else window.open('https://wa.me/?text=' + encodeURIComponent(msg), '_blank'); };
+      f.querySelector('#cpAmigo').onclick = async () => { try { await navigator.clipboard.writeText(msg); toast('Copiado. Pégalo en WhatsApp.'); } catch { toast(amigoUrl(s), 6000); } };
+    },
+  });
+}
+
+// ¿Por qué se libera un nombre? Si lo cogió otra persona por error, hay que pedir a todos que lo comprueben.
+function askReleaseReason(name) {
+  return new Promise(res => {
+    const d = document.createElement('dialog');
+    d.className = 'mini-dialog';
+    d.innerHTML = `<p style="margin-top:0"><b>¿Por qué liberas el nombre de ${esc(name)}?</b></p>
+      <div style="display:flex;flex-direction:column;gap:8px">
+        <button type="button" class="btn secondary" data-r="movil">📱 ${esc(name)} ha cambiado de móvil o borró los datos</button>
+        <button type="button" class="btn secondary" data-r="error">⚠️ Lo cogió otra persona por error</button>
+        <button type="button" class="btn secondary" data-r="">Cancelar</button></div>
+      <p class="muted small" style="margin-bottom:0">Al volver a entrar, a quien elija «${esc(name)}» le saldrá la misma persona de siempre.</p>`;
+    document.body.append(d);
+    let out = null;
+    d.addEventListener('click', e => { const b = e.target.closest('[data-r]'); if (b) { out = b.dataset.r || null; d.close(); } });
+    d.addEventListener('close', () => { d.remove(); res(out); });
+    d.showModal();
+  });
+}
+// Mensaje para el grupo: alguien eligió un nombre que no era el suyo y no sabemos quién → que todos lo comprueben
+function amigoAlertAll(s, done = '') {
+  const msg = `⚠️ ${/amigo/i.test(s?.name || '') ? s.name : 'Amigo invisible ' + (s?.name || '')}: alguien eligió por error un nombre que no era el suyo.\n\nPor favor, abrid otra vez el enlace y comprobad que el nombre que os saluda («Hola, …») es el vuestro. Si no lo es, pulsad «Avisar a quien organiza». Si sale que tu nombre se ha liberado, elige el tuyo de verdad: lo que viste antes no vale.\n\n${s ? amigoUrl(s) : ''}`;
+  openSheet({
+    title: '📣 Avisar a todos', cancelLabel: 'Cerrar',
+    body: `${done ? `<p style="margin-top:0">${esc(done)}</p>` : ''}
+      <p class="muted small">Como no sabemos quién lo cogió por error, conviene que todos lo comprueben. Manda este mensaje al grupo:</p>
+      <div class="card small" style="white-space:pre-wrap;word-break:break-word">${esc(msg)}</div>
+      <div class="btn-row"><button type="button" class="btn" id="waAll">📤 Enviar por WhatsApp</button><button type="button" class="btn secondary" id="cpAll">Copiar</button></div>
+      <p class="muted small">En el enlace, a quien entró antes de esta corrección le saldrá también un aviso para que lo compruebe. Y si quien se equivocó elige luego su nombre, la app lo arreglará sola si se puede (y te avisará).</p>`,
+    onOpen: f => {
+      f.querySelector('#waAll').onclick = () => { if (!NATIVE && navigator.share) navigator.share({ text: msg }).catch(() => {}); else window.open('https://wa.me/?text=' + encodeURIComponent(msg), '_blank'); };
+      f.querySelector('#cpAll').onclick = async () => { try { await navigator.clipboard.writeText(msg); toast('Copiado. Pégalo en WhatsApp.'); } catch { toast('No se ha podido copiar', 3000); } };
+    },
+  });
+}
+
+async function amigoDraw(s) {
+  const n = ssPeople(s.id).length;
+  if (n < 3) return toast('Hacen falta al menos 3 participantes', 3500);
+  if (!confirm(s.drawn_at ? '¿Repetir el sorteo? Nadie ha entrado todavía, así que no pasa nada.' : `¿Hacer el sorteo con ${n} participantes?\n\nEn cuanto alguien entre con el enlace, ya no se podrán cambiar los participantes ni repetir el sorteo.`)) return;
+  try { await db.rpc('ss_draw', { p_ss: s.id }); }
+  catch (e) { return toast(amigoErr(e), 6000); }
+  await refreshAmigo(true); render();
+  toast('🎲 ¡Sorteo hecho!');
+  amigoShare(ssOf(s.id));
+}
+
+async function amigoCopy(s) {
+  const y = d => d ? (+d.slice(0, 4) + 1) + d.slice(4) : null;
+  const name = s.name.replace(/\b(20\d\d)\b/g, m => +m + 1);
+  try {
+    const [row] = await db.api('ss', { method: 'POST', headers: { Prefer: 'return=representation' }, body: JSON.stringify({ name: name === s.name ? s.name + ' (nuevo)' : name, date: y(s.date), budget: s.budget, description: s.description, avoid_prev: s.drawn_at ? s.id : null }) });
+    const ps = ssPeople(s.id);
+    if (ps.length) {
+      const made = await db.api('ss_people', { method: 'POST', headers: { Prefer: 'return=representation' }, body: JSON.stringify(ps.map(p => ({ ss_id: row.id, name: p.name, photo: p.photo }))) });
+      const map = Object.fromEntries(ps.map(p => [p.id, made.find(m => m.name === p.name)?.id]));
+      const ex = ssExcl(s.id).map(x => ({ ss_id: row.id, giver: map[x.giver], receiver: map[x.receiver] })).filter(x => x.giver && x.receiver);
+      if (ex.length) await db.api('ss_excl', { method: 'POST', headers: { Prefer: 'return=minimal' }, body: JSON.stringify(ex) });
+    }
+    await refreshAmigo(true); go('amigo', row.id);
+    toast(s.drawn_at ? 'Preparado, con los mismos participantes y sin repetir las parejas de este' : 'Preparado con los mismos participantes', 4000);
+  } catch (e) { toast('No se ha podido: ' + amigoErr(e), 5000); }
+}
+
+async function amigoAct(a, id) {
+  const s = ssOf(id);
+  const pp = Object.values(ssInfo.people).flat().find(p => p.id === id);
+  switch (a) {
+    case 'new-amigo': return amigoForm();
+    case 'open-amigo': return go('amigo', id);
+    case 'edit-amigo': return amigoForm(s);
+    case 'share-amigo': return amigoShare(s);
+    case 'mine-amigo': location.href = amigoUrl(s); return;
+    case 'add-amigo-people': return amigoFromPeople(id);
+    case 'add-amigo-contact': return amigoFromContacts(id);
+    case 'add-amigo-name': return amigoNameForm(id);
+    case 'excl-amigo': return amigoExclForm(id);
+    case 'prev-amigo': return amigoPrevForm(s);
+    case 'draw-amigo': return amigoDraw(s);
+    case 'copy-amigo': return amigoCopy(s);
+    case 'reset-amigo':
+      if (!confirm(`¿Repetir «${s.name}» desde cero?
+
+Lo que le salió a cada uno dejará de valer: todos tendrán que volver a entrar con el enlace y elegir su nombre. Después podrás añadir o quitar gente y sortear de nuevo.`)) return;
+      if (!confirm('¿Seguro? Esto no se puede deshacer. Acuérdate de avisar a todos al enviar el enlace otra vez (el mensaje ya lo dice).')) return;
+      try { await db.rpc('ss_reset', { p_ss: id }); }
+      catch (e) { return toast(amigoErr(e), 5000); }
+      await refreshAmigo(true); render();
+      return toast('Sorteo anulado. Cambia a la gente si hace falta y vuelve a sortear.', 5000);
+    case 'rm-amigo-person':
+      if (!pp || !confirm(`¿Quitar a ${pp.name} del sorteo?${ssOf(pp.ss_id)?.drawn_at ? '\n\nHabrá que repetir el sorteo.' : ''}`)) return;
+      try { await db.api(`ss_people?id=eq.${id}`, { method: 'DELETE', headers: { Prefer: 'return=minimal' } }); }
+      catch (e) { return toast(amigoErr(e), 5000); }
+      await refreshAmigo(true); return render();
+    case 'note-fix-amigo': {
+      // Alguien eligió por error el nombre de otro: intercambio si se puede; si no, repetir (si nadie más lo ha visto) o dejarlo
+      const n = Object.values(ssInfo.notes || {}).flat().find(x => x.id === id);
+      if (!n) return;
+      let r;
+      try { r = await db.rpc('ss_fix_mistake', { p_note: n.id, p_apply: false }); } catch (e) { return toast(amigoErr(e), 5000); }
+      const R = r.real || '¿?', W = r.wrong || '¿?';
+      const markDone = () => db.api(`ss_notes?id=eq.${n.id}`, { method: 'PATCH', headers: { Prefer: 'return=minimal' }, body: JSON.stringify({ done_at: new Date().toISOString() }) });
+      if (r.possible) {
+        if (!confirm(`Se puede arreglar con un intercambio:\n\n• ${R} se queda con lo que ya vio al elegir «${W}».\n• ${W} se queda con lo que le tocaba a ${R}, que no ha visto nadie.\n• A los demás no les cambia nada.\n\n¿Hacer el intercambio?`)) return;
+        try { await db.rpc('ss_fix_mistake', { p_note: n.id, p_apply: true }); } catch (e) { return toast(amigoErr(e), 5000); }
+        await refreshAmigo(true); render();
+        return alert(`Hecho ✅\n\n${W} ya puede entrar con el enlace y elegir su nombre.\n${R} tiene que volver a abrir el enlace y elegir el suyo: le saldrá lo mismo que ya vio.`);
+      }
+      const why = {
+        le_regalaba_a_el: `a ${W} le tocaba regalar justo a ${R}, así que ${R} acabaría regalándose a sí mismo.`,
+        se_regalaria_a_si_mismo: `a ${R} le tocaba regalar justo a ${W}, así que ${W} acabaría regalándose a sí mismo.`,
+        ya_vio_el_suyo: `${R} ya había visto también lo que le toca a él, y el intercambio se lo cambiaría.`,
+        limitaciones: 'el intercambio no respeta las limitaciones que pusiste.',
+        sin_sorteo: 'el sorteo no está hecho.',
+      }[r.reason] || 'falta saber quién es quién en el aviso.';
+      if (r.others_seen === 0) {
+        if (!confirm(`No se puede intercambiar: ${why}\n\nComo nadie más ha visto todavía a quién le toca, lo mejor es REPETIR EL SORTEO desde cero. En el enlace se avisará de que se ha repetido.\n\n¿Repetirlo ahora?`)) return;
+        try { await db.rpc('ss_reset', { p_ss: n.ss_id }); await markDone(); } catch (e) { return toast(amigoErr(e), 5000); }
+        await refreshAmigo(true); render();
+        return alert('Listo. Ahora pulsa «🎲 Hacer el sorteo» y vuelve a mandar el enlace a todos.');
+      }
+      if (!confirm(`No se puede intercambiar: ${why}\n\nYa ${r.others_seen === 1 ? 'hay 1 persona que lo ha visto' : `hay ${r.others_seen} personas que lo han visto`} (quizá ya han comprado el regalo), así que lo mejor es DEJARLO ASÍ: libero el nombre de ${W} para que pueda entrar (le saldrá lo mismo) y ${R} se guarda el secreto.\n\n¿Liberar el nombre de ${W}?`)) return;
+      try { await db.rpc('ss_release', { p_person: n.about_person, p_reason: 'error' }); await markDone(); } catch (e) { return toast(amigoErr(e), 5000); }
+      await refreshAmigo(true); render();
+      return amigoAlertAll(ssOf(n.ss_id), `Listo: ${W} ya puede entrar. Recuérdale a ${R} que vuelva a abrir el enlace y elija su nombre.`);
+    }
+    case 'note-release-amigo': case 'note-done-amigo': {
+      const n = Object.values(ssInfo.notes || {}).flat().find(x => x.id === id);
+      if (!n) return;
+      if (a === 'note-release-amigo') {
+        const ab = ssPeople(n.ss_id).find(p => p.id === n.about_person);
+        if (!ab) return;
+        const reason = n.kind === 'cogido' ? 'error' : n.kind === 'movil' ? 'movil' : await askReleaseReason(ab.name);
+        if (!reason) return;
+        try { await db.rpc('ss_release', { p_person: ab.id, p_reason: reason }); } catch (e) { return toast(amigoErr(e), 5000); }
+        if (reason === 'error') { await db.api(`ss_notes?id=eq.${n.id}`, { method: 'PATCH', headers: { Prefer: 'return=minimal' }, body: JSON.stringify({ done_at: new Date().toISOString() }) }).catch(() => { }); await refreshAmigo(true); render(); return amigoAlertAll(ssOf(n.ss_id), `Listo: «${ab.name}» se puede volver a elegir.`); }
+        toast(`Listo: «${ab.name}» se puede volver a elegir`, 4000);
+      }
+      try { await db.api(`ss_notes?id=eq.${n.id}`, { method: 'PATCH', headers: { Prefer: 'return=minimal' }, body: JSON.stringify({ done_at: new Date().toISOString() }) }); }
+      catch (e) { return toast(amigoErr(e), 5000); }
+      await refreshAmigo(true); render(); return;
+    }
+    case 'release-amigo':
+      if (!pp) return;
+      { const reason = await askReleaseReason(pp.name);
+        if (!reason) return;
+        try { await db.rpc('ss_release', { p_person: id, p_reason: reason }); }
+        catch (e) { return toast(amigoErr(e), 5000); }
+        await refreshAmigo(true); render();
+        if (reason === 'error') return amigoAlertAll(ssOf(pp.ss_id), `Listo: «${pp.name}» se puede volver a elegir.`);
+        return toast(`Listo: ${pp.name} ya puede volver a entrar con el enlace`, 4000); }
+    case 'del-amigo':
+      { const seen = ssPeople(id).filter(p => p.claimed_at || p.seen_before).length;
+        if (seen && !confirm(`⚠️ ${seen === 1 ? 'Una persona ya sabe' : seen + ' personas ya saben'} a quién le${seen === 1 ? '' : 's'} toca.\n\nSi borras el sorteo, ese resultado deja de valer y nadie podrá volver a verlo. A quien lo tenga en la app se le avisará y se le propondrá borrar el evento.\n\nSi lo que quieres es añadir o quitar a alguien, mejor usa «Repetir el sorteo desde cero».\n\n¿Borrarlo de todas formas?`)) return; }
+      if (!confirm(`¿Borrar «${s.name}»?\n\nEl enlace dejará de funcionar y se perderá el sorteo. No se puede deshacer.`)) return;
+      try { await db.api(`ss?id=eq.${id}`, { method: 'DELETE', headers: { Prefer: 'return=minimal' } }); }
+      catch (e) { return toast(amigoErr(e), 5000); }
+      await refreshAmigo(true); go('eventos'); return toast('Sorteo borrado');
+  }
+}
+
+// ---------- 🔔 Avisos (buzón) ----------
+// Elementos 'notice' (se sincronizan entre mis aparatos: lo leído en uno vale en todos):
+// { kind:'notice', src:'list'|'gift'|'amigo-gone', listId, giftId, eventId, text, at, read, hl:{wishId: etiqueta}, hlDone }
+// Id fijo (uuidFrom) para que el móvil y el PC no creen el mismo aviso dos veces.
+const notices = () => db.list('notice').sort((a, b) => (b.at || '').localeCompare(a.at || ''));
+async function addNotice(key, data) {
+  const id = await uuidFrom('notice:' + key);
+  if (db.items.has(id)) return false;   // ya existe (aunque se haya borrado): no se repite
+  await db.save({ id, kind: 'notice', at: new Date().toISOString(), read: false, ...data });
+  return true;
+}
+const unreadCount = () => notices().filter(n => !n.read).length + Object.values(ssInfo.notes || {}).flat().length;
+function renderBell() {
+  const b = $('#bellN'); if (!b) return;
+  const n = unreadCount();
+  b.hidden = !n; b.textContent = n > 9 ? '9+' : n;
+}
+
+// Cambios en las listas de deseos que sigo: se compara con lo último que vio este aparato (localStorage.wishSnap)
+const wishSig = w => ({ t: myWishLabel(w), p: hasPrice(w) ? priceTxt(w) : '', s: +w.stars || 0, n: w.note || '', l: wishLinks(w).join(' '), sh: (w.shop || '') + (w.shopLoc ? ' @' + w.shopLoc.lat + ',' + w.shopLoc.lng + (w.shopLoc.q || '') : ''), i: w.image ? w.image.length + ':' + w.image.slice(-24) : '' });
+async function detectListChanges() {
+  const lists = listInfo.lists || {}, pulled = JSON.parse(localStorage.pulledLists || '[]');
+  const snap = JSON.parse(localStorage.wishSnap || '{}'), next = {};
+  let added = 0;
+  for (const lid of Object.keys(lists)) {
+    if (!pulled.includes(lid)) continue;
+    const cur = {};
+    // Lo que veo: sin lo que otra persona marcó como cogido (para mí «ya no está», sin dar pistas del motivo)
+    for (const w of listWishes(lid)) if (!(markOf(w.id) && !markOf(w.id).mine)) cur[w.id] = wishSig(w);
+    next[lid] = cur;
+    const old = snap[lid];
+    if (!old) continue;   // lista nueva en este aparato: punto de partida, sin avisos de lo que ya tenía
+    const list = []; // [{id, text, hl, key}]
+    for (const [id, s] of Object.entries(cur)) {
+      const o = old[id];
+      if (!o) {
+        const back = db.items.has(await uuidFrom('notice:list:' + id + ':new'));
+        list.push({ id, key: back ? `list:${id}:back:${todayISO()}` : `list:${id}:new`, text: back ? `«${s.t}» vuelve a estar` : `Ha añadido «${s.t}»`, hl: '🆕 Nuevo' });
+        continue;
+      }
+      const ch = [], tags = [];
+      if (o.s !== s.s) { ch.push(`estrellas de ${o.s} a ${s.s} ★`); tags.push(`⭐ ${o.s}→${s.s}`); }
+      if (o.p !== s.p) { ch.push(`precio ${o.p || 'sin precio'} → ${s.p || 'sin precio'}`); tags.push('💶 precio'); }
+      if (o.t !== s.t) { ch.push(`el nombre (antes «${o.t}»)`); tags.push('✏️ nombre'); }
+      if (o.n !== s.n) { ch.push('las notas'); tags.push('💬 notas'); }
+      if (o.l !== s.l) { ch.push('el enlace'); tags.push('🔗 enlace'); }
+      if ((o.sh || '') !== (s.sh || '')) { ch.push('la tienda'); tags.push('🏬 tienda'); }
+      if (o.i !== s.i) { ch.push('la foto'); tags.push('📷 foto'); }
+      if (ch.length) list.push({ id, key: `list:${id}:${db.items.get(id)?.updated_at || todayISO()}`, text: `Ha cambiado «${s.t}»: ${ch.join(', ')}`, hl: tags.join(' · ') });
+    }
+    for (const [id, o] of Object.entries(old)) if (!cur[id]) list.push({ id, key: `list:${id}:gone:${todayISO()}`, text: `«${o.t}» ya no está`, hl: null });
+    if (!list.length) continue;
+    if (list.length > 6) {   // muchos cambios a la vez (p. ej. ha pasado un chat entero): un solo aviso
+      const nNew = list.filter(x => x.hl === '🆕 Nuevo').length, nGone = list.filter(x => !x.hl).length, nCh = list.length - nNew - nGone;
+      const text = [nNew && `ha añadido ${nNew}`, nCh && `ha cambiado ${nCh}`, nGone && `${nGone} ya no está${nGone === 1 ? '' : 'n'}`].filter(Boolean).join(', ');
+      const hl = Object.fromEntries(list.filter(x => x.hl).map(x => [x.id, x.hl]));
+      if (await addNotice(`list:${lid}:batch:${list.map(x => x.key).sort().join(',')}`, { src: 'list', listId: lid, text: text.charAt(0).toUpperCase() + text.slice(1) + ' cosas', hl })) added++;
+    } else {
+      for (const x of list) if (await addNotice(x.key, { src: 'list', listId: lid, text: x.text, hl: x.hl ? { [x.id]: x.hl } : {} })) added++;
+    }
+  }
+  localStorage.wishSnap = JSON.stringify(next);
+  // Los avisos leídos se borran solos a la semana
+  const old = Date.now() - 7 * 864e5;
+  for (const n of notices()) if (n.read && Date.parse(n.at) < old) await db.remove(n.id);
+  if (added) { toast(`🔔 Hay ${added === 1 ? 'un aviso nuevo' : added + ' avisos nuevos'} en tus listas compartidas`, 4000); renderBell(); }
+}
+
+// El buzón
+function noticeSheet() {
+  const ns = notices(), am = Object.values(ssInfo.notes || {}).flat();
+  const groups = [];
+  for (const n of ns) {
+    const key = n.src === 'list' ? 'L' + n.listId : n.src;
+    let g = groups.find(x => x.key === key);
+    if (!g) groups.push(g = { key, title: n.src === 'list' ? `⭐ Lista de ${listInfo.lists?.[n.listId]?.owner_name || '¿?'}` : n.src === 'gift' ? '🎁 Tus regalos' : n.src === 'apk' ? '📲 La app' : '🎅 Amigo invisible', items: [] });
+    g.items.push(n);
+  }
+  const when = t => new Date(t).toLocaleString('es-ES', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+  const amHtml = ssInfo.list.filter(s => ssNotes(s.id).length).map(s => `<div class="card clickable" data-act="notice-amigo" data-id="${s.id}" style="border-left:4px solid var(--red)">
+      <b>📨 Amigo invisible «${esc(s.name)}»</b><div class="small">${ssNotes(s.id).length === 1 ? 'Tienes un aviso de un participante' : `Tienes ${ssNotes(s.id).length} avisos de los participantes`}</div></div>`).join('');
+  openSheet({
+    title: '🔔 Avisos', cancelLabel: 'Cerrar',
+    body: `${amHtml}
+      ${groups.map(g => `<h3 style="margin:14px 4px 6px">${esc(g.title)}</h3>${g.items.map(n => `<div class="card clickable small" data-act="notice-open" data-id="${n.id}" style="padding:10px 12px;${n.read ? 'opacity:.55' : 'border-left:4px solid var(--gold)'}">
+        <div>${n.read ? '' : '<b>● </b>'}${esc(n.text)}</div><div class="muted" style="font-size:.78rem;margin-top:2px">${when(n.at)}</div></div>`).join('')}`).join('')}
+      ${!ns.length && !am.length ? '<div class="empty"><b>🔔</b>No tienes avisos.<br><span class="small">Aquí te avisaremos de los cambios en las listas de deseos que sigues.</span></div>' : ''}
+      ${ns.some(n => !n.read) ? '<div class="btn-row"><button type="button" class="btn secondary" id="readAll">✔ Marcar todo como leído</button></div>' : ''}
+      <p class="muted small">Los avisos leídos se borran solos a la semana.</p>`,
+    onOpen: f => {
+      f.querySelector('#readAll')?.addEventListener('click', async () => { for (const n of notices().filter(n => !n.read)) await db.save({ ...n, read: true }); renderBell(); noticeSheet(); });
+    },
+  });
+}
+async function openNotice(id) {
+  const n = db.items.get(id); if (!n) return;
+  if (!n.read) await db.save({ ...n, read: true });
+  closeSheet(); renderBell();
+  if (n.src === 'list') {
+    if (!listInfo.lists?.[n.listId]) return toast('Ya no sigues esa lista', 3000);
+    return go('lista', n.listId);
+  }
+  if (n.src === 'gift') { const g = db.items.get(n.giftId); return g && !g.deleted ? giftForm(viewGift(g)) : toast('Ese regalo ya no está', 3000); }
+  if (n.src === 'apk') return go('ajustes');
+  if (n.src === 'amigo-gone') { const e = db.items.get(n.eventId); return e && !e.deleted ? go('evento', e.id) : toast('Ese evento ya se borró', 3000); }
+}
+// Al entrar en una lista: se resaltan (solo esta vez) los deseos de los avisos sin ver, y esos avisos quedan leídos
+function takeListHighlights(lid) {
+  const ns = notices().filter(n => n.src === 'list' && n.listId === lid && !n.hlDone);
+  const map = Object.assign({}, ...ns.map(n => n.hl || {}));
+  ui.hl = { lid, map };
+  if (ns.length) setTimeout(async () => { for (const n of ns) await db.save({ ...db.items.get(n.id), read: true, hlDone: true }); renderBell(); }, 50);
+}
+function paintListHighlights() {
+  if (!ui.hl) return;
+  for (const [id, tag] of Object.entries(ui.hl.map)) {
+    const el = document.querySelector(`#view .card[data-id="${id}"]`);
+    if (!el) continue;
+    el.classList.add('hl');
+    el.querySelector('.grow')?.insertAdjacentHTML('afterbegin', `<span class="hl-tag">${esc(tag)}</span>`);
+  }
+}
+
+// ---------- Paso de los datos antiguos (🎄 Nochebuena / 👑 Reyes) a eventos ----------
+// Los eventos creados aquí tienen un identificador fijo por cuenta, para que el móvil y el PC
+// no creen cada uno los suyos si hacen el paso a la vez.
+async function uuidFrom(text) {
+  const h = await sha256(text);
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-8${h.slice(17, 20)}-${h.slice(20, 32)}`;
+}
+function accountKey() {
+  try {
+    const t = db.getSession()?.access_token;
+    if (t) return JSON.parse(atob(t.split('.')[1].replace(/-/g, '+').replace(/_/g, '/'))).sub;
+  } catch { }
+  return localStorage.devId ||= db.uid();
+}
+// Une los eventos repetidos (mismo nombre y fecha): pasa sus personas, presupuestos, regalos y dinero
+// a uno de ellos y borra los demás. Todos los dispositivos eligen el mismo para quedarse.
+let deduping = false;
+async function dedupeEvents() {
+  if (deduping) return;
+  deduping = true;
+  try {
+    const byKey = {};
+    for (const e of db.list('event')) (byKey[normName(e.name) + '|' + (e.date || '')] ||= []).push(e);
+    const linked = () => [...db.list('gift'), ...db.list('money'), ...db.list('glink')];
+    let n = 0;
+    for (const evs of Object.values(byKey)) {
+      if (evs.length < 2) continue;
+      const weight = e => linked().filter(x => x.eventId === e.id).length + (e.people || []).length + Object.keys(e.budgets || {}).length;
+      evs.sort((a, b) => weight(b) - weight(a) || a.id.localeCompare(b.id));
+      const [keep, ...rest] = evs;
+      const merged = { ...keep, people: [...(keep.people || [])], budgets: { ...(keep.budgets || {}) } };
+      for (const d of rest) {
+        for (const pid of d.people || []) if (!merged.people.includes(pid)) merged.people.push(pid);
+        for (const [pid, b] of Object.entries(d.budgets || {})) if (!num(merged.budgets[pid]) && num(b)) merged.budgets[pid] = b;
+        for (const x of linked()) if (x.eventId === d.id) await db.save({ ...x, eventId: keep.id });
+        await db.remove(d.id); n++;
+      }
+      await db.save(merged);
+    }
+    if (n) { diag(`Eventos repetidos unidos: ${n}`); toast(`He unido ${n} evento${n === 1 ? '' : 's'} repetido${n === 1 ? '' : 's'}`, 3500); }
+  } catch (e) { diag('Unir eventos: ' + (e?.message || e)); }
+  finally { deduping = false; }
+}
+
+let migrating = false;
+async function migrateToEvents() {
+  if (migrating) return;
+  // Con cuenta, solo tras sincronizar bien (para no crear lo que ya existe en la nube)
+  if (db.getSession() && db.syncState.status !== 'ok') return;
+  await dedupeEvents();
+  const oldGifts = gifts().filter(g => g.eventId === undefined);
+  const oldMoney = moneys().filter(m => m.eventId === undefined);
+  const oldPeople = people().filter(p => !p.evMigrated);
+  const anyEvent = [...db.items.values()].some(i => i.kind === 'event');
+  if (!oldGifts.length && !oldMoney.length && !oldPeople.length && anyEvent) return;
+  // Dispositivo vacío y sin cuenta: no se crean Nochebuena/Reyes (al entrar con la cuenta llegarían repetidos)
+  if (!anyEvent && !db.getSession() && !oldGifts.length && !oldMoney.length && !oldPeople.length) return;
+  migrating = true;
+  try {
+    const now = new Date();
+    const y = now.getMonth() >= 6 ? now.getFullYear() : now.getFullYear() - 1;
+    const key = accountKey();
+    const defs = {
+      nochebuena: { name: `Nochebuena ${y}`, date: `${y}-12-24`, icon: '🎄' },
+      reyes: { name: `Reyes ${y + 1}`, date: `${y + 1}-01-06`, icon: '👑' },
+    };
+    const evs = {};   // ocasión -> evento (en memoria, se guarda al final)
+    const getEv = async o => {
+      if (!defs[o]) return null;
+      if (evs[o] !== undefined) return evs[o];
+      const id = await uuidFrom(key + ':' + o + ':' + y);
+      const cur = db.items.get(id);
+      if (cur?.deleted) return (evs[o] = null);   // lo borraste: no se vuelve a crear
+      return (evs[o] = cur ? { ...cur, people: [...(cur.people || [])], budgets: { ...(cur.budgets || {}) } }
+        : { id, kind: 'event', ...defs[o], people: [], budgets: {} });
+    };
+    if (!anyEvent) { await getEv('nochebuena'); await getEv('reyes'); }
+    // Personas: entran en los eventos donde tienen regalos (si no tienen, en los dos); su presupuesto va a uno
+    for (const p of oldPeople) {
+      const gs = gifts().filter(g => g.personId === p.id);
+      const occs = [...new Set(gs.map(g => g.occasion).filter(o => defs[o]))];
+      const targets = occs.length ? occs : ['nochebuena', 'reyes'];
+      for (const o of targets) { const e = await getEv(o); if (e && !e.people.includes(p.id)) e.people.push(p.id); }
+      const spentIn = o => sum(gs.filter(g => g.occasion === o).map(g => num(g.price)));
+      const main = occs.length === 1 ? occs[0] : (spentIn('nochebuena') > spentIn('reyes') ? 'nochebuena' : 'reyes');
+      const mainEv = await getEv(main);
+      if (mainEv && num(p.budget) && mainEv.budgets[p.id] === undefined) mainEv.budgets[p.id] = num(p.budget);
+      for (const m of oldMoney.filter(m => m.personId === p.id)) m.eventId = mainEv?.id || '';
+      await db.save({ ...p, evMigrated: true });
+    }
+    for (const e of Object.values(evs)) if (e) await db.save(e);
+    for (const g of oldGifts) { const e = await getEv(g.occasion); await db.save({ ...g, eventId: e?.id || '' }); }
+    for (const m of oldMoney) {
+      if (m.eventId === undefined) m.eventId = defaultEvent(m.personId)?.id || '';
+      await db.save({ ...m });
+    }
+    if (oldGifts.length || oldPeople.length) diag(`Eventos: pasados ${oldGifts.length} regalos y ${oldPeople.length} personas`);
+  } catch (e) { diag('Eventos: ' + (e?.message || e)); }
+  finally { migrating = false; }
+}
+
+function viewRegalos() {
+  const all = gifts().filter(evFilter);
+  const cnt = k => all.filter(g => (g.status || 'idea') === k).length;
+  const hasPast = events().some(isPast);
+  const chip = (v, label) => `<button class="chip ${ui.fEvent === v ? 'on' : ''}" data-act="f-event" data-v="${v}">${label}</button>`;
+  return `
+  <input class="search" id="search" type="search" placeholder="Buscar regalo…" value="${esc(ui.search)}">
+  <div class="chips">
+    <button class="chip ${ui.fStatus === '' ? 'on' : ''}" data-act="f-status" data-v="">Todos (${all.length})</button>
+    ${STATUS.map(s => `<button class="chip ${ui.fStatus === s[0] ? 'on' : ''}" data-act="f-status" data-v="${s[0]}">${s[2]} ${s[1]} (${cnt(s[0])})</button>`).join('')}
+    ${sortChip()}
+  </div>
+  <div class="chips">
+    ${chip('next', 'Próximos eventos')}
+    ${activeEvents().map(e => chip(e.id, esc(evName(e)))).join('')}
+    ${chip('none', '❔ Sin evento')}
+    ${hasPast ? chip('past', '🕰 Anteriores') : ''}
+  </div>
+  <div class="chips">
+    <button class="chip ${ui.fPerson === '' ? 'on' : ''}" data-act="f-person" data-v="">Todas las personas</button>
+    ${people().map(p => `<button class="chip ${ui.fPerson === p.id ? 'on' : ''}" data-act="f-person" data-v="${p.id}">${esc(p.name)}</button>`).join('')}
+  </div>
+  <div id="giftList"></div>`;
+}
+
+function evFilter(g) {
+  const e = eventOf(g.eventId);
+  if (ui.fEvent === 'next') return !e || isSoon(e);
+  if (ui.fEvent === 'none') return !e;
+  if (ui.fEvent === 'past') return !!e && isPast(e);
+  return g.eventId === ui.fEvent;
+}
+
+function renderGiftList() {
+  const box = $('#giftList'); if (!box) return;
+  const q = ui.search.trim().toLowerCase();
+  const list = gifts().filter(g =>
+    (!ui.fStatus || (g.status || 'idea') === ui.fStatus) &&
+    evFilter(g) &&
+    (!ui.fPerson || g.personId === ui.fPerson) &&
+    (!q || (g.title + ' ' + (g.notes || '') + ' ' + (g.giver || '') + ' ' + (person(g.personId)?.name || '')).toLowerCase().includes(q))
+  ).sort((a, b) => (sortByStatus() ? statusIdx(a) - statusIdx(b) : 0) || (person(a.personId)?.name || '~').localeCompare(person(b.personId)?.name || '~', 'es') || a.title.localeCompare(b.title, 'es'));
+  box.innerHTML = list.length ? list.map(g => giftRow(g)).join('')
+    : `<div class="empty"><b>🎁</b>${gifts().length ? 'Ningún regalo con estos filtros.' : 'Aún no hay regalos. Pulsa + para añadir el primero.'}</div>`;
+}
+
+function viewCuentas() {
+  if (ui.cEvent && !eventOf(ui.cEvent)) ui.cEvent = '';
+  const evId = ui.cEvent || null;
+  const all = gifts().filter(g => inScope(g, evId));
+  const ps = people();
+  const totalBudget = sum(ps.map(p => personStats(p.id, evId).budget));
+  const boughtAll = sum(all.filter(g => isMine(g) && bought(g)).map(myCost));
+  const ms = moneys().filter(m => person(m.personId) && inScope(m, evId));
+  const famTotal = sum(ms.map(moneyAmount));
+  const famPending = sum(ms.filter(m => !isReceived(m)).map(m => num(m.expected)));
+  const famUsedTotal = sum(ps.map(p => personStats(p.id, evId).famUsed));
+  const mine = boughtAll - famUsedTotal;
+  const mineIdeas = sum(all.filter(g => isMine(g) && isIdea(g)).map(myCost));
+  const enc = all.filter(g => !isMine(g));
+  const encBought = enc.filter(bought);
+  // Solo deben lo que ya has comprado; las ideas aún no
+  const pending = sum(encBought.filter(g => !g.reimbursed).map(g => num(g.price)));
+  const groups = {};
+  enc.forEach(g => { const k = giverName(g); (groups[k] ||= []).push(g); });
+  const names = Object.keys(groups).sort((a, b) => a.localeCompare(b, 'es'));
+
+  const pendingStatus = STATUS.filter(s => s[0] !== 'entregado')
+    .map(s => [s, all.filter(g => (g.status || 'idea') === s[0])]).filter(([, l]) => l.length);
+
+  const cchip = (v, label) => `<button class="chip ${ui.cEvent === v ? 'on' : ''}" data-act="c-event" data-v="${v}">${label}</button>`;
+  return `
+  <div class="chips">${cchip('', 'Próximos eventos')}${activeEvents().map(e => cchip(e.id, esc(evName(e)))).join('')}${ui.cEvent && isPast(eventOf(ui.cEvent)) ? cchip(ui.cEvent, esc(evName(eventOf(ui.cEvent)))) : ''}</div>
+  <div class="stats">
+    <div class="stat"><span class="muted">${famTotal ? 'Tu parte' : 'Tu gasto'}</span><b style="color:${totalBudget && mine > totalBudget ? 'var(--red)' : 'inherit'}">${eur(mine)}</b><span class="muted small">${totalBudget ? `de ${eur(totalBudget)}` : ''}${famUsedTotal ? `<br>🛍 ${eur(boughtAll)} − 💶 ${eur(famUsedTotal)} familia` : ''}${mineIdeas ? `<br>💡 + ${eur(mineIdeas)} en ideas` : ''}</span></div>
+    <div class="stat"><span class="muted">Te deben</span><b style="color:${pending ? 'var(--red)' : 'inherit'}">${eur(pending)}</b><span class="muted small">de ${eur(sum(encBought.map(g => num(g.price))))} en encargos comprados</span></div>
+  </div>
+
+  ${pendingStatus.length ? `<h2>📋 Cómo vas</h2><div class="card">
+    ${pendingStatus.map(([s, l]) => `<div class="money-line clickable" data-act="goto-status" data-v="${s[0]}"><span>${s[2]} ${s[1]}</span><b>${l.length}</b></div>`).join('')}
+  </div>` : ''}
+
+  <h2>💶 Dinero de la familia</h2>
+  ${moneySection(ps, famPending, evId)}
+
+  <h2>🧑‍🎄 Encargos (regalos que compras de parte de otros)</h2>
+  ${names.length ? names.map(n => {
+    const l = groups[n];
+    const lb = l.filter(bought), li = l.filter(isIdea);
+    const tot = sum(lb.map(g => num(g.price)));
+    const paid = sum(lb.filter(g => g.reimbursed).map(g => num(g.price)));
+    return `<div class="card">
+      <div class="row"><div class="grow"><div class="title">${esc(n)}</div>
+        <div class="muted small">Comprado ${eur(tot)} · pagado ${eur(paid)}${li.length ? ` · 💡 ${eur(sum(li.map(g => num(g.price))))} en ideas` : ''}</div></div>
+        <b style="color:${tot - paid ? 'var(--red)' : 'var(--green-2)'}">${tot - paid ? 'debe ' + eur(tot - paid) : 'al día ✔'}</b></div>
+      <div style="margin-top:8px">
+      ${lb.map(g => `<label class="money-line" style="align-items:center;gap:8px">
+        <input type="checkbox" data-act="reimburse" data-id="${g.id}" ${g.reimbursed ? 'checked' : ''} style="width:20px;height:20px">
+        <span class="grow">${esc(g.title)} <span class="muted small">· para ${esc(person(g.personId)?.name || '¿?')}</span></span>
+        <span>${eur(num(g.price))}</span></label>`).join('')}
+      ${li.map(g => `<div class="money-line muted" style="gap:8px">
+        <span class="grow">💡 ${esc(g.title)} <span class="small">· para ${esc(person(g.personId)?.name || '¿?')} · idea, aún sin comprar</span></span>
+        <span>${eur(num(g.price))}</span></div>`).join('')}
+      </div>
+      ${tot - paid ? `<div class="muted small" style="margin-top:6px">Marca la casilla cuando te paguen cada regalo.</div>` : ''}
+    </div>`;
+  }).join('') : `<div class="card muted">Cuando un regalo lo «regale» otra persona (por ejemplo, los abuelos), escríbelo en el campo <b>Lo regala</b> del regalo y aparecerá aquí con lo que te debe.</div>`}`;
+}
+
+function moneySection(ps, famPending, evId = null) {
+  const withMoney = ps.map(p => [p, personStats(p.id, evId)]).filter(([, st]) => st.ms.length);
+  const intro = `<p class="muted small" style="margin:0 0 8px">Lo que te dan los familiares para que compres los regalos de alguien. Pon una <b>previsión</b> (lo de otros años) y, cuando te lo den, rellena lo que te han dado de verdad. Se descuenta de tu gasto.</p>`;
+  const add = `<div class="btn-row"><button class="btn secondary small" data-act="new-money">＋ Añadir dinero de un familiar</button></div>`;
+  if (!withMoney.length) return `<div class="card">${intro}${add}</div>`;
+  return `${famPending ? `<div class="muted small" style="margin:0 4px 8px">Pendiente de que te den: <b>${eur(famPending)}</b> (previsto)</div>` : ''}
+  ${withMoney.map(([p, st]) => `<div class="card">
+      <div class="row">${avatar(p)}<div class="grow"><div class="title">${esc(p.name)}</div>
+        <div class="muted small">🛍 ${eur(st.bought)} − 💶 ${eur(st.famUsed)} = tu parte <b style="color:${st.budget && st.spent > st.budget ? 'var(--red)' : 'inherit'}">${eur(st.spent)}</b>${st.budget ? ` de ${eur(st.budget)}` : ''}${st.famLeft ? `<br>${famLeftNote(st)}` : ''}</div></div></div>
+      <div style="margin-top:8px">
+      ${st.ms.map(m => `<div class="money-line clickable" data-act="edit-money" data-id="${m.id}" style="gap:8px">
+        <span class="grow">${esc(m.from || '¿?')}${evId ? '' : ` <span class="muted small">· ${esc(evName(eventOf(m.eventId)))}</span>`}</span>
+        ${isReceived(m)
+          ? `<span>✔ ${eur(num(m.received))}${m.expected !== null && m.expected !== '' && num(m.received) !== num(m.expected) ? ` <span class="muted small">(previsto ${eur(num(m.expected))})</span>` : ''}</span>`
+          : `<span class="muted">previsto ${eur(num(m.expected))}</span>`}
+      </div>`).join('')}
+      </div>
+      <div class="btn-row"><button class="btn secondary small" data-act="new-money" data-id="${p.id}">＋ Otro familiar</button></div>
+    </div>`).join('')}
+  <div class="muted small" style="margin:0 4px 8px">Toca un familiar para apuntar lo que te ha dado.</div>
+  ${add}`;
+}
+
+// Formulario: dinero que da un familiar para los regalos de una persona
+function moneyForm(m = {}, personId = null, eventId = '') {
+  const pid = m.personId || personId;
+  const ev0 = m.id ? (m.eventId || '') : (eventId || defaultEvent(pid)?.id || '');
+  const evOpts = [...activeEvents(), ...(eventOf(ev0) && isPast(eventOf(ev0)) ? [eventOf(ev0)] : [])];
+  const names = [...new Set([...moneys().map(x => (x.from || '').trim()), ...gifts().filter(g => !isMine(g)).map(giverName)].filter(Boolean))].sort((a, b) => a.localeCompare(b, 'es'));
+  openSheet({
+    title: m.id ? 'Dinero de la familia' : 'Nuevo dinero de la familia',
+    body: `
+      <label class="field"><span>Para los regalos de</span><select name="personId" required>
+        ${pid ? '' : '<option value="">Elige…</option>'}${people().map(p => `<option value="${p.id}" ${p.id === pid ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select></label>
+      <label class="field"><span>Evento</span><select name="eventId">
+        ${evOpts.map(e => `<option value="${e.id}" ${e.id === ev0 ? 'selected' : ''}>${esc(evName(e))}</option>`).join('')}<option value="" ${ev0 ? '' : 'selected'}>❔ Sin evento</option></select></label>
+      <label class="field"><span>¿Quién lo da?</span><input name="from" value="${esc(m.from)}" list="moneyNames" placeholder="Ej: Abuelos" required>
+        <datalist id="moneyNames">${names.map(n => `<option value="${esc(n)}">`).join('')}</datalist></label>
+      <div class="two">
+        <label class="field"><span>Previsto (€)</span><input name="expected" inputmode="decimal" value="${esc(m.expected)}" placeholder="Lo de otros años"></label>
+        <label class="field"><span>Te ha dado (€)</span><input name="received" inputmode="decimal" value="${esc(m.received)}" placeholder="Aún nada"></label>
+      </div>
+      <p class="muted small">Mientras no rellenes «Te ha dado», se cuenta lo previsto. Si te dan menos, tu parte sube; si te dan más, baja.</p>
+      ${m.id ? `<button type="button" class="btn danger" id="delMoney" style="width:100%;margin-top:10px">Borrar</button>` : ''}`,
+    onOpen: form => {
+      // Al cambiar de persona, proponer su próximo evento
+      form.personId.addEventListener('change', () => { const d = defaultEvent(form.personId.value); if (d) form.eventId.value = d.id; });
+      form.querySelector('#delMoney')?.addEventListener('click', async () => {
+        if (!confirm('¿Borrar este dinero?')) return;
+        await db.remove(m.id); closeSheet(); toast('Borrado');
+      });
+    },
+    onSave: async fd => {
+      const personId = fd.get('personId');
+      const from = fd.get('from').trim();
+      if (!personId) throw new Error('Elige para quién es.');
+      if (!from) throw new Error('Escribe quién lo da.');
+      const val = k => fd.get(k).trim() === '' ? null : num(fd.get(k));
+      const expected = val('expected'), received = val('received');
+      if (expected === null && received === null) throw new Error('Pon lo previsto o lo que te ha dado.');
+      await db.save({ ...m, kind: 'money', personId, eventId: fd.get('eventId') || '', from, expected, received });
+      toast('Guardado');
+    },
+  });
+}
+
+function viewAjustes() {
+  const s = db.getSession();
+  const c = db.syncConfig();
+  const st = db.syncState;
+  const last = st.last ? new Date(st.last).toLocaleString('es-ES') : 'nunca';
+  return `
+  <h2>☁️ Sincronización entre móvil y PC</h2>
+  <div class="card">
+    ${!db.isConfigured() ? `<p class="muted">Todavía no está conectada a la nube: los datos solo se guardan en este dispositivo. Sigue la <b>GUIA.md</b> (paso 1) y pega aquí los dos datos.</p>` : ''}
+    ${s ? `
+      <p>Conectada como <b>${esc(s.email)}</b>.</p>
+      <p class="muted small">Última sincronización: ${last}${st.status === 'error' ? `<br><span style="color:var(--red)">${esc(st.message)}</span>` : ''}</p>
+      <div class="btn-row"><button class="btn" data-act="sync-now">Sincronizar ahora</button><button class="btn danger" data-act="logout">Salir</button></div>
+      <div class="btn-row"><button class="btn secondary small" data-act="redownload">⬇️ Volver a bajar todo de la nube</button><button class="btn secondary small" data-act="set-pw">🔑 Cambiar contraseña</button></div>
+      <p class="muted small">Si algo no cuadra (o alguien entró aquí con otra cuenta), esto deja en el dispositivo solo lo que hay en la nube de tu cuenta.</p>
+    ` : `
+      <form id="loginForm" onsubmit="return false">
+        <details ${db.isConfigured() ? '' : 'open'} style="margin-bottom:10px"><summary class="muted small">Datos del servidor</summary>
+          <label class="field"><span>Dirección (Project URL)</span><input name="url" value="${esc(c.url)}" placeholder="https://xxxx.supabase.co" autocomplete="off"></label>
+          <label class="field"><span>Clave pública (publishable / anon key)</span><input name="key" value="${esc(c.key)}" autocomplete="off"></label>
+        </details>
+        <label class="field"><span>Correo</span><input name="email" type="email" autocomplete="username"></label>
+        <label class="field"><span>Contraseña (para cuentas nuevas, mínimo 8 caracteres)</span><input name="password" type="password" autocomplete="current-password"></label>
+        <div class="btn-row"><button class="btn" data-act="login">Entrar</button><button class="btn secondary" data-act="signup">Crear cuenta</button></div>
+        <div style="text-align:center"><button type="button" class="link" data-act="forgot-pw">¿Has olvidado la contraseña?</button></div>
+        <div class="muted small" style="text-align:center;margin:10px 0 6px">— o, sin contraseña —</div>
+        <div class="btn-row"><button class="btn secondary" data-act="login-google"><b style="color:#4285f4">G</b> Entrar con Google</button></div>
+        <p class="muted small">Usa la misma cuenta en el móvil y en el PC para ver los mismos datos. Si ya tenías cuenta con tu correo de Gmail, «Entrar con Google» te lleva a esa misma cuenta.</p>
+      </form>`}
+  </div>
+
+  <h2>🤝 Compartir con otras personas</h2>
+  <div class="card">
+    <p class="small" style="margin-top:0">Para un regalo entre varios: entra en el evento y, junto a la persona, pulsa <b>🤝 Compartir</b>. Te dará un código para mandarlo por WhatsApp. Solo se comparten los regalos de esa persona en ese evento.</p>
+    ${Object.values(groupInfo).length ? `<div class="chips" style="flex-wrap:wrap">${Object.values(groupInfo).map(gr => `<button class="chip giver" data-act="open-group" data-id="${gr.id}">🤝 ${esc(gr.person_name)} · ${esc(gr.event_name)}</button>`).join('')}</div>` : ''}
+    <div class="btn-row"><button class="btn secondary" data-act="join-group">Me han mandado un código</button></div>
+  </div>
+
+  <h2>🔒 Bloqueo</h2>
+  <div class="card">
+    ${NATIVE
+      ? `<p class="small">${lockEnabled() ? '✅ Al abrir la app (o volver a ella tras más de 1 minuto) se pide la <b>huella</b> o el PIN del móvil.' : 'Pide la <b>huella</b> (o el PIN del móvil) al abrir la app, para que nadie vea las sorpresas.'}</p>
+         <div class="btn-row"><button class="btn ${lockEnabled() ? 'danger' : ''}" data-act="toggle-lock">${lockEnabled() ? 'Quitar bloqueo' : 'Activar bloqueo con huella'}</button></div>`
+      : `<p class="small">${lockEnabled() ? '✅ Este ordenador pide un <b>PIN</b> al abrir la app (o volver a ella tras más de 1 minuto).' : 'Pide un <b>PIN</b> de 4 cifras al abrir la app en este ordenador.'}</p>
+         <div class="btn-row">${lockEnabled() ? `<button class="btn secondary" data-act="change-pin">Cambiar PIN</button><button class="btn danger" data-act="toggle-lock">Quitar PIN</button>` : `<button class="btn" data-act="toggle-lock">Poner PIN</button>`}</div>
+         ${lockEnabled() && hasHello ? `<label class="check" style="margin:12px 0 0"><input type="checkbox" data-act="toggle-hello" ${localStorage.helloId ? 'checked' : ''}> <span>👆 Usar también la <b>huella</b> de este ordenador (Windows Hello)</span></label>` : ''}`}
+    <p class="muted small">Se configura en cada dispositivo por separado.</p>
+  </div>
+
+  <h2>📘 Guía y app</h2>
+  <div class="card">
+    <p class="small" style="margin-top:0">La guía rápida con capturas y la última versión de la app para Android. Puedes mandárselas a quien quieras.</p>
+    <div class="btn-row"><button class="btn secondary" data-act="open-guide">📘 Ver la guía (PDF)</button><button class="btn secondary" data-act="get-apk">📲 Descargar la app (Android)</button></div>
+    <div class="btn-row"><button class="btn secondary" data-act="invite-app">📤 Invitar a alguien a usar la app</button><button class="btn secondary" data-act="news">🎁 Novedades</button></div>
+    ${NATIVE ? `<div style="border-top:1px solid var(--line);margin-top:12px;padding-top:12px">
+      <div class="small">📲 Versión instalada: <b>${esc(apkState.installed?.versionName || 'anterior a la 1.9')}</b>${apkState.latest ? ` · la última es la <b>${esc(apkState.latest.versionName)}</b>` : ''}</div>
+      ${apkNewer() && apkChanges().length ? `<div class="small" style="margin-top:8px"><b>Qué trae:</b><ul style="margin:4px 0 0;padding-left:20px">${apkChanges().flatMap(c => c.items).map(t => `<li>${esc(t)}</li>`).join('')}</ul></div>` : ''}
+      <div class="btn-row"><button class="btn" data-act="apk-update" ${apkNewer() ? '' : 'disabled'}>⬆️ ${apkNewer() ? 'Actualizar' : apkState.checked ? 'Tienes la última versión' : 'Comprobando…'}</button></div></div>` : ''}
+  </div>
+
+  <h2>🌐 Entrar desde el ordenador o el iPhone</h2>
+  <div class="card">
+    <p class="small" style="margin-top:0">Abre esta dirección en el navegador y entra con tu correo: verás lo mismo que aquí.</p>
+    <div style="font-size:1.1rem;font-weight:700;word-break:break-all">${esc(location.host)}</div>
+    <div class="btn-row"><button class="btn secondary small" data-act="copy-web">📋 Copiar la dirección</button></div>
+  </div>
+
+  <h2>💾 Copia de seguridad</h2>
+  <div class="card">
+    ${NATIVE ? `<p class="muted small">Las copias de seguridad se hacen desde el ordenador (abre la app en el navegador del PC → Ajustes).</p>` : `
+    <p class="muted small">Guarda un archivo con todos tus datos (incluidas las fotos) o recupera uno guardado.</p>
+    <div class="btn-row"><button class="btn secondary" data-act="export">Guardar copia</button><button class="btn secondary" data-act="import">Recuperar copia</button></div>
+    <input type="file" id="importFile" accept=".json,application/json" hidden>`}
+  </div>
+
+  ${NATIVE ? `<h2>📤 Compartir con la app</h2>
+  <div class="card small">Desde WhatsApp, Contactos o una tienda, pulsa <b>Compartir → Regalos</b> para enviar fotos de cartas, enlaces o contactos.</div>` : `
+  <h2>📱 Instalar en el móvil</h2>
+  <div class="card small">
+    En Chrome, abre el menú <b>⋮</b> y elige <b>Añadir a pantalla de inicio</b> → <b>Instalar</b>. Así aparecerá como una app más, y desde WhatsApp podrás <b>Compartir → Regalos</b> para enviarle fotos de cartas o enlaces de tiendas.
+  </div>`}
+  <label class="check" style="margin:18px 4px 6px"><input type="checkbox" data-act="toggle-log" ${localStorage.showLog ? 'checked' : ''}> <span class="small">🔧 Mostrar el registro (para buscar fallos)</span></label>
+  ${localStorage.showLog ? `<div class="card small" style="white-space:pre-wrap;word-break:break-word;font-family:monospace">${esc(JSON.parse(localStorage.diag || '[]').join('\n')) || 'Vacío'}</div>` : ''}
+  <p class="muted small" style="text-align:center;margin-top:20px">Regalos de Navidad · versión 80</p>`;
+}
+
+// ---------- Hoja (formularios) ----------
+const sheet = $('#sheet');
+function openSheet({ title, body, saveLabel = 'Guardar', onSave, onOpen, cancelLabel = 'Cancelar' }) {
+  $('#sheetBody').innerHTML = `<div class="sheet-head"><button type="button" data-close>${cancelLabel}</button><h3>${esc(title)}</h3>${onSave ? `<button type="button" data-save>${saveLabel}</button>` : ''}</div>
+    <form class="sheet-content" id="sheetForm" onsubmit="return false">${body}</form>`;
+  $('#sheetBody').querySelectorAll('input[list]').forEach(smartSuggest);
+  if (!sheet.open) sheet.showModal();
+  sheet.scrollTop = 0;
+  $('#sheetBody [data-close]').onclick = closeSheet;
+  if (onSave) $('#sheetBody [data-save]').onclick = async () => {
+    try { if (await onSave(new FormData($('#sheetForm'))) !== false) closeSheet(); }
+    catch (e) { toast(e.message, 3500); }
+  };
+  onOpen?.($('#sheetForm'));
+}
+function closeSheet() { if (sheet.open) sheet.close(); }
+// Sugerencias al escribir (tiendas, quién lo regala…): botoncitos debajo de la casilla. La lista propia del
+// navegador (datalist) en Android se pone encima del teclado y no se puede cerrar.
+function smartSuggest(inp) {
+  const dl = document.getElementById(inp.getAttribute('list'));
+  const opts = dl ? [...dl.options].map(o => o.value).filter(Boolean) : [];
+  inp.removeAttribute('list'); dl?.remove();
+  inp.setAttribute('autocomplete', 'off');
+  if (!opts.length) return;
+  const box = document.createElement('div');
+  box.className = 'sugg'; box.hidden = true;
+  inp.after(box);
+  const show = () => {
+    const q = normText(inp.value);
+    const m = opts.filter(o => normText(o) !== q && (!q || normText(o).includes(q))).slice(0, 6);
+    box.innerHTML = m.map(o => `<button type="button" class="chip">${esc(o)}</button>`).join('');
+    box.hidden = !m.length;
+  };
+  inp.addEventListener('input', show);
+  inp.addEventListener('focus', show);
+  inp.addEventListener('blur', () => setTimeout(() => { box.hidden = true; }, 200));
+  box.addEventListener('pointerdown', e => e.preventDefault());   // que no se cierre el teclado al tocar
+  box.addEventListener('click', e => {
+    const b = e.target.closest('button'); if (!b) return;
+    e.preventDefault();
+    inp.value = b.textContent;
+    box.hidden = true;
+    inp.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+}
+
+// ---------- Dibujos genéricos (para regalos sin foto: dinero, experiencias…) ----------
+// [dibujo, nombre, color de fondo, palabras que lo sugieren]
+const ICONS = [
+  ['💶', 'Dinero', '#2f6b52', /dinero|paga|sobre|efectivo|bizum|euros?\b|billete/],
+  ['💳', 'Tarjeta regalo', '#3d5a80', /tarjeta regalo|cheque|vale\b|gift ?card/],
+  ['🎁', 'Sorpresa', '#b3261e', /sorpresa/],
+  ['🧸', 'Juguete', '#c77d2e', /juguete|muñec|peluche|lego|playmobil/],
+  ['🎮', 'Videojuego', '#5b3fa0', /videojuego|consola|ps5|playstation|nintendo|switch|xbox|mando/],
+  ['🧩', 'Juego de mesa', '#3f7f8c', /juego de mesa|puzzle|rompecabezas|cartas/],
+  ['📚', 'Libro', '#8a5a44', /libro|novela|comic|manga|cuento/],
+  ['👕', 'Ropa', '#4a6fa5', /ropa|camiseta|jersey|pantalon|falda|vestido|abrigo|blusa|sudadera|chaqueta|pijama|top\b/],
+  ['👟', 'Calzado', '#d06b4a', /zapatill|zapato|bota|deportiva|sandalia/],
+  ['👜', 'Bolso', '#9c4f7a', /bolso|mochila|cartera|rinonera/],
+  ['💍', 'Joyas', '#b08a2e', /joya|anillo|collar|pendiente|pulsera|reloj/],
+  ['💄', 'Belleza', '#c2457a', /maquillaje|crema|perfume|colonia|belleza|cosmetic|unas/],
+  ['🎧', 'Música', '#2e4057', /auricular|cascos|musica|altavoz|guitarra|vinilo/],
+  ['📱', 'Móvil / tablet', '#37474f', /movil|telefono|tablet|ipad|iphone|funda/],
+  ['💻', 'Ordenador', '#455a64', /ordenador|portatil|monitor|teclado|raton|pc\b/],
+  ['📷', 'Cámara', '#5d4037', /camara|foto/],
+  ['⚽', 'Deporte', '#2e7d32', /balon|futbol|deporte|gimnasio|raqueta|patin|bici/],
+  ['🎟️', 'Entradas', '#ad1457', /entrada|concierto|teatro|cine|musical|partido|experiencia|escape room/],
+  ['✈️', 'Viaje', '#0277bd', /viaje|escapada|hotel|vuelo|vacaciones/],
+  ['🍽️', 'Cena', '#6d4c41', /cena|comida|restaurante|menu/],
+  ['🧖', 'Spa / relax', '#00897b', /spa|masaje|relax|balneario/],
+  ['🎨', 'Manualidades', '#e65100', /manualidad|pintura|dibujo|acuarela|rotulador/],
+  ['✏️', 'Papelería', '#f9a825', /libreta|agenda|papeleria|estuche|boligrafo/],
+  ['🍫', 'Dulces', '#5d4037', /chocolate|dulce|golosina|bombon|turron/],
+  ['🍷', 'Vino / gourmet', '#7b1e3a', /vino|cava|gourmet|jamon|queso|cesta/],
+  ['🍳', 'Cocina', '#ef6c00', /cocina|sarten|robot|cafetera|freidora/],
+  ['🏠', 'Hogar', '#6a7f5a', /hogar|casa|lampara|manta|cojin|decoracion/],
+  ['🌷', 'Plantas', '#558b2f', /planta|flor|jardin/],
+  ['🐱', 'Mascotas', '#8d6e63', /gato|perro|mascota|comedero|arenero|transportin/],
+  ['🕶️', 'Gafas', '#263238', /gafas/],
+  ['🧢', 'Accesorios', '#546e7a', /gorra|gorro|bufanda|guantes|cinturon/],
+  ['🎓', 'Curso', '#3949ab', /curso|clase|academia|suscripcion/],
+];
+const suggestIcons = text => { const t = normText(text); return t ? ICONS.filter(i => i[3].test(t)) : []; };
+
+// Convierte un dibujo en una "foto" (cuadrado de color con el dibujo grande)
+function iconToPhoto(emoji, color) {
+  const c = document.createElement('canvas'); c.width = c.height = 400;
+  const x = c.getContext('2d');
+  x.fillStyle = color; x.fillRect(0, 0, 400, 400);
+  x.font = '230px "Segoe UI Emoji","Apple Color Emoji","Noto Color Emoji",sans-serif';
+  x.textAlign = 'center'; x.textBaseline = 'middle';
+  x.fillText(emoji, 200, 215);
+  return c.toDataURL('image/jpeg', 0.85);
+}
+
+// Ventana para elegir un dibujo. Devuelve la "foto" elegida (o null si se cancela)
+function pickIcon(text = '') {
+  return new Promise(resolve => {
+    const sug = suggestIcons(text);
+    const rest = ICONS.filter(i => !sug.includes(i));
+    const d = document.createElement('dialog');
+    d.className = 'icon-dialog';
+    const cell = i => `<button type="button" class="icon-cell" data-i="${ICONS.indexOf(i)}" style="background:${i[2]}"><span>${i[0]}</span><small>${i[1]}</small></button>`;
+    d.innerHTML = `<div class="sheet-head"><button type="button" data-x>Cancelar</button><h3>Elegir dibujo</h3></div>
+      <div class="sheet-content" style="padding-bottom:24px">
+        ${sug.length ? `<div class="muted small" style="margin-bottom:6px">Sugeridos para «${esc(text.slice(0, 40))}»</div><div class="icon-grid">${sug.map(cell).join('')}</div><div class="muted small" style="margin:12px 0 6px">Todos</div>` : ''}
+        <div class="icon-grid">${rest.map(cell).join('')}</div>
+      </div>`;
+    document.body.appendChild(d);
+    const done = v => { d.close(); d.remove(); resolve(v); };
+    d.querySelector('[data-x]').onclick = () => done(null);
+    d.addEventListener('cancel', e => { e.preventDefault(); done(null); });
+    d.querySelectorAll('.icon-cell').forEach(b => b.onclick = () => { const i = ICONS[+b.dataset.i]; done(iconToPhoto(i[0], i[2])); });
+    d.showModal();
+  });
+}
+
+function photoField(current, round, emoji) {
+  return `<div class="photo-pick ${round ? 'round' : ''}">
+    <div class="ph-prev" style="cursor:pointer" title="Cambiar la foto">${current ? `<img src="${current}" alt="">` : `<div class="ph">${emoji}</div>`}</div>
+    <div class="grow">
+      <div class="btn-row" style="margin:0"><button type="button" class="btn small secondary ph-menu">📷 ${current ? 'Cambiar foto' : 'Añadir foto'}</button>
+      <button type="button" class="btn small danger ph-clear" ${current ? '' : 'hidden'}>Quitar</button></div>
+      <div class="ph-opts" hidden>
+        ${TOUCH ? '<button type="button" class="btn small secondary ph-cam">📷 Hacer una foto</button>' : ''}
+        <button type="button" class="btn small secondary ph-pick">🖼 ${TOUCH ? 'De la galería' : 'Elegir un archivo'}</button>
+        <button type="button" class="btn small secondary ph-paste">📋 Pegar una imagen copiada</button>
+        ${round ? '' : '<button type="button" class="btn small secondary ph-google">🔍 Buscar foto en Google</button>'}
+      </div>
+      <input type="file" accept="image/*" class="ph-input" hidden>
+      ${TOUCH ? '<input type="file" accept="image/*" capture="environment" class="ph-cam-input" hidden>' : ''}
+    </div></div>`;
+}
+function bindPhoto(form, state, max, emoji) {
+  const prev = form.querySelector('.ph-prev'), input = form.querySelector('.ph-input'), clear = form.querySelector('.ph-clear');
+  const opts = form.querySelector('.ph-opts'), menu = form.querySelector('.ph-menu');
+  const show = () => { prev.innerHTML = state.photo ? `<img src="${state.photo}" alt="">` : `<div class="ph">${emoji}</div>`; clear.hidden = !state.photo; menu.textContent = '📷 ' + (state.photo ? 'Cambiar foto' : 'Añadir foto'); };
+  // Un solo botón (o tocar la foto) despliega las opciones; al elegir una, se recogen
+  menu.onclick = prev.onclick = () => { opts.hidden = !opts.hidden; };
+  opts.addEventListener('click', e => { if (e.target.closest('button')) setTimeout(() => opts.hidden = true); });
+  form.querySelector('.ph-pick').onclick = () => { expectReturn(); input.click(); };
+  input.onchange = async () => { const f = input.files[0]; if (!f) return; state.photo = await toDataURL(f, max); show(); };
+  // 📷 Cámara: abre directamente la cámara del móvil
+  const cam = form.querySelector('.ph-cam-input');
+  if (cam) {
+    form.querySelector('.ph-cam').onclick = () => { expectReturn(); cam.click(); };
+    cam.onchange = async () => { const f = cam.files[0]; if (!f) return; state.photo = await toDataURL(f, max); show(); cam.value = ''; };
+  }
+  clear.onclick = () => { state.photo = null; show(); };
+  // 📋 Pegar: la imagen copiada (por ejemplo, de Google Imágenes: mantener pulsada → Copiar imagen)
+  const useBlob = async b => { state.photo = await toDataURL(b, max); show(); form.querySelector('.ph-pastebox')?.remove(); toast('Foto pegada'); };
+  const useUrl = async u => {
+    if (/^data:image\//.test(u)) return useBlob(await (await fetch(u)).blob());
+    if (!CAN_READ) return toast('Esa imagen no se puede coger desde aquí. Guárdala y usa «Añadir foto».', 4500);
+    toast('Cogiendo la imagen…', 2000);
+    const ph = await imageFromUrl(u).catch(() => null);
+    if (!ph) return toast('No he podido coger esa imagen. Guárdala y usa «Añadir foto».', 4500);
+    state.photo = ph; show(); form.querySelector('.ph-pastebox')?.remove(); toast('Foto pegada');
+  };
+  // Si el móvil no deja leer el portapapeles directamente: un recuadro donde pegar a mano
+  const pasteBox = () => {
+    if (form.querySelector('.ph-pastebox')) return;
+    form.querySelector('.photo-pick').insertAdjacentHTML('afterend', `<div class="ph-pastebox card small" contenteditable="true" style="min-height:44px;margin:-4px 0 12px;border:2px dashed var(--line, #ccc)">Mantén pulsado aquí y elige <b>Pegar</b></div>`);
+    const box = form.querySelector('.ph-pastebox');
+    box.addEventListener('paste', async e => {
+      e.preventDefault();
+      const dt = e.clipboardData;
+      const f = [...(dt?.files || [])].find(x => x.type.startsWith('image/'));
+      if (f) return useBlob(f);
+      const src = (new DOMParser().parseFromString(dt?.getData('text/html') || '', 'text/html').querySelector('img') || {}).src;
+      const txt = (dt?.getData('text/plain') || '').trim();
+      if (src) return useUrl(src);
+      if (/^https?:\/\/\S+$/i.test(txt) || /^data:image\//.test(txt)) return useUrl(txt);
+      toast('Lo copiado no es una imagen.', 3500);
+    });
+    box.focus();
+  };
+  form.querySelector('.ph-paste').onclick = async () => {
+    // App Android (.apk 2.4): lo copiado lo lee Android (el navegador de dentro no deja)
+    if (NATIVE) try {
+      const c = await nativeCall('ShareIn', 'readClipboard');
+      if (c?.image) return useBlob(await (await fetch(`data:${c.mime || 'image/png'};base64,${c.image}`)).blob());
+      const src = c?.html && (new DOMParser().parseFromString(c.html, 'text/html').querySelector('img') || {}).src;
+      if (src) return useUrl(src);
+      const u = (c?.text || '').trim();
+      if (/^https?:\/\/\S+$/i.test(u) || /^data:image\//.test(u)) return useUrl(u);
+      if (c) return toast('No hay ninguna imagen copiada. Copia una (mantén pulsada la imagen → Copiar imagen) y vuelve a pulsar.', 5000);
+    } catch { }
+    try {
+      if (!navigator.clipboard?.read) throw new Error('sin lectura');
+      for (const it of await navigator.clipboard.read()) {
+        const t = it.types.find(x => x.startsWith('image/'));
+        if (t) return useBlob(await it.getType(t));
+        if (it.types.includes('text/html')) { const src = (new DOMParser().parseFromString(await (await it.getType('text/html')).text(), 'text/html').querySelector('img') || {}).src; if (src) return useUrl(src); }
+        if (it.types.includes('text/plain')) { const u = (await (await it.getType('text/plain')).text()).trim(); if (/^https?:\/\/\S+$/i.test(u)) return useUrl(u); }
+      }
+      toast('No hay ninguna imagen copiada. Copia una (mantén pulsada la imagen → Copiar imagen) y vuelve a pulsar.', 5000);
+    } catch (e) { pasteBox(); }
+  };
+  // 🔍 Google: abre Google Imágenes con el nombre ya escrito (allí se copia o guarda la que guste)
+  form.querySelector('.ph-google')?.addEventListener('click', () => {
+    const q = (form.title?.value || '').trim();
+    if (!q) return toast('Escribe primero qué es (el nombre) para buscarlo.', 3500);
+    window.open('https://www.google.com/search?tbm=isch&q=' + encodeURIComponent(q), '_blank');
+    toast('Mantén pulsada la foto que te guste → «Copiar imagen» y vuelve aquí a «📋 Pegar».', 6000);
+  });
+  return show;
+}
+
+async function pickContacts(multiple) {
+  // Se llama al selector inmediatamente (sin pasos previos) para no perder el "permiso del toque"
+  const t0 = Date.now();
+  const onVis = () => diag('  (pantalla ' + document.visibilityState + ' a los ' + (Date.now() - t0) + ' ms)');
+  document.addEventListener('visibilitychange', onVis);
+  try {
+    let r;
+    try { r = await navigator.contacts.select(['name', 'icon'], { multiple }); }
+    catch (e) {
+      if (e?.name !== 'TypeError') throw e;
+      r = await navigator.contacts.select(['name'], { multiple });
+    }
+    diag(`  (respuesta a los ${Date.now() - t0} ms)`);
+    return r;
+  } finally {
+    document.removeEventListener('visibilitychange', onVis);
+  }
+}
+const withTimeout = (p, ms) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error('tiempo')), ms))]);
+const blobToDataURL = b => new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = rej; r.readAsDataURL(b); });
+// La foto del contacto nunca debe impedir que se guarde la persona
+async function contactPhoto(c) {
+  let b = c.icon?.[0];
+  if (!b) return null;
+  if (!b.type) b = new Blob([b], { type: 'image/jpeg' });
+  try { return await withTimeout(toDataURL(b, 300, 0.8), 4000); } catch { }
+  try { return await withTimeout(blobToDataURL(b), 3000); } catch { }
+  return null;
+}
+
+function personForm(p = {}) {
+  const st = { photo: p.photo || null };
+  openSheet({
+    title: p.id ? 'Editar persona' : 'Nueva persona',
+    body: `
+      ${photoField(st.photo, true, '🙂')}
+      ${canContacts() ? `<button type="button" class="btn small secondary" id="fromContact" style="margin:-4px 0 12px">📇 Coger nombre y foto de mis contactos</button>` : ''}
+      <label class="field"><span>Nombre</span><input name="name" value="${esc(p.name)}" required></label>
+      ${activeEvents().length ? `<div class="field"><span>Le regalo en (el presupuesto se pone en cada evento)</span>
+        ${activeEvents().map(e => `<label class="check" style="margin-bottom:6px"><input type="checkbox" name="ev" value="${e.id}" ${inEvent(e, p.id) || (!p.id && ui.view === 'evento' && ui.personId === e.id) ? 'checked' : ''}> ${esc(evName(e))}</label>`).join('')}</div>` : ''}
+      <label class="field"><span>Notas (tallas, gustos…)</span><textarea name="notes">${esc(p.notes)}</textarea></label>
+      ${p.id && people().length > 1 ? `<button type="button" class="btn secondary" id="mergePerson" style="width:100%;margin-top:10px">🔗 Es la misma que otra persona de mi lista</button>` : ''}
+      ${p.id ? `<button type="button" class="btn danger" id="delPerson" style="width:100%;margin-top:10px">Borrar persona</button>` : ''}`,
+    onOpen: form => {
+      const show = bindPhoto(form, st, 400, '🙂');
+      form.querySelector('#fromContact')?.addEventListener('click', async () => {
+        try {
+          const c = await pickOneContact();
+          if (!c) return toast('No ha llegado ningún contacto.', 3500);
+          form.name.value = c.name;
+          if (c.photo) { st.photo = c.photo; show(); }
+          toast('Ahora pulsa «Guardar»');
+        } catch (e) { toast('Problema con los contactos: ' + (e?.message || e), 5000); }
+      });
+      form.querySelector('#mergePerson')?.addEventListener('click', () => mergePersonForm(p));
+      form.querySelector('#delPerson')?.addEventListener('click', async () => {
+        const n = gifts().filter(g => g.personId === p.id).length;
+        if (!confirm(`¿Borrar a ${p.name}?${n ? ` Sus ${n} regalos quedarán «sin persona».` : ''}`)) return;
+        await db.remove(p.id); closeSheet(); go('personas'); toast('Persona borrada');
+      });
+    },
+    onSave: async fd => {
+      const name = fd.get('name').trim();
+      if (!name) throw new Error('Escribe el nombre.');
+      const saved = await db.save({ ...p, kind: 'person', name, evMigrated: true, notes: fd.get('notes').trim(), photo: st.photo });
+      const want = fd.getAll('ev');
+      for (const e of activeEvents()) {
+        const has = inEvent(e, saved.id), on = want.includes(e.id);
+        if (on && !has) await db.save({ ...e, people: [...(e.people || []), saved.id] });
+        if (!on && has) {
+          const gs = gifts().filter(g => g.personId === saved.id && g.eventId === e.id);
+          if (gs.length && !confirm(`${name} tiene ${gs.length} regalo${gs.length === 1 ? '' : 's'} en ${e.name}. Si la quitas de ese evento, pasarán a «Sin evento».\n\n¿Quitarla?`)) continue;
+          for (const g of gs) await db.save({ ...g, eventId: '' });
+          const budgets = { ...(e.budgets || {}) }; delete budgets[saved.id];
+          await db.save({ ...e, people: e.people.filter(x => x !== saved.id), budgets });
+        }
+      }
+      toast('Guardado');
+      if (!p.id) go('persona', saved.id);
+    },
+  });
+}
+
+// Unir dos personas repetidas: todo lo de una pasa a la otra (regalos, dinero, deseos, cartas, eventos,
+// presupuestos, grupos y listas compartidos) y la repetida se borra. Se elige con qué nombre y foto quedarse.
+function mergePersonForm(p) {
+  const others = people().filter(x => x.id !== p.id);
+  const opt = x => `<option value="${x.id}" ${normName(x.name) === normName(p.name) ? 'selected' : ''}>${esc(x.name)}</option>`;
+  const av = x => x?.photo ? `<img src="${x.photo}" alt="" style="width:36px;height:36px;border-radius:50%;object-fit:cover;vertical-align:middle;margin-right:6px">` : '🙂 ';
+  openSheet({
+    title: 'Unir personas', saveLabel: 'Unir',
+    body: `
+      <p style="margin-top:0"><b>${esc(p.name)}</b> es la misma persona que…</p>
+      <label class="field"><span>Otra persona de tu lista</span><select name="other">${others.map(opt).join('')}</select></label>
+      <div class="field"><span>¿Con qué nombre y foto se queda?</span><div id="keepOpts"></div></div>
+      <p class="muted small">Todo lo de las dos (regalos, dinero, deseos, cartas, notas, eventos, presupuestos, regalos compartidos y listas de deseos) quedará junto en una sola persona, y la otra desaparecerá.</p>`,
+    onOpen: form => {
+      const draw = () => {
+        const o = person(form.other.value), cur = form.dataset.picked && form.querySelector('input[name=keep]:checked')?.value;
+        const keepDef = cur || (o?.photo && !p.photo ? 'other' : 'this');
+        form.querySelector('#keepOpts').innerHTML = [['this', p], ['other', o]].map(([k, x]) =>
+          `<label class="check" style="margin-bottom:6px"><input type="radio" name="keep" value="${k}" ${k === keepDef ? 'checked' : ''}> ${av(x)}${esc(x?.name || '')}</label>`).join('');
+      };
+      form.other.addEventListener('change', draw); draw();
+      form.querySelector('#keepOpts').addEventListener('change', () => { form.dataset.picked = '1'; });
+    },
+    onSave: async fd => {
+      const o = person(fd.get('other')); if (!o) throw new Error('Elige la otra persona.');
+      const [keep, drop] = fd.get('keep') === 'other' ? [o, p] : [p, o];
+      if (!confirm(`¿Unir «${drop.name}» con «${keep.name}»?\n\nSe quedará «${keep.name}» con todo lo de las dos. No se puede deshacer.`)) return false;
+      await mergePeople(keep.id, drop.id);
+      closeSheet(); go('persona', keep.id); toast(`Unidas en «${keep.name}» 🔗`, 3500);
+      return false;
+    },
+  });
+}
+
+async function mergePeople(keepId, dropId) {
+  const keep = person(keepId), drop = person(dropId);
+  for (const it of [...db.items.values()]) {
+    if (it.deleted || it.id === dropId) continue;
+    if (it.kind === 'event') {
+      const has = (it.people || []).includes(dropId), b = it.budgets || {};
+      if (!has && !(dropId in b) && it.amigoPerson !== dropId) continue;
+      const ppl = [...new Set((it.people || []).map(x => x === dropId ? keepId : x))];
+      const budgets = { ...b }; if (!num(budgets[keepId]) && num(b[dropId])) budgets[keepId] = b[dropId]; delete budgets[dropId];
+      await db.save({ ...it, people: ppl, budgets, ...(it.amigoPerson === dropId ? { amigoPerson: keepId } : {}) });
+    } else if (it.personId === dropId) await db.save({ ...it, personId: keepId });
+  }
+  const notes = [...new Set([keep.notes, drop.notes].map(x => (x || '').trim()).filter(Boolean))];
+  await db.save({ ...db.items.get(keepId), photo: keep.photo || drop.photo || null, notes: notes.join('\n') });
+  await db.remove(dropId);
+}
+
+async function importContacts() {
+  try {
+    diag('Contactos: abriendo selector');
+    const cs = await pickContacts(true);
+    diag(`Contactos: recibidos ${cs?.length ?? 'nada'} · ${JSON.stringify((cs || []).map(c => ({ n: c.name, fotos: c.icon?.length || 0 })))}`);
+    const existing = new Set(people().map(p => p.name.toLowerCase()));
+    if (!cs?.length) { toast('No ha llegado ningún contacto a la app.', 4000); return; }
+    let n = 0, dup = 0;
+    for (const c of cs) {
+      const name = (c.name || []).map(x => (x || '').trim()).find(Boolean);
+      if (!name) continue;
+      if (existing.has(name.toLowerCase())) { dup++; continue; }
+      // Primero se guarda la persona; la foto se añade después si se puede
+      const p = await db.save({ kind: 'person', name, budget: null, evMigrated: true, notes: '', photo: null });
+      diag('Contactos: guardada ' + name);
+      existing.add(name.toLowerCase()); n++;
+      const photo = await contactPhoto(c);
+      diag('Contactos: foto ' + (photo ? 'ok' : 'no'));
+      if (photo) await db.save({ ...db.items.get(p.id), photo });
+    }
+    if (n) toast(`${n} persona${n === 1 ? '' : 's'} añadida${n === 1 ? '' : 's'}. Ponles presupuesto entrando en cada una.`, 3500);
+    else toast(dup ? 'Esa persona ya estaba en la lista.' : 'El contacto elegido no tiene nombre.', 3500);
+  } catch (e) {
+    diag('Contactos: ERROR ' + (e?.name || '') + ' ' + (e?.message || e));
+    toast('Problema con los contactos: ' + (e?.message || e), 5000);
+  }
+}
+
+// Registro de pasos para encontrar fallos (se ve en Ajustes)
+function diag(msg) {
+  const l = JSON.parse(localStorage.diag || '[]');
+  l.push(new Date().toLocaleTimeString('es-ES') + ' ' + msg);
+  localStorage.diag = JSON.stringify(l.slice(-30));
+}
+
+function linkRow(v = '') {
+  return `<div class="link-row"><input name="link" type="url" inputmode="url" value="${esc(v)}" placeholder="https://…"><button type="button" class="rm-link" aria-label="Quitar">✕</button></div>`;
+}
+
+// ---------- Foto, nombre y precio a partir del enlace de una tienda ----------
+// La app Android puede leer otras webs; en el navegador las tiendas lo bloquean y se pasa por el lector de tiendas.
+const nativeGet = (url, responseType = 'text') => nativeCall('CapacitorHttp', 'request', {
+  url, method: 'GET', responseType, connectTimeout: 8000, readTimeout: 10000,
+  headers: {
+    'User-Agent': 'Mozilla/5.0 (Linux; Android 14; SM-S911B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Mobile Safari/537.36',
+    'Accept': 'text/html,application/xhtml+xml,image/avif,image/webp,*/*;q=0.8',
+    'Accept-Language': 'es-ES,es;q=0.9',
+  },
+});
+async function readerGet(url, responseType = 'text') {
+  const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), 15000);
+  try {
+    const r = await fetch(READER + '/?url=' + encodeURIComponent(url), { signal: ctl.signal });
+    if (!r.ok) throw new Error('lector de tiendas: ' + r.status);
+    const final = r.headers.get('X-Final-Url') || url;
+    if (responseType === 'blob') { const b = await r.blob(); return { data: await blobToDataURL(b), url: final, headers: { 'Content-Type': b.type } }; }
+    return { data: await r.text(), url: final, headers: {} };
+  } finally { clearTimeout(t); }
+}
+const httpGet = (url, responseType) => NATIVE ? nativeGet(url, responseType) : readerGet(url, responseType);
+
+async function linkPreview(url) {
+  if (!CAN_READ || !/^https?:\/\//i.test(url)) return null;
+  const r = await httpGet(url);
+  const html = typeof r.data === 'string' ? r.data : '';
+  const doc = new DOMParser().parseFromString(html, 'text/html');
+  const meta = (...names) => {
+    for (const n of names) {
+      const el = doc.querySelector(`meta[property="${n}"], meta[name="${n}"], meta[itemprop="${n}"]`);
+      if (el?.content?.trim()) return el.content.trim();
+    }
+    return '';
+  };
+  // Fotos genéricas que algunas tiendas ponen cuando no enseñan el producto (logos, avisos antirobots)
+  const generic = u => !u || /HTB18eCBQXXXXXXfXXXX760XFXXXa|\/logo|logo[._-]|placeholder|default[-_]?image/i.test(u);
+  let image = [
+    meta('og:image', 'og:image:url', 'og:image:secure_url', 'twitter:image', 'twitter:image:src', 'image'),
+    doc.querySelector('link[rel="image_src"]')?.getAttribute('href'),
+    // Amazon (versión móvil y de ordenador)
+    doc.querySelector('#main-image')?.getAttribute('data-a-hires'),
+    doc.querySelector('#landingImage')?.getAttribute('data-old-hires'),
+    doc.querySelector('#landingImage')?.getAttribute('src'),
+    doc.querySelector('[data-a-hires]')?.getAttribute('data-a-hires'),
+  ].find(u => !generic(u)) || '';
+  let title = meta('og:title', 'twitter:title') || doc.title || '';
+  let price = meta('product:price:amount', 'og:price:amount', 'price')
+    || (html.match(/"priceAmount"\s*:\s*([0-9]+(?:\.[0-9]+)?)/) || [])[1] || ''; // Amazon
+  // Datos estructurados (JSON-LD) que muchas tiendas incluyen
+  for (const s of doc.querySelectorAll('script[type="application/ld+json"]')) {
+    try {
+      const list = [].concat(JSON.parse(s.textContent));
+      for (const o of list.flatMap(x => x['@graph'] || [x])) {
+        if (!/product/i.test([].concat(o['@type'] || '').join())) continue;
+        if (!title && o.name) title = o.name;
+        if (!image && o.image) { const im = [].concat(o.image)[0]?.url || [].concat(o.image)[0]; if (!generic(im)) image = im; }
+        const of = [].concat(o.offers || [])[0];
+        if (!price && of) price = of.price || of.lowPrice || '';
+      }
+    } catch { }
+  }
+  const base = r.url || url;
+  if (image) try { image = new URL(image, base).href; } catch { image = ''; }
+  // Android bloquea las descargas "http://" (sin la s): se pide la versión segura
+  image = image.replace(/^http:\/\//i, 'https://');
+  // Quitar el nombre de la tienda del final ("… | ZARA España", "… : Amazon.es: Mascotas")
+  const brand = normText(new URL(base).hostname.replace(/^(www|es|m)\./, '').split('.')[0]);
+  title = title.replace(/\s*:\s*Amazon\.[a-z.]+(:.*)?$/i, '').trim();
+  const lastSeg = title.match(/\s*[|·–—-]\s*([^|·–—-]{2,40})$/);
+  if (lastSeg && brand && normText(lastSeg[1]).replace(/\s/g, '').includes(brand.replace(/\s/g, ''))) title = title.slice(0, lastSeg.index);
+  title = title.trim().slice(0, 90);
+  // Si el "nombre" es solo el de la tienda (p. ej. "Zara"), no sirve
+  if (normText(title).length < 4 || normText(title).replace(/\s/g, '') === brand.replace(/\s/g, '')) title = '';
+  diag(`Enlace leído: título «${title || '—'}», foto ${image ? 'sí' : 'no'}, precio ${price || '—'}`);
+  return { title, image, price: price ? num(price) : null };
+}
+
+async function imageFromUrl(url) {
+  const r = await httpGet(url.replace(/^http:\/\//i, 'https://'), 'blob');
+  if (!r.data) return null;
+  const type = (r.headers?.['Content-Type'] || r.headers?.['content-type'] || 'image/jpeg').split(';')[0];
+  const dataUrl = String(r.data).startsWith('data:') ? r.data : `data:${type};base64,${r.data}`;
+  return withTimeout(fetch(dataUrl).then(x => x.blob()).then(b => toDataURL(b, 800)), 5000);
+}
+
+// Rellena lo que falte del formulario de regalo (foto, nombre, precio) a partir de un enlace
+async function fillFromLink(form, st, show, url, force = false) {
+  if (!CAN_READ || !url) return;
+  const hadPhoto = st.photo;
+  if (force) st.photo = null; // al reintentar, se busca foto nueva (si falla, se recupera la anterior)
+  const info = form.querySelector('#linkInfo');
+  info.hidden = false; info.textContent = '🔍 Buscando la foto en la tienda…';
+  try {
+    const p = await withTimeout(linkPreview(url), 15000);
+    if (!form.isConnected) return;
+    let got = [];
+    if (p?.image && !st.photo) {
+      const ph = await imageFromUrl(p.image).catch(() => null);
+      if (ph && !st.photo && form.isConnected) { st.photo = ph; show(); got.push('foto'); }
+    }
+    if (p?.title && !form.title.value.trim()) { form.title.value = p.title; got.push('nombre'); }
+    if (p?.price && !form.price.value.trim()) { form.price.value = String(p.price).replace('.', ','); got.push('precio'); }
+    if (!st.photo && hadPhoto) { st.photo = hadPhoto; show(); }
+    info.textContent = got.length ? `✔ He cogido ${got.length > 1 ? got.slice(0, -1).join(', ') + ' y ' + got.at(-1) : got[0]} de la tienda. Revísalo.` : 'Esta tienda no deja coger la foto. Ponla a mano o prueba otra vez más tarde.';
+  } catch (e) {
+    diag('Enlace: ERROR ' + (e?.message || e));
+    if (!st.photo && hadPhoto) { st.photo = hadPhoto; show(); }
+    if (form.isConnected) info.textContent = 'No he podido leer la tienda. Pon la foto a mano o prueba otra vez más tarde.';
+  }
+}
+
+// 💶 Comparar precios: un botón que abre una ventanita para elegir dónde buscar por el nombre
+// (no se pueden abrir varias páginas a la vez: el navegador lo bloquea). 📷 Buscar por la foto, aparte.
+const compareRow = (q, img = true) => {
+  const dq = q != null ? ` data-q="${esc(q)}"` : '';
+  return `<div class="btn-row" style="margin:4px 0 0"><button type="button" class="btn small secondary" data-act="compare"${dq}>💶 Comparar precios</button>${img ? '<button type="button" class="btn small secondary" data-act="photo-search">📷 Buscar por la foto</button>' : ''}</div>`;
+};
+const COMPARE = [
+  ['El mismo artículo, al mejor precio', [
+    ['Google Compras', 'muchas tiendas', q => 'https://www.google.com/search?udm=28&q=' + encodeURIComponent(q)],
+    ['idealo', 'comparador de precios', q => 'https://www.idealo.es/resultados.html?q=' + encodeURIComponent(q)],
+  ]],
+  ['Parecidos más baratos', [
+    ['AliExpress', '', q => 'https://es.aliexpress.com/w/wholesale-' + encodeURIComponent(q.replace(/\s+/g, '-')) + '.html'],
+    ['Temu', '', q => 'https://www.temu.com/es/search_result.html?search_key=' + encodeURIComponent(q)],
+    ['Shein', '', q => 'https://es.shein.com/pdsearch/' + encodeURIComponent(q) + '/'],
+    ['En todas a la vez', 'con Google', q => 'https://www.google.com/search?q=' + encodeURIComponent(q + ' (site:aliexpress.com OR site:temu.com OR site:shein.com)')],
+  ]],
+];
+function comparePrices(el) {
+  const q = (el.dataset.q ?? el.closest('form')?.title?.value ?? '').trim();
+  if (!q) return toast('Escribe primero qué es (el nombre) para buscarlo.', 3500);
+  const all = COMPARE.flatMap(([, opts]) => opts);
+  let k = 0;
+  const d = document.createElement('dialog');
+  d.className = 'mini-dialog';
+  d.innerHTML = `<p style="margin-top:0"><b>¿Dónde busco «${esc(q)}»?</b></p>
+    ${COMPARE.map(([title, opts]) => `<div class="muted small" style="margin:10px 0 6px">${title}</div>
+      <div style="display:flex;flex-direction:column;gap:6px">${opts.map(([n, sub]) => `<button type="button" class="btn secondary" data-i="${k++}">${esc(n)}${sub ? ` <span class="muted small" style="font-weight:normal">· ${sub}</span>` : ''}</button>`).join('')}</div>`).join('')}
+    <div class="btn-row" style="margin-top:12px"><button type="button" class="btn secondary" data-x>Cerrar</button></div>`;
+  document.body.append(d);
+  d.onclick = e => {
+    const b = e.target.closest('button'); if (!b) return;
+    if (b.dataset.i != null) { window.open(all[+b.dataset.i][2](q), '_blank'); toast('Cuando veas el que te guste, copia su enlace y pégalo en el regalo.', 6000); }
+    d.close();
+  };
+  d.addEventListener('close', () => d.remove());
+  d.showModal();
+}
+
+// 🏬 Ubicación de la tienda. Se guarda (shopLoc {lat,lng}) de tres formas: «📌 Estoy aquí» (ubicación del móvil),
+// «📋 Pegar de Google Maps» (enlace compartido desde Maps) o «🔎 Buscar la tienda» (por nombre, con OpenStreetMap,
+// gratis). «📍 Mapa» abre Google Maps en el punto guardado o, si no hay, buscando el nombre.
+// shopLoc.q = nombre y dirección del sitio de Google Maps (si se pegó un enlace): con él Maps abre justo esa tienda
+const mapUrl = x => 'https://www.google.com/maps/search/?api=1&query=' + (x.shopLoc?.q ? encodeURIComponent(x.shopLoc.q) : x.shopLoc?.lat != null ? x.shopLoc.lat + ',' + x.shopLoc.lng : encodeURIComponent(x.shop || ''));
+const hasShop = x => !!((x.shop || '').trim() || x.shopLoc);
+const shopTxt = x => (x.shop || '').trim() ? '🏬 ' + esc(x.shop) : '📍 Dónde lo vi';
+const mapTag = '<span class="map-tag">📍 Mapa</span>';
+const mapBtn = x => `<button type="button" class="map-btn" data-act="map" data-id="${x.id}" title="Ver en Google Maps">📍 Mapa</button>`;
+function openMap(x) { if (x && hasShop(x)) openExternal(mapUrl(x)); }
+function shopField(x) {
+  return `<div class="field" style="margin-bottom:12px"><span>🏬 Tienda donde lo has visto (opcional)</span><input name="shop" list="shopsList" value="${esc(x.shop || '')}" placeholder="Ej: El Corte Inglés de Goya"><datalist id="shopsList">${knownShops().map(s => `<option value="${esc(s)}">`).join('')}</datalist>
+    <div class="shop-loc btn-row" style="margin:6px 0 0"></div></div>`;
+}
+const okLoc = (lat, lng) => isFinite(lat) && isFinite(lng) && Math.abs(lat) <= 90 && Math.abs(lng) <= 180 && !(lat === 0 && lng === 0);
+const roundLoc = (lat, lng) => ({ lat: +(+lat).toFixed(5), lng: +(+lng).toFixed(5) });
+// Punto y nombre a partir de una dirección (o página) de Google Maps. El sitio exacto va en !3d…!4d; si no, @lat,lng o q=lat,lng.
+function locFromMaps(s) {
+  s = String(s || '');
+  try { s = decodeURIComponent(s); } catch { }
+  let m = s.match(/!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)/) || s.match(/@(-?\d+\.\d+),(-?\d+\.\d+)/)
+    || s.match(/[?&](?:q|query|ll|center|destination)=(-?\d+\.\d+),\s*(-?\d+\.\d+)/) || s.match(/center=(-?\d+\.\d+)%2C(-?\d+\.\d+)/i);
+  if (!m || !okLoc(+m[1], +m[2])) return null;
+  const n = s.match(/\/maps\/place\/([^/@?]+)/);
+  return { ...roundLoc(m[1], m[2]), name: n ? n[1].replace(/\+/g, ' ').trim() : '' };
+}
+// «Nombre, dirección» del sitio en una dirección de Google Maps (/maps/place/HalfPrice,+Av.+…/)
+function placeOf(u) {
+  let s = String(u || ''); try { s = decodeURIComponent(s); } catch { }
+  const m = s.match(/\/maps\/place\/([^/@?]+)/);
+  return m ? m[1].replace(/\+/g, ' ').trim() : '';
+}
+// Coordenadas de una dirección (OpenStreetMap, gratis). Primero sin el nombre de la tienda, que suele confundirle.
+async function geocode(place) {
+  const parts = place.split(/,\s*/), tries = parts.length > 2 ? [parts.slice(1).join(', '), place] : [place];
+  for (const q of tries) {
+    try {
+      const r = await fetch('https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&accept-language=es&q=' + encodeURIComponent(q));
+      const x = r.ok && (await r.json())[0];
+      if (x) return roundLoc(x.lat, x.lon);
+    } catch { }
+  }
+  return null;
+}
+async function locFromMapsLink(text) {
+  const url = (String(text).match(/https?:\/\/\S+/) || [])[0];
+  if (!url) return null;
+  const first = String(text).split(/\n/)[0].trim();
+  let target = url, body = '';
+  if (!locFromMaps(url) && !placeOf(url)) {
+    // Enlace corto (maps.app.goo.gl…): hay que seguirlo para ver adónde lleva
+    if (!CAN_READ) throw new Error('Desde aquí no puedo abrir enlaces cortos. En Google Maps, abre el sitio y copia la dirección completa de la barra del navegador.');
+    let r;
+    try { r = await httpGet(url); }
+    catch { throw new Error('No he podido abrir ese enlace corto (Google a veces no deja desde el navegador). Ábrelo, y cuando salga la tienda en Google Maps copia la dirección larga de la barra de arriba y pégala aquí.'); }
+    target = r.url || '';
+    const cont = (target.match(/[?&]continue=([^&]+)/) || [])[1];   // aviso de cookies de Google: el destino va en continue=
+    if (cont) try { target = decodeURIComponent(cont); } catch { }
+    body = r.data || '';
+  }
+  // Normalmente el enlace del sitio NO trae las coordenadas, solo «Nombre, dirección»: se guarda eso (Maps lo
+  // abre exacto) y las coordenadas se buscan a partir de la dirección
+  const place = placeOf(target);
+  let loc = locFromMaps(target);
+  if (!loc && place) loc = (await geocode(place)) || { lat: null, lng: null };
+  if (!loc) { const m = body.match(/!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)/); if (m) loc = roundLoc(m[1], m[2]); }
+  if (!loc) return null;
+  const shopName = place ? place.split(/,\s*/)[0] : (first && !/^https?:/.test(first) ? first : '');
+  return { lat: loc.lat, lng: loc.lng, ...(place ? { q: place } : {}), name: shopName };
+}
+// Lo copiado, como texto. En la app Android lo lee la parte Android (.apk 2.4); si no, el navegador (pide permiso).
+async function readClipText() {
+  if (NATIVE) try { const r = await nativeCall('ShareIn', 'readClipboard'); if (r?.text != null) return r.text; } catch { }
+  return navigator.clipboard.readText();
+}
+// Ventana para pegar el enlace de Google Maps
+function pasteMapsDialog(shopName) {
+  return new Promise(res => {
+    const d = document.createElement('dialog');
+    d.className = 'mini-dialog';
+    d.innerHTML = `<form>
+      <p style="margin-top:0"><b>📋 Pegar de Google Maps</b></p>
+      <ol class="small" style="padding-left:18px;margin:0 0 10px">
+        <li>Abre Google Maps y busca la tienda.</li>
+        <li>Pulsa <b>Compartir</b> → <b>Copiar enlace</b>.</li>
+        <li>Vuelve aquí y pégalo abajo.</li></ol>
+      <div class="btn-row" style="margin:0 0 8px"><button type="button" class="btn small secondary" data-m="open">Abrir Google Maps</button><button type="button" class="btn small secondary" data-m="paste">📋 Pegar</button></div>
+      <textarea name="t" rows="3" placeholder="Mantén pulsado aquí y elige Pegar" style="width:100%"></textarea>
+      <p class="small" id="mErr" style="color:var(--red);min-height:1em;margin:6px 0"></p>
+      <div class="btn-row"><button type="button" class="btn secondary" data-x>Cancelar</button><button class="btn">Guardar</button></div></form>`;
+    document.body.append(d);
+    let out = null;
+    const f = d.querySelector('form'), err = d.querySelector('#mErr');
+    d.querySelector('[data-x]').onclick = () => d.close();
+    d.querySelector('[data-m=open]').onclick = () => { expectReturn(); openExternal('https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent(shopName || '')); };
+    d.querySelector('[data-m=paste]').onclick = async () => {
+      try { f.t.value = await readClipText(); if (!f.t.value.trim()) throw new Error('vacío'); f.requestSubmit(); }
+      catch { err.textContent = 'No me deja leer lo copiado: mantén pulsado el recuadro y elige Pegar.'; f.t.focus(); }
+    };
+    f.onsubmit = async e => {
+      e.preventDefault();
+      if (!f.t.value.trim()) { err.textContent = 'Pega primero el enlace.'; return; }
+      err.textContent = 'Leyendo el enlace…';
+      try {
+        out = await locFromMapsLink(f.t.value);
+        if (!out) { err.textContent = 'Ese enlace no lleva la ubicación. Copia el enlace desde «Compartir» en Google Maps.'; return; }
+        d.close();
+      } catch (e2) { err.textContent = e2.message || 'No he podido leer el enlace.'; }
+    };
+    d.addEventListener('close', () => { d.remove(); res(out); });
+    d.showModal();
+  });
+}
+// Ventana para buscar la tienda por su nombre (OpenStreetMap, gratis; solo en España)
+function searchShopDialog(shopName) {
+  return new Promise(res => {
+    const d = document.createElement('dialog');
+    d.className = 'mini-dialog';
+    d.innerHTML = `<form>
+      <p style="margin-top:0"><b>🔎 Buscar la tienda</b><br><span class="muted small">Pon el nombre y la ciudad o la calle, por ejemplo «El Corte Inglés Goya Madrid».</span></p>
+      <div class="pr-row"><input name="q" value="${esc(shopName || '')}" placeholder="Nombre y ciudad" style="flex:1"><button class="btn small">Buscar</button></div>
+      <div id="sRes" style="display:flex;flex-direction:column;gap:6px;margin-top:10px"></div>
+      <div class="btn-row"><button type="button" class="btn secondary" data-x>Cancelar</button></div></form>`;
+    document.body.append(d);
+    let out = null, found = [];
+    const f = d.querySelector('form'), box = d.querySelector('#sRes');
+    d.querySelector('[data-x]').onclick = () => d.close();
+    f.onsubmit = async e => {
+      e.preventDefault();
+      const q = f.q.value.trim(); if (!q) return;
+      box.innerHTML = '<span class="muted small">Buscando…</span>';
+      try {
+        const r = await fetch('https://nominatim.openstreetmap.org/search?format=jsonv2&limit=8&countrycodes=es&accept-language=es&q=' + encodeURIComponent(q));
+        found = r.ok ? await r.json() : [];
+      } catch { found = null; }
+      if (!found) { box.innerHTML = '<span class="small">No he podido buscar (¿hay internet?). Prueba otra vez.</span>'; return; }
+      if (!found.length) { box.innerHTML = '<span class="small">No lo encuentro. Prueba con menos palabras o añade la ciudad. Si no sale, usa «📋 Pegar de Google Maps».</span>'; return; }
+      box.innerHTML = found.map((x, i) => {
+        const parts = String(x.display_name).split(', ');
+        return `<button type="button" class="btn secondary" data-i="${i}" style="text-align:left;font-weight:normal"><b>${esc(x.name || parts[0])}</b><br><span class="muted small">${esc(parts.slice(x.name ? 1 : 1, 5).join(', '))}</span></button>`;
+      }).join('');
+    };
+    box.onclick = e => {
+      const b = e.target.closest('[data-i]'); if (!b) return;
+      const x = found[+b.dataset.i];
+      out = { ...roundLoc(x.lat, x.lon), name: x.name || String(x.display_name).split(', ')[0] };
+      d.close();
+    };
+    d.addEventListener('close', () => { d.remove(); res(out); });
+    d.showModal();
+    if (shopName) f.requestSubmit();
+  });
+}
+function bindShopLoc(form, st) {
+  const box = form.querySelector('.shop-loc');
+  const paint = () => {
+    box.innerHTML = st.loc
+      ? `<div class="small" style="width:100%">✅ Ubicación de la tienda guardada</div><button type="button" class="btn small secondary" data-l="map">📍 Ver en el mapa</button><button type="button" class="btn small secondary" data-l="change">Cambiar</button><button type="button" class="btn small danger" data-l="del">Quitar</button>`
+      : `<div class="muted small" style="width:100%">Guarda dónde está la tienda (opcional):</div><button type="button" class="btn small secondary" data-l="here">📌 Estoy aquí</button><button type="button" class="btn small secondary" data-l="paste">📋 Pegar de Google Maps</button><button type="button" class="btn small secondary" data-l="search">🔎 Buscar la tienda</button>`;
+  };
+  const use = (loc, how) => {
+    if (!loc) return;
+    st.loc = { lat: loc.lat, lng: loc.lng, ...(loc.q ? { q: loc.q } : {}) };
+    if (loc.name && !form.shop.value.trim()) form.shop.value = loc.name;
+    paint(); toast('✅ Ubicación de la tienda guardada' + (how ? ' ' + how : ''));
+  };
+  box.onclick = async e => {
+    const b = e.target.closest('[data-l]'); if (!b) return;
+    const l = b.dataset.l;
+    if (l === 'del') { st.loc = null; paint(); }
+    else if (l === 'change') { st.loc = null; paint(); }
+    else if (l === 'map') openMap({ shop: form.shop.value, shopLoc: st.loc });
+    else if (l === 'paste') use(await pasteMapsDialog(form.shop.value.trim()));
+    else if (l === 'search') use(await searchShopDialog(form.shop.value.trim()));
+    else {
+      if (!navigator.geolocation) return toast('Este aparato no deja saber la ubicación.', 4000);
+      toast('Buscando dónde estás…', 8000);
+      navigator.geolocation.getCurrentPosition(p => use(roundLoc(p.coords.latitude, p.coords.longitude)),
+        err => toast(err.code === 1 ? 'Sin permiso para saber la ubicación. Actívalo en los ajustes del móvil (Ubicación).' : 'No he podido saber dónde estás. Prueba otra vez (mejor con la ubicación del móvil activada).', 6000),
+        { enableHighAccuracy: true, timeout: 20000, maximumAge: 60000 });
+    }
+  };
+  paint();
+}
+
+// Precio con teclado de números: el rango se pone en una segunda casilla («+ Poner un rango»), sin escribir el guion
+function priceField(x, label) {
+  const r = isRange(x), n = v => v == null ? '' : String(v).replace('.', ',');
+  // Con rango: «Desde [ ] hasta [ ]» en la misma línea (y ocupa todo el ancho)
+  return `<div class="field price-f${r ? ' range' : ''}" style="margin-bottom:12px"><span>${label}</span>
+    <div class="pr-row"><b class="pr-lbl small">Desde</b><input name="price" inputmode="decimal" value="${esc(r ? n(x.priceMin) : n(x.price))}" placeholder="Ej: 25"><b class="pr-lbl small">hasta</b><input name="price2" inputmode="decimal" value="${esc(r ? n(x.priceMax) : '')}"></div>
+    <button type="button" class="link small pr-toggle" style="background:none;border:0;padding:4px 0;cursor:pointer">${r ? '✕ Quitar el rango' : '+ Poner un rango'}</button></div>`;
+}
+function bindPrice(form) {
+  const f = form.querySelector('.price-f'); if (!f) return;
+  const t = f.querySelector('.pr-toggle');
+  t.onclick = () => {
+    const on = f.classList.toggle('range');
+    t.textContent = on ? '✕ Quitar el rango' : '+ Poner un rango';
+    form.price.placeholder = on ? '' : 'Ej: 25';
+    if (!on) form.price2.value = ''; else (form.price.value ? form.price2 : form.price).focus();
+  };
+  if (f.classList.contains('range')) form.price.placeholder = '';
+}
+// Lo escrito en las dos casillas, como texto para parsePrice («20-30» o «25»)
+const priceInput = fd => { const a = (fd.get('price') || '').trim(), b = (fd.get('price2') || '').trim(); return a && b ? a + '-' + b : (a || b); };
+
+// 📷 Buscar por la foto (Google Lens): en el móvil se comparte la foto y se elige Google Lens; en el PC se copia y se pega en Google
+async function searchByPhoto(el) {
+  const root = el.closest('form') || el.closest('#sheet') || document;
+  const src = root.querySelector('.ph-prev img, .wish-img')?.src;
+  if (!src) return toast('Pon primero una foto (o haz una con la cámara) para buscar por ella.', 4000);
+  try {
+    const blob = await (await fetch(src)).blob();
+    if (NATIVE) {
+      const data = await new Promise(r => { const fr = new FileReader(); fr.onload = () => r(String(fr.result).split(',')[1]); fr.readAsDataURL(blob); });
+      expectReturn();
+      const r = await nativeCall('ShareIn', 'shareImage', { data, mime: blob.type || 'image/jpeg' });
+      toast(r?.lens ? 'Abriendo Google Lens…' : 'Elige «Google · Buscar imagen» (Google Lens).', 6000);
+      return;
+    }
+    const file = new File([blob], 'foto.' + ((blob.type || '').split('/')[1] || 'jpg'), { type: blob.type || 'image/jpeg' });
+    if (TOUCH && navigator.canShare?.({ files: [file] })) {
+      expectReturn();
+      toast('Elige «Google · Buscar imagen» (Google Lens).', 6000);
+      await navigator.share({ files: [file] });
+      return;
+    }
+    // PC: copiar la foto (como PNG, el único tipo que admite el portapapeles) y abrir Google Lens para pegarla
+    const png = await new Promise((res, rej) => {
+      const im = new Image();
+      im.onload = () => { const c = document.createElement('canvas'); c.width = im.naturalWidth; c.height = im.naturalHeight; c.getContext('2d').drawImage(im, 0, 0); c.toBlob(res, 'image/png'); };
+      im.onerror = rej; im.src = src;
+    });
+    let copied = true;
+    try { await navigator.clipboard.write([new ClipboardItem({ 'image/png': png })]); } catch { copied = false; }
+    if (!copied) { // si el navegador no deja copiar imágenes: se descarga y se sube a mano
+      const a = document.createElement('a'); a.href = URL.createObjectURL(png); a.download = 'foto-regalo.png'; a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+    }
+    // Ventanita con los pasos (un aviso pequeño se pasa por alto); Google se abre al pulsar el botón
+    const d = document.createElement('dialog');
+    d.className = 'mini-dialog';
+    d.innerHTML = `<p style="margin-top:0"><b>📷 Buscar por la foto</b><br><span class="small">${copied ? 'Ya he copiado la foto.' : 'He descargado la foto (<b>foto-regalo.png</b>, en Descargas).'} Ahora:</span></p>
+      <ol class="small" style="padding-left:20px;margin:0 0 10px;line-height:1.5">
+        <li>Pulsa <b>Abrir Google</b>.</li>
+        <li>En Google, pulsa el <b>icono de la cámara</b> que hay dentro del buscador, a la derecha («Buscar por imagen»).</li>
+        <li>${copied ? 'Pulsa <b>Ctrl + V</b> (pegar).' : 'Pulsa <b>sube un archivo</b> y elige foto-regalo.png.'}</li></ol>
+      <p class="muted small" style="margin:0 0 4px">Google te enseñará tiendas con ese artículo o con otros parecidos.</p>
+      <div class="btn-row"><button type="button" class="btn secondary" data-x>Cancelar</button><button type="button" class="btn" data-go>Abrir Google</button></div>`;
+    document.body.append(d);
+    d.querySelector('[data-x]').onclick = () => d.close();
+    d.querySelector('[data-go]').onclick = () => { window.open('https://www.google.com/', '_blank'); d.close(); };
+    d.addEventListener('close', () => d.remove());
+    d.showModal();
+  } catch (e) {
+    if (e?.name === 'AbortError') return;
+    if (NATIVE && /not implemented|unimplemented/i.test(e?.message || e?.code || '')) return toast('Para buscar por la foto, actualiza la app (Ajustes → ⬆️ Actualizar).', 6000);
+    toast('No he podido pasar la foto: ' + (e?.message || e), 5000);
+  }
+}
+
+// Tiendas ya escritas en regalos y deseos (se proponen al escribir)
+const knownShops = () => {
+  const by = new Map();
+  for (const s of [...gifts(), ...db.list('mywish')].map(x => (x.shop || '').trim()).filter(Boolean)) {
+    const k = normText(s), old = by.get(k);
+    // de las formas de escribirla, la más «cuidada» (con mayúsculas y tildes)
+    const score = v => (v.match(/[A-ZÁÉÍÓÚÑ]/g) || []).length + (v.match(/[áéíóúñÁÉÍÓÚÑ]/g) || []).length;
+    if (!old || score(s) > score(old)) by.set(k, s);
+  }
+  return [...by.values()].sort((a, b) => a.localeCompare(b, 'es'));
+};
+
+// ---------- Regalos repetidos ----------
+const normText = s => (s || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '')
+  .replace(/[^a-z0-9ñ ]+/g, ' ').replace(/\s+/g, ' ').trim();
+const normLink = u => { try { const x = new URL(u); return (x.hostname.replace(/^www\./, '') + x.pathname).replace(/\/$/, '').toLowerCase(); } catch { return (u || '').trim().toLowerCase(); } };
+function similarTitles(a, b) {
+  a = normText(a); b = normText(b);
+  if (!a || !b) return false;
+  if (a === b) return true;
+  if (Math.min(a.length, b.length) >= 5 && (a.includes(b) || b.includes(a))) return true;
+  const wa = new Set(a.split(' ').filter(w => w.length > 2)), wb = new Set(b.split(' ').filter(w => w.length > 2));
+  if (!wa.size || !wb.size) return false;
+  const common = [...wa].filter(w => wb.has(w)).length;
+  return common / Math.min(wa.size, wb.size) >= 0.75 && common >= 2;
+}
+function findDuplicate({ id, personId, title, links = [] }) {
+  const myLinks = new Set(links.map(normLink));
+  return gifts().find(o => o.id !== id && o.personId === personId &&
+    (similarTitles(o.title, title) || (o.links || []).some(l => myLinks.has(normLink(l)))));
+}
+
+function giftForm(g = {}, defaults = {}, opts = {}) {
+  g = { status: 'idea', giver: 'Yo', links: [], ...defaults, ...g };
+  if (!g.id && !g.eventId) g.eventId = defaultEvent(g.personId)?.id || '';
+  const st = { photo: g.photo || null, loc: g.shopLoc || null };
+  const givers = [...new Set(['Yo', ...gifts().map(giverName)])];
+  openSheet({
+    title: g.id ? 'Editar regalo' : 'Nuevo regalo',
+    body: `
+      ${g.fromWish?.gone ? `<p class="card small" style="margin:0 0 12px">⚠️ Ya no está en la lista de deseos de ${esc(listInfo.lists?.[g.fromWish.listId]?.owner_name || 'esa persona')}: puede que ya no lo quiera o que alguien se haya adelantado. ${bought(g) ? 'Si ya lo has comprado, mira si puedes devolverlo o cambiarlo.' : 'Mejor no lo compres.'}</p>` : ''}
+      ${photoField(st.photo, false, '🎁')}
+      <label class="field"><span>¿Qué es?</span><input name="title" value="${esc(g.title)}" placeholder="Ej: Lego Ciudad" required></label>
+      <div class="two">
+        <label class="field"><span>Para</span><select name="personId"><option value="">— Sin decidir —</option>
+          ${people().map(p => `<option value="${p.id}" ${p.id === g.personId ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select></label>
+        ${priceField(g, 'Precio (€)')}
+      </div>
+      <div class="field"><span>Estado</span><div class="seg">
+        ${STATUS.map(s => `<label><input type="radio" name="status" value="${s[0]}" ${g.status === s[0] ? 'checked' : ''}><span>${s[2]}<br>${s[1]}</span></label>`).join('')}
+      </div></div>
+      <label class="field"><span>¿Para qué evento?</span><select name="eventId" id="evSel"></select></label>
+      ${g.groupId ? `<p class="muted small" style="margin:-6px 0 12px">🤝 Regalo compartido: la persona y el evento no se pueden cambiar.</p>` : ''}
+      <label class="check" id="shareRow" hidden><input type="checkbox" name="shared" ${g.id ? '' : 'checked'}> <span id="shareTxt">🤝 Compartirlo con el grupo</span></label>
+      <label class="field" id="payerRow" hidden><span>Lo pagó</span><select name="payer"></select></label>
+      <label class="field" id="giverRow"><span>Lo regala (si lo compras de parte de otra persona, pon su nombre)</span>
+        <input name="giver" list="giversList" value="${esc(g.giver)}"><datalist id="giversList">${givers.map(x => `<option value="${esc(x)}">`).join('')}</datalist></label>
+      <label class="check" id="reimbRow"><input type="checkbox" name="reimbursed" ${g.reimbursed ? 'checked' : ''}> Ya me ha pagado este regalo</label>
+${shopField(g)}
+      <div class="field"><span class="muted small">Dónde comprarlo (enlaces)</span>
+        <div id="links" style="margin-top:4px">${(g.links.length ? g.links : ['']).map(linkRow).join('')}</div>
+        ${g.links.filter(Boolean).map(l => `<a class="link small" href="${esc(l)}" target="_blank" rel="noopener">↗ Abrir ${esc(l.replace(/^https?:\/\/(www\.)?/, '').slice(0, 40))}</a>`).join('')}
+        <button type="button" class="btn small secondary" id="addLink" style="margin-top:4px">+ Otro enlace</button>
+        ${compareRow()}
+      </div>
+      <label class="field" style="margin-top:12px"><span>Notas (talla, color, nº de pedido…)</span><textarea name="notes">${esc(g.notes)}</textarea></label>
+      ${g.id ? `<button type="button" class="btn danger" id="delGift" style="width:100%;margin-top:10px">Borrar regalo</button>` : ''}`,
+    onOpen: form => {
+      const show = bindPhoto(form, st, 800, '🎁');
+      bindPrice(form); bindShopLoc(form, st);
+      // Lista de eventos: primero los de esa persona, luego los demás
+      const sel = form.querySelector('#evSel');
+      const opt = e => `<option value="${e.id}">${esc(evName(e))}${e.date ? ' · ' + fmtDate(e.date) : ''}</option>`;
+      const fillEv = cur => {
+        const pid = form.personId.value, act = activeEvents();
+        const mine = act.filter(e => inEvent(e, pid)), other = act.filter(e => !inEvent(e, pid));
+        const curEv = eventOf(cur), past = curEv && isPast(curEv) ? [curEv] : [];
+        sel.innerHTML = [...mine, ...past].map(opt).join('')
+          + (other.length ? `<optgroup label="${mine.length ? 'Otros eventos' : 'Eventos'}">${other.map(opt).join('')}</optgroup>` : '')
+          + '<option value="">❔ Sin evento</option>';
+        sel.value = curEv ? cur : '';
+      };
+      fillEv(g.eventId);
+      form.personId.addEventListener('change', () => {
+        const pid = form.personId.value, cur = eventOf(sel.value);
+        fillEv(cur && inEvent(cur, pid) ? cur.id : (defaultEvent(pid)?.id || sel.value));
+      });
+      // Compartido: casilla para compartir (si esa persona y evento tienen grupo) y quién lo pagó
+      const shareRow = form.querySelector('#shareRow'), payerRow = form.querySelector('#payerRow');
+      const giverRow = form.querySelector('#giverRow'), reimbRow0 = form.querySelector('#reimbRow');
+      const curGroup = () => g.groupId || (form.shared.checked ? glinkFor(form.personId.value, sel.value)?.groupId : null);
+      const updShare = () => {
+        const l = !g.groupId && glinkFor(form.personId.value, sel.value);
+        shareRow.hidden = !l;
+        if (l) form.querySelector('#shareTxt').textContent = `🤝 Compartirlo con el grupo (${members(l.groupId).filter(m => m.user_id !== db.userId()).map(m => m.name).join(', ') || 'nadie más todavía'})`;
+        const gid = curGroup();
+        payerRow.hidden = !gid; giverRow.hidden = !!gid;
+        if (gid) {
+          reimbRow0.hidden = true;
+          const cur = form.payer.value || g.payer || db.userId();
+          form.payer.innerHTML = members(gid).map(m => `<option value="${m.user_id}">${esc(m.user_id === db.userId() ? m.name + ' (yo)' : m.guest ? m.name + ' (sin app)' : m.name)}</option>`).join('') || `<option value="${db.userId()}">Yo</option>`;
+          form.payer.value = cur;
+        } else reimbRow0.hidden = isMine({ giver: form.giver.value });
+      };
+      if (g.groupId) { form.personId.disabled = true; sel.disabled = true; }
+      form.personId.addEventListener('change', updShare); sel.addEventListener('change', updShare); form.shared.addEventListener('change', updShare);
+      setTimeout(updShare);
+      form.querySelector('.photo-pick').insertAdjacentHTML('afterend', '<p class="muted small" id="linkInfo" hidden style="margin:-4px 0 12px"></p>');
+      // Dibujo genérico (dinero, experiencias…), con sugerencias según el nombre del regalo
+      form.querySelector('.ph-opts').insertAdjacentHTML('beforeend', '<button type="button" class="btn small secondary" id="pickIcon">🎨 Poner un dibujo</button>');
+      form.querySelector('#pickIcon').onclick = async () => {
+        const ph = await pickIcon(form.title.value);
+        if (ph) { st.photo = ph; show(); }
+      };
+      // Botón para volver a buscar la foto del enlace
+      if (CAN_READ) {
+        form.querySelector('.ph-opts').insertAdjacentHTML('beforeend', '<button type="button" class="btn small secondary" id="refetch">🔄 Coger la foto del enlace</button>');
+        form.querySelector('#refetch').onclick = () => {
+          const u = [...form.querySelectorAll('[name=link]')].map(i => i.value.trim()).find(Boolean);
+          if (!u) return toast('Primero pon un enlace de la tienda');
+          fillFromLink(form, st, show, u, true);
+        };
+      }
+      // Al escribir o pegar un enlace, intentar coger la foto (si aún no hay)
+      form.querySelector('#links').addEventListener('change', e => {
+        const v = e.target.value?.trim();
+        if (e.target.name === 'link' && v && !st.photo) fillFromLink(form, st, show, v);
+      });
+      const firstLink = (g.links || []).find(Boolean);
+      if (!g.id && firstLink && !st.photo) fillFromLink(form, st, show, firstLink);
+      const giver = form.giver, row = form.querySelector('#reimbRow');
+      const upd = () => { row.hidden = isMine({ giver: giver.value }); };
+      giver.addEventListener('input', upd); upd();
+      const links = form.querySelector('#links');
+      form.querySelector('#addLink').onclick = () => { links.insertAdjacentHTML('beforeend', linkRow()); links.lastElementChild.querySelector('input').focus(); };
+      links.addEventListener('click', e => {
+        if (e.target.closest('.rm-link')) { const r = e.target.closest('.link-row'); if (links.children.length > 1) r.remove(); else r.querySelector('input').value = ''; }
+      });
+      form.querySelector('#delGift')?.addEventListener('click', async () => {
+        if (!confirm(`¿Borrar «${g.title}»?`)) return;
+        await db.remove(g.id); closeSheet(); toast('Regalo borrado');
+      });
+    },
+    onSave: async fd => {
+      const title = fd.get('title').trim();
+      if (!title) throw new Error('Escribe qué regalo es.');
+      const shareLink = !g.groupId && fd.get('shared') === 'on' && glinkFor(fd.get('personId') || '', fd.get('eventId') || '');
+      const groupId = g.groupId || shareLink?.groupId || null;
+      const giverVal = groupId ? 'Yo' : (fd.get('giver').trim() || 'Yo');
+      const personId = g.groupId ? g.personId : (fd.get('personId') || '');
+      const eventId = g.groupId ? g.eventId : (fd.get('eventId') || '');
+      const linksVal = fd.getAll('link').map(s => s.trim()).filter(Boolean);
+      // ¿Ya tiene esa persona un regalo igual o muy parecido?
+      const dup = personId && findDuplicate({ id: g.id, personId, title, links: linksVal });
+      if (dup && !confirm(`${person(personId)?.name || 'Esta persona'} ya tiene «${dup.title}»${eventOf(dup.eventId) ? ` (${eventOf(dup.eventId).name})` : ''}.\n\n¿Guardar igualmente?`)) return false;
+      const status = fd.get('status') || 'idea';
+      let pr = parsePrice(priceInput(fd));
+      // Un rango solo vale para ideas: al comprarlo, se pide el precio exacto (si no se ha escrito)
+      if (status !== 'idea' && (isRange(pr) || (pr.price === null && isIdea(g)))) {
+        const p = await askBoughtPrice({ title, ...pr });
+        if (!p) return false;
+        pr = p;
+      }
+      const saved = await db.save({
+        ...g, kind: 'gift', title,
+        personId,
+        ...pr,
+        status,
+        eventId,
+        ...(groupId ? { groupId, payer: fd.get('payer') || g.payer || db.userId(), _map: ['personId', 'eventId'] } : {}),
+        giver: giverVal,
+        reimbursed: !isMine({ giver: giverVal }) && fd.get('reimbursed') === 'on',
+        links: fd.getAll('link').map(s => s.trim()).filter(Boolean),
+        shop: (fd.get('shop') || '').trim(),
+        shopLoc: st.loc || null,
+        notes: fd.get('notes').trim(),
+        photo: st.photo,
+        // En el móvil el formulario ya ha buscado la foto; si en el PC no ha salido, el móvil lo intentará luego
+        ...(st.photo ? { previewTried: true } : tried(false)),
+      });
+      // Si la persona aún no estaba en ese evento, se añade
+      const ev = eventOf(eventId);
+      if (ev && personId && !inEvent(ev, personId)) await db.save({ ...ev, people: [...(ev.people || []), personId] });
+      await opts.onSaved?.(saved);
+      setTimeout(() => offerUnmark(db.items.get(saved.id)), 300);
+      if (!CAN_READ && !saved.photo && saved.links.length) toast('Guardado. La foto se completará sola al abrir la app en el móvil.', 4000);
+      else toast('Guardado');
+    },
+  });
+}
+
+const URL_RE = /https?:\/\/[^\s<>"']+[^\s<>"'.,;:!?)\]]/g;
+const shortLink = u => u.replace(/^https?:\/\/(www\.)?/, '').slice(0, 45) + (u.length > 55 ? '…' : '');
+
+function letterView(l) {
+  const p = person(l.personId);
+  const urls = [...new Set((l.text || '').match(URL_RE) || [])];
+  const linked = esc(l.text || '').replace(/https?:\/\/[^\s<]+[^\s<.,;:!?)\]]/g, u => `<a class="link" style="display:inline" href="${u}" target="_blank" rel="noopener">${u}</a>`);
+  openSheet({
+    title: (l.chat ? 'Conversación' : 'Carta') + (p ? ' de ' + p.name : ''),
+    cancelLabel: 'Cerrar',
+    body: `
+      ${l.image ? `<img class="big-img" src="${l.image}" alt="carta">` : ''}
+      ${urls.length ? `<h2>🔗 Enlaces (${urls.length})</h2>
+        ${urls.map((u, i) => `<div class="card row" style="padding:8px 10px;margin-bottom:6px">
+          <a class="link grow small" href="${esc(u)}" target="_blank" rel="noopener" style="margin:0">${esc(shortLink(u))}</a>
+          <button type="button" class="btn small" data-url="${i}">+ Regalo</button></div>`).join('')}` : ''}
+      ${l.text ? `<div class="card small" style="white-space:pre-wrap;word-break:break-word;margin-top:10px;max-height:60vh;overflow:auto">${linked}</div>` : ''}
+      <div class="btn-row"><button type="button" class="btn" id="letterGift">+ Añadir un regalo de esta carta</button></div>
+      <div class="btn-row"><button type="button" class="btn danger" id="letterDel">Borrar ${l.chat ? 'conversación' : 'carta'}</button></div>`,
+    onOpen: form => {
+      form.querySelectorAll('[data-url]').forEach(b => b.onclick = () =>
+        giftForm({}, { personId: l.personId, links: [urls[+b.dataset.url]] }));
+      form.querySelector('#letterGift').onclick = () => giftForm({}, { personId: l.personId });
+      form.querySelector('#letterDel').onclick = async () => {
+        if (!confirm(l.chat ? '¿Borrar esta conversación?' : '¿Borrar esta carta?')) return;
+        await db.remove(l.id); closeSheet();
+      };
+    },
+  });
+}
+
+// Chat exportado de WhatsApp guardado como archivo (.zip o .txt): en iPhone no se puede compartir con la app web
+function openChatFile(preset) {
+  const inp = document.createElement('input');
+  inp.type = 'file'; inp.accept = '.zip,.txt,text/plain,application/zip,application/x-zip-compressed';
+  inp.onchange = async () => {
+    const f = inp.files[0]; if (!f) return;
+    let all = [f];
+    if (/zip/i.test(f.type || '') || /\.zip$/i.test(f.name || '')) {
+      try { all = await unzip(f); } catch (e) { diag('ZIP: ERROR ' + (e?.message || e)); return toast('No he podido abrir ese archivo.', 4000); }
+    }
+    for (const t of all.filter(x => /^text\/plain/i.test(x.type || '') || /\.txt$/i.test(x.name || ''))) {
+      const text = await t.text().catch(() => '');
+      if (isWhatsAppChat(text)) return chatSheet(text, all.filter(x => x.type?.startsWith('image/')), t.name || f.name || '', { preset });
+    }
+    toast('Ese archivo no parece un chat exportado de WhatsApp.', 4500);
+  };
+  expectReturn(); inp.click();
+}
+
+function addLetterFiles(personId) {
+  const inp = document.createElement('input');
+  inp.type = 'file'; inp.accept = 'image/*,.txt,.zip,text/plain,application/zip'; inp.multiple = true;
+  inp.onchange = async () => {
+    const fs = [...inp.files];
+    // Conversaciones exportadas (.txt / .zip): las procesa el mismo sistema que lo compartido
+    if (fs.some(f => !f.type.startsWith('image/'))) return processShared({ title: '', text: '', url: '', files: fs });
+    for (const f of fs) await db.save({ kind: 'letter', personId, image: await toDataURL(f, 1400, 0.7), text: '' });
+    if (fs.length) toast('Carta guardada');
+  };
+  expectReturn(); inp.click();
+}
+
+// ---------- Recibir cosas compartidas desde WhatsApp u otras apps ----------
+// ---------- Tarjetas de contacto (.vcf) ----------
+function qpDecode(s) {
+  const bytes = [];
+  for (let i = 0; i < s.length; i++) {
+    if (s[i] === '=' && /^[0-9A-F]{2}$/i.test(s.substr(i + 1, 2))) { bytes.push(parseInt(s.substr(i + 1, 2), 16)); i += 2; }
+    else bytes.push(...new TextEncoder().encode(s[i]));
+  }
+  return new TextDecoder('utf-8').decode(new Uint8Array(bytes));
+}
+function parseVCards(text) {
+  // Une las líneas partidas (las que empiezan por espacio) y las de "quoted-printable" que acaban en "="
+  const raw = text.replace(/\r\n/g, '\n').split('\n');
+  const lines = [];
+  for (const l of raw) {
+    const prev = lines[lines.length - 1];
+    if (prev !== undefined && /^[ \t]/.test(l)) lines[lines.length - 1] = prev + l.slice(1);
+    else if (prev !== undefined && /QUOTED-PRINTABLE/i.test(prev.split(':')[0]) && prev.endsWith('=')) lines[lines.length - 1] = prev.slice(0, -1) + l;
+    else lines.push(l);
+  }
+  const cards = []; let cur = null;
+  const val = (key, v) => {
+    if (/QUOTED-PRINTABLE/i.test(key)) v = qpDecode(v);
+    return v.replace(/\\n/gi, ' ').replace(/\\([,;\\])/g, '$1').trim();
+  };
+  for (const l of lines) {
+    const i = l.indexOf(':'); if (i < 0) continue;
+    const key = l.slice(0, i).toUpperCase(), v = l.slice(i + 1);
+    const prop = key.split(';')[0].replace(/^ITEM\d+\./, '');
+    if (prop === 'BEGIN' && /VCARD/i.test(v)) cur = { name: '', n: '', photo: null };
+    else if (prop === 'END') { if (cur) cards.push(cur); cur = null; }
+    else if (!cur) continue;
+    else if (prop === 'FN') cur.name = val(key, v);
+    else if (prop === 'N') { const p = val(key, v).split(';'); cur.n = [p[3], p[1], p[2], p[0]].filter(Boolean).join(' ').trim(); }
+    else if (prop === 'PHOTO' && v) {
+      if (/^data:/i.test(v)) cur.photo = v;
+      else if (/ENCODING=(B|BASE64)|BASE64/i.test(key)) {
+        const t = ((key.match(/TYPE=([A-Z]+)/) || [])[1] || 'JPEG').toLowerCase();
+        cur.photo = `data:image/${t === 'jpg' ? 'jpeg' : t};base64,${v.replace(/\s/g, '')}`;
+      }
+    }
+  }
+  return cards.map(c => ({ name: c.name || c.n, photo: c.photo })).filter(c => c.name);
+}
+// App Android: selector de contactos del propio móvil
+async function nativePickContact() {
+  try {
+    diag('Contactos (Android): abriendo selector');
+    expectReturn();
+    const r = await nativeCall('Contacts', 'pickContact', { projection: { name: true, image: true } });
+    const c = r?.contact || {};
+    const nm = c.name || {};
+    const name = (nm.display || [nm.given, nm.middle, nm.family].filter(Boolean).join(' ') || '').trim();
+    diag(`Contactos (Android): recibido «${name}» ${c.image?.base64String ? 'con foto' : 'sin foto'}`);
+    if (!name) return toast('El contacto elegido no tiene nombre.', 3500);
+    if (people().some(p => p.name.toLowerCase() === name.toLowerCase())) return toast('Esa persona ya estaba en la lista.', 3500);
+    const img = await nativeContactImage(c);
+    const p = await db.save({ kind: 'person', name, budget: null, evMigrated: true, notes: '', photo: null });
+    if (img) {
+      let photo = null;
+      try { photo = await withTimeout(fetch(img).then(x => x.blob()).then(b => toDataURL(b, 300, 0.8)), 4000); } catch { }
+      if (photo) await db.save({ ...db.items.get(p.id), photo });
+    }
+    toast(`${name} añadida. Ponle presupuesto con «Editar persona».`, 3500);
+    go('persona', p.id);
+  } catch (e) {
+    diag('Contactos (Android): ERROR ' + (e?.message || e));
+    toast(/permission/i.test(e?.message || '') ? 'Hace falta dar permiso para ver los contactos.' : 'Problema con los contactos: ' + (e?.message || e), 5000);
+  }
+}
+
+// Abre el selector de archivos del móvil pidiendo tarjetas de contacto (.vcf)
+function pickVcfFile() {
+  diag('Contactos: abriendo selector de archivos');
+  const inp = document.createElement('input');
+  inp.type = 'file';
+  inp.accept = '.vcf,text/vcard,text/x-vcard';
+  inp.multiple = true;
+  inp.onchange = async () => {
+    let t = '';
+    for (const f of inp.files) {
+      diag(`Archivo elegido: ${f.name} [${f.type || 'sin tipo'}] ${f.size} bytes`);
+      t += '\n' + await f.text();
+    }
+    if (t) importVCards(t);
+  };
+  expectReturn(); inp.click();
+}
+
+async function importVCards(text) {
+  const cards = parseVCards(text);
+  diag(`Tarjetas de contacto: ${cards.length} · ${cards.map(c => c.name + (c.photo ? ' (con foto)' : '')).join(', ')}`);
+  const existing = new Set(people().map(p => p.name.toLowerCase()));
+  let n = 0, last = null;
+  for (const c of cards) {
+    if (existing.has(c.name.toLowerCase())) continue;
+    last = await db.save({ kind: 'person', name: c.name, budget: null, evMigrated: true, notes: '', photo: null });
+    existing.add(c.name.toLowerCase()); n++;
+    if (c.photo) {
+      let photo = null;
+      try { photo = await withTimeout(fetch(c.photo).then(r => r.blob()).then(b => toDataURL(b, 300, 0.8)), 4000); } catch { }
+      if (!photo && c.photo.length < 200000) photo = c.photo;
+      if (photo) await db.save({ ...db.items.get(last.id), photo });
+    }
+  }
+  if (!cards.length) toast('No he podido leer el contacto.', 4000);
+  else if (!n) toast('Ese contacto ya estaba en la lista.', 3500);
+  else {
+    toast(`${n} persona${n === 1 ? '' : 's'} añadida${n === 1 ? '' : 's'}.`, 3000);
+    if (n === 1) go('persona', last.id); else go('personas');
+  }
+}
+
+async function handleShared() {
+  if (!new URLSearchParams(location.search).has('compartido')) return;
+  history.replaceState({ view: 'personas' }, '', location.pathname);
+  const entries = await db.idb.all('shared');
+  await db.idb.clear('shared');
+  if (!entries.length) return;
+  return processShared(entries[entries.length - 1]);
+}
+
+// Lo que llega compartido desde la app Android (los archivos vienen en base64)
+function handleNativeShare(d) {
+  if (locked) { afterUnlock.push(() => handleNativeShare(d)); return; }
+  const files =(d.files || []).filter(f => f.base64 || f.tooBig).map(f => {
+    if (f.tooBig) return { name: f.name || 'archivo', type: f.type || '', tooBig: true };
+    const bin = atob(f.base64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return new File([bytes], f.name || 'archivo', { type: f.type || '' });
+  });
+  closeSheet();
+  processShared({ title: d.title || '', text: d.text || '', url: d.url || '', files });
+}
+
+// ---------- Conversaciones de WhatsApp exportadas ----------
+// Fecha y hora (exportado) u hora y fecha (copiado en Android); al copiar, la fecha puede venir sin año («[18/7, 20:55]»)
+const CHAT_LINE = /^‎?\[?(?:\d{1,2}\/\d{1,2}(?:\/\d{2,4})?,? \d{1,2}:\d{2}(?::\d{2})?(?:\s?[ap]\.?\s?m\.?)?|\d{1,2}:\d{2}(?::\d{2})?(?:\s?[ap]\.?\s?m\.?)?,? \d{1,2}\/\d{1,2}(?:\/\d{2,4})?)\]?\s?(?:-\s)?/i;
+const isWhatsAppChat = t => (t.split(/\r?\n/).filter(l => CHAT_LINE.test(l)).length >= 2);
+
+const CHAT_JUNK = /^\s*(<(Multimedia|imagen|vídeo|video|audio|sticker)[^>]*omitid[oa]>|<Media omitted>)\s*$|cifrados de extremo a extremo|end-to-end encrypted|\((archivo adjunto|file attached)\)|Se eliminó este mensaje|eliminó este mensaje|This message was deleted|^[^:\n]{1,40} (creó el grupo|añadió a [^:\n]*|salió del grupo)\s*$/i;
+// Frases automáticas que añaden las tiendas al compartir (no aportan nada como nombre)
+const SHARE_BOILER = /He encontrado esto en AliExpress:?\s*¡?Ayúdame a escoger!?|He descubierto los artículos más increíbles en SHEIN\.com,?\s*¡?ve y echa un vistazo!?|Comprar en Amazon|¿Tiene preguntas sobre el producto\?\s*Pregunta aquí:?|<[^>]{0,20}omitid[oa]>/gi;
+
+// Separa el chat en mensajes con su fecha (AAAA-MM-DD). Las líneas sin fecha continúan el mensaje anterior.
+function parseChat(t) {
+  const msgs = [];
+  const lines = t.replace(/[‎‏]/g, '').split(/\r?\n/);
+  // ¿Fechas día/mes o mes/día (estilo americano)? Se decide mirando todo el chat
+  const DATE_RE = /^\[?(?:\d{1,2}:\d{2}(?::\d{2})?(?:\s?[ap]\.?\s?m\.?)?,? )?(\d{1,2})\/(\d{1,2})(?:\/(\d{2,4}))?/i;
+  let monthFirst = false;
+  for (const l of lines) { const m = l.match(DATE_RE); if (m && +m[2] > 12) { monthFirst = true; break; } if (m && +m[1] > 12) break; }
+  for (const raw of lines) {
+    const m = raw.match(DATE_RE);
+    if (m && CHAT_LINE.test(raw)) {
+      let [d, mo, y] = [+m[1], +m[2], +m[3]];
+      if (y < 100) y += 2000;
+      if (monthFirst) [d, mo] = [mo, d];
+      // Sin año: el actual, o el anterior si esa fecha aún no ha llegado
+      if (!m[3]) { const now = new Date(); y = now.getFullYear(); if (mo * 100 + d > (now.getMonth() + 1) * 100 + now.getDate()) y--; }
+      msgs.push({ date: `${y}-${String(mo).padStart(2, '0')}-${String(d).padStart(2, '0')}`, text: raw.replace(CHAT_LINE, '') });
+    } else if (msgs.length && raw.trim()) msgs[msgs.length - 1].text += '\n' + raw;
+  }
+  return msgs.filter(x => x.text.trim() && !CHAT_JUNK.test(x.text));
+}
+const fmtDate = iso => iso ? new Date(iso + 'T12:00').toLocaleDateString('es-ES', { day: 'numeric', month: 'short', year: 'numeric' }) : '';
+
+// Lee un .zip usando las herramientas del propio navegador
+async function unzip(blob) {
+  const buf = new Uint8Array(await blob.arrayBuffer());
+  const dv = new DataView(buf.buffer);
+  let eocd = -1;
+  for (let i = buf.length - 22; i >= Math.max(0, buf.length - 70000); i--) if (dv.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
+  if (eocd < 0) throw new Error('zip no válido');
+  const count = dv.getUint16(eocd + 10, true);
+  let p = dv.getUint32(eocd + 16, true);
+  const out = [];
+  const types = { jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp', gif: 'image/gif', txt: 'text/plain', vcf: 'text/x-vcard' };
+  for (let n = 0; n < count; n++) {
+    const method = dv.getUint16(p + 10, true), csize = dv.getUint32(p + 20, true);
+    const nlen = dv.getUint16(p + 28, true), xlen = dv.getUint16(p + 30, true), clen = dv.getUint16(p + 32, true);
+    const local = dv.getUint32(p + 42, true);
+    const name = new TextDecoder().decode(buf.subarray(p + 46, p + 46 + nlen));
+    p += 46 + nlen + xlen + clen;
+    const ext = (name.split('.').pop() || '').toLowerCase();
+    if (!types[ext] || name.endsWith('/')) continue;
+    const start = local + 30 + dv.getUint16(local + 26, true) + dv.getUint16(local + 28, true);
+    const data = buf.subarray(start, start + csize);
+    let bytes;
+    if (method === 0) bytes = data;
+    else if (method === 8) bytes = new Uint8Array(await new Response(new Blob([data]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer());
+    else continue;
+    out.push(new File([bytes], name.split('/').pop(), { type: types[ext] }));
+  }
+  diag(`ZIP: ${out.length} archivos útiles`);
+  return out;
+}
+
+// Mensajes copiados en WhatsApp (mantener pulsado → elegir varios → Copiar) y pegados aquí
+function pasteChat(preset) {
+  openSheet({
+    title: 'Pegar mensajes',
+    body: `
+      <div class="card small">En WhatsApp, <b>mantén pulsado</b> un mensaje, toca los demás que quieras y pulsa <b>Copiar</b> (arriba, dos hojitas). Luego pégalos aquí.</div>
+      <div class="btn-row"><button type="button" class="btn secondary small" id="doPaste">📋 Pegar</button></div>
+      <label class="field"><span>Mensajes</span><textarea name="txt" rows="8" placeholder="Mantén pulsado aquí y elige «Pegar»"></textarea></label>
+      <div class="btn-row"><button type="button" class="btn" id="goPaste">Seguir</button></div>`,
+    onOpen: form => {
+      form.querySelector('#doPaste').onclick = async () => {
+        try { form.txt.value = await navigator.clipboard.readText(); if (!form.txt.value) toast('No hay nada copiado'); }
+        catch { toast('Mantén pulsado el recuadro y elige «Pegar»', 3500); form.txt.focus(); }
+      };
+      form.querySelector('#goPaste').onclick = () => {
+        let t = form.txt.value.trim();
+        if (!t) return toast('Pega antes los mensajes');
+        // Un solo mensaje se copia sin fecha ni nombre: se trata como un mensaje de hoy
+        if (!isWhatsAppChat(t)) {
+          if (!/https?:\/\//i.test(t)) return toast('No veo ningún enlace en lo pegado', 3500);
+          const d = new Date();
+          t = `[${d.getDate()}/${d.getMonth() + 1}/${d.getFullYear()}, 00:00] ` + t + `\n[${d.getDate()}/${d.getMonth() + 1}/${d.getFullYear()}, 00:00] .`;
+        }
+        chatSheet(t, [], '', { preset, pasted: true });
+      };
+    },
+  });
+}
+
+async function chatSheet(raw, imageFiles, nameHint, opts = {}) {
+  const all = parseChat(raw).filter(x => x.text.trim() !== '.');
+  const first = all[0]?.date || '', last = all[all.length - 1]?.date || '';
+  // Por defecto: desde 1 de octubre del año de los últimos mensajes (temporada de regalos); lo pegado, entero
+  let from = last ? `${last.slice(0, 4)}-10-01` : '';
+  if (from && from > last) from = `${+last.slice(0, 4) - 1}-10-01`;
+  if (from < first || opts.pasted) from = first;
+  // Quién envía cada mensaje («Nombre: texto»)
+  const senderOf = x => (x.text.match(/^([^:\n/]{1,40}):\s/) || [])[1]?.trim() || '';
+  const senders = [...all.reduce((m, x) => { const n = senderOf(x); if (n) m.set(n, (m.get(n) || 0) + 1); return m; }, new Map())]
+    .sort((a, b) => b[1] - a[1]).map(x => x[0]);
+  // Fecha de las fotos según su nombre (IMG-20261125-WA0001.jpg)
+  const imgDate = f => { const m = (f.name || '').match(/(20\d{2})(\d{2})(\d{2})/); return m ? `${m[1]}-${m[2]}-${m[3]}` : ''; };
+
+  const hint = normText((nameHint || '').replace(/\.(txt|zip)$/i, '').replace(/^.*\scon\s/i, '').replace(/^.*\swith\s/i, ''));
+  const guess = opts.preset ? (opts.preset === '__me' ? null : db.items.get(opts.preset))
+    : hint &&people().find(p => { const n = normText(p.name); return n && (hint.includes(n) || n.includes(hint) || hint.split(' ')[0] === n.split(' ')[0]); });
+  // ¿Qué remitente corresponde a una persona? (mismo nombre de pila)
+  const senderFor = p => p && senders.find(n => normText(n).split(' ')[0] === normText(p.name).split(' ')[0]) || '';
+
+  // Calcula lo que se va a guardar según la fecha y las opciones elegidas
+  const build = (fromDate, onlyLinks, who) => {
+    let ms = all.filter(x => !fromDate || x.date >= fromDate);
+    if (who) ms = ms.filter(x => senderOf(x) === who);
+    if (onlyLinks) ms = ms.filter(x => /https?:\/\//i.test(x.text));
+    let text = '', curDay = '';
+    for (const x of ms) {
+      if (x.date !== curDay) { curDay = x.date; text += `\n— ${fmtDate(x.date)} —\n`; }
+      text += x.text + '\n';
+    }
+    text = text.trim();
+    let cut = false;
+    if (text.length > 60000) { text = text.slice(-60000); text = text.slice(text.indexOf('\n') + 1); cut = true; }
+    const imgs = imageFiles.filter(f => !fromDate || !imgDate(f) || imgDate(f) >= fromDate).slice(0, 40);
+    // Cada enlace, con la frase que lo acompañaba (sin el nombre de quien lo envía) y su fecha
+    const links = [], seen = new Set();
+    for (const x of ms) {
+      // El texto del mensaje sin quién lo envía, sin enlaces y sin frases automáticas de las tiendas
+      const clean = x.text.replace(/^[^:\n]{1,40}:\s*/, '').replace(URL_RE, ' ').replace(SHARE_BOILER, ' ').replace(/\s+/g, ' ').trim().replace(/^[\s.,;:!¡?¿…-]+$/, '');
+      for (const mm of x.text.matchAll(URL_RE)) {
+        const u = mm[0];
+        // Amazon añade un segundo enlace "¿Tiene preguntas…? Pregunta aquí": es el mismo producto
+        if (/pregunta aqu[ií]:?\s*$/i.test(x.text.slice(Math.max(0, mm.index - 40), mm.index))) continue;
+        if (seen.has(normLink(u))) continue; seen.add(normLink(u));
+        // Si el mensaje trae el nombre del producto, se usa como nombre del deseo
+        const title = clean.length >= 12 ? clean.slice(0, 90) : '';
+        links.push({ url: u, date: x.date, title, note: title && clean.length <= 90 ? '' : clean.slice(0, 300) });
+      }
+    }
+    return { text, n: ms.length, urls: links.map(l => l.url), links, imgs, cut };
+  };
+  diag(`Conversación: ${all.length} mensajes (${first} a ${last}), ${imageFiles.length} fotos, persona: ${guess?.name || '—'}`);
+
+  openSheet({
+    title: 'Conversación de WhatsApp',
+    body: `
+      <div class="card">
+        <div class="title">💬 ${esc(nameHint.replace(/\.(txt|zip)$/i, '') || 'Conversación')}</div>
+        <div class="muted small">${all.length} mensajes en total${first ? `, del ${fmtDate(first)} al ${fmtDate(last)}` : ''}</div>
+      </div>
+      <label class="field"><span>Leer los mensajes desde</span><input type="date" name="from" value="${from}" min="${first}" max="${last}"></label>
+      <label class="field" ${senders.length > 1 ? '' : 'hidden'}><span>¿De quién son los mensajes?</span><select name="who"><option value="">De todos</option>
+        ${senders.map(n => `<option value="${esc(n)}" ${n === senderFor(guess) ? 'selected' : ''}>Solo de ${esc(n)}</option>`).join('')}</select></label>
+      <label class="check"><input type="checkbox" name="onlyLinks"> Guardar solo los mensajes que tienen enlaces</label>
+      <div class="card" id="chatSummary"></div>
+      <div class="card small" id="chatPreview" style="white-space:pre-wrap;word-break:break-word;max-height:30vh;overflow:auto"></div>
+      <label class="field"><span>¿De quién es?</span><select name="personId"><option value="">— Elegir —</option>
+        <option value="__me" ${opts.preset === '__me' ? 'selected' : ''}>⭐ Mía (a «Mis deseos»)</option>
+        ${people().map(p => `<option value="${p.id}" ${guess?.id === p.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select></label>
+      <label class="check" id="imgRow"><input type="checkbox" name="withImages" checked> <span></span></label>
+      <div class="btn-row"><button type="button" class="btn" id="saveChat">⭐ Añadir a su lista de deseos</button></div>
+      <p class="muted small" id="chatHelp">No se crea ningún regalo automáticamente: cada enlace y cada foto va a la <b>lista de deseos</b> de la persona, donde decides cuáles son regalo y cuáles descartas. La conversación completa también se guarda en sus cartas.</p>`,
+    onOpen: form => {
+      let cur;
+      const refresh = () => {
+        cur = build(form.from.value, form.onlyLinks.checked, form.who.value);
+        form.querySelector('#chatSummary').innerHTML = `<b>${cur.links.length} enlace${cur.links.length === 1 ? '' : 's'} y ${cur.imgs.length} foto${cur.imgs.length === 1 ? '' : 's'}</b><div class="muted small">irán a la lista de deseos · ${cur.n} mensajes${cur.cut ? ' (es muy larga: solo la parte más reciente)' : ''}</div>`;
+        form.querySelector('#chatPreview').textContent = cur.text.slice(-1500) || 'No hay mensajes desde esa fecha.';
+        form.querySelector('#imgRow').hidden = !cur.imgs.length;
+        form.querySelector('#imgRow span').textContent = `Añadir también ${cur.imgs.length === 1 ? 'la foto' : `las ${cur.imgs.length} fotos`} a la lista de deseos`;
+      };
+      form.from.addEventListener('change', refresh);
+      form.onlyLinks.addEventListener('change', refresh);
+      form.who.addEventListener('change', refresh);
+      refresh();
+      // «Mía»: va a Mis deseos (sin guardar la conversación como carta)
+      const updWho = () => {
+        const me = form.personId.value === '__me';
+        form.querySelector('#saveChat').textContent = me ? '⭐ Añadir a mis deseos' : '⭐ Añadir a su lista de deseos';
+        form.querySelector('#chatHelp').innerHTML = me ? 'Cada enlace y cada foto irá a <b>Mis deseos</b> (pestaña ⭐ Listas). Desde ahí puedes quitar lo que no quieras.' : 'No se crea ningún regalo automáticamente: cada enlace y cada foto va a la <b>lista de deseos</b> de la persona, donde decides cuáles son regalo y cuáles descartas. La conversación completa también se guarda en sus cartas.';
+      };
+      form.personId.addEventListener('change', () => {
+        updWho();
+        const n = senderFor(db.items.get(form.personId.value));
+        if (n && senders.length > 1) { form.who.value = n; refresh(); }
+      });
+      updWho();
+      form.querySelector('#saveChat').onclick = async () => {
+        const personId = form.personId.value;
+        if (!personId) return toast('Elige la persona');
+        if (!cur.n) return toast('No hay mensajes desde esa fecha');
+        const { text, imgs, links } = cur;
+        const btn = form.querySelector('#saveChat'); btn.disabled = true; btn.textContent = 'Guardando…';
+        if (personId !== '__me') await db.save({ kind: 'letter', personId, chat: true, image: null, text });
+        const items = links.map(l => ({ url: l.url, title: l.title, note: l.note, date: l.date }));
+        if (form.withImages?.checked) for (const f of imgs) {
+          try { items.push({ image: await toDataURL(f, 1000, 0.72), date: imgDate(f) }); } catch { }
+        }
+        if (personId === '__me') {
+          const n = await addMyWishes(items);
+          closeSheet(); go('lista', 'me');
+          return toast(`${n} deseo${n === 1 ? '' : 's'} añadido${n === 1 ? '' : 's'} a tu lista${CAN_READ && links.length ? '. Buscando las fotos de las tiendas…' : ''}`, 4000);
+        }
+        const n = await addWishes(personId, items);
+        closeSheet(); go('persona', personId);
+        toast(`${n} deseo${n === 1 ? '' : 's'} añadido${n === 1 ? '' : 's'} a la lista${CAN_READ && links.length ? '. Buscando las fotos de las tiendas…' : ''}`, 4000);
+      };
+    },
+  });
+}
+
+async function processShared(sh) {
+  const am = [sh.title, sh.text, sh.url].filter(Boolean).join(' ').match(/amigo\.html\?c=([A-Za-z0-9]{6,12})/);
+  if (am) { location.href = amigoUrl({ code: am[1].toUpperCase() }); return; }
+  diag(`Compartido recibido: ${(sh.files || []).map(f => (f.name || '?') + ' [' + (f.type || 'sin tipo') + ']').join(', ') || 'sin archivos'}`);
+
+  // ¿Son tarjetas de contacto (.vcf)? → se añaden como personas
+  const isVcf = f => /vcard|directory/i.test(f.type || '') || /\.vcf$/i.test(f.name || '');
+  let vcfText = '';
+  for (const f of (sh.files || []).filter(f => f && isVcf(f))) vcfText += '\n' + await f.text();
+  for (const f of (sh.files || []).filter(f => f && !f.type && !isVcf(f))) {
+    const t = await f.text().catch(() => ''); if (/BEGIN:VCARD/i.test(t)) vcfText += '\n' + t;
+  }
+  if (/BEGIN:VCARD/i.test(sh.text || '')) vcfText += '\n' + sh.text;
+  if (vcfText) return importVCards(vcfText);
+
+  // Archivos demasiado grandes (la app Android no los pasa)
+  const big = (sh.files || []).filter(f => f.tooBig);
+  if (big.length) toast(`«${big[0].name}» es demasiado grande. Si es un chat, expórtalo «Sin archivos».`, 6000);
+
+  // Desempaquetar .zip (WhatsApp exporta así los chats con fotos)
+  let all = [];
+  for (const f of (sh.files || []).filter(f => f && !f.tooBig)) {
+    if (/zip/i.test(f.type || '') || /\.zip$/i.test(f.name || '')) {
+      try { all.push(...await unzip(f)); } catch (e) { diag('ZIP: ERROR ' + (e?.message || e)); }
+    } else all.push(f);
+  }
+  sh = { ...sh, files: all };
+
+  // ¿Es una conversación de WhatsApp exportada?
+  const txts = all.filter(f => /^text\/plain/i.test(f.type || '') || /\.txt$/i.test(f.name || ''));
+  for (const f of txts) {
+    const t = await f.text().catch(() => '');
+    if (isWhatsAppChat(t)) return chatSheet(t, all.filter(x => x.type?.startsWith('image/')), f.name || sh.title || '');
+    sh.text = [sh.text, t].filter(Boolean).join('\n');
+  }
+  if (isWhatsAppChat(sh.text || '')) return chatSheet(sh.text, [], sh.title || '');
+
+  const files = (sh.files || []).filter(f => f && f.type?.startsWith('image/'));
+  const images = [];
+  for (const f of files) images.push(await toDataURL(f, 1400, 0.7));
+  const fullText = [sh.title, sh.text, sh.url].filter(Boolean).join('\n').trim();
+  const url = sh.url || (fullText.match(/https?:\/\/\S+/) || [])[0] || '';
+  const cleanText = fullText.replace(/https?:\/\/\S+/g, '').trim();
+
+  openSheet({
+    title: 'Recibido',
+    body: `
+      ${images.map(i => `<img class="big-img" src="${i}" style="margin-bottom:8px" alt="">`).join('')}
+      ${fullText ? `<div class="card small" style="white-space:pre-wrap;word-break:break-word">${esc(fullText)}</div>` : ''}
+      <label class="field"><span>¿De quién es o para quién?</span><select name="personId"><option value="">— Elegir —</option>
+        ${people().map(p => `<option value="${p.id}">${esc(p.name)}</option>`).join('')}</select></label>
+      <div class="btn-row"><button type="button" class="btn" id="asWish">⭐ Añadir a su lista de deseos</button></div>
+      <div class="btn-row"><button type="button" class="btn secondary" id="asGift">🎁 Crear un regalo con esto</button></div>
+      <div class="btn-row"><button type="button" class="btn secondary" id="asMine">⭐ A mis deseos (lo quiero yo)</button></div>
+      <div class="btn-row"><button type="button" class="btn secondary" id="asLetter">✉️ Guardar como carta</button></div>`,
+    onOpen: form => {
+      form.querySelector('#asWish').onclick = async () => {
+        const personId = form.personId.value;
+        if (!personId) return toast('Elige la persona');
+        const note = cleanText.slice(0, 300);
+        const items = images.length ? images.map((image, i) => ({ image, url: i === 0 ? url : '', note }))
+          : [{ url, note: url ? note : fullText.slice(0, 300) }];
+        const n = await addWishes(personId, items);
+        closeSheet(); go('persona', personId);
+        toast(n ? 'Añadido a la lista de deseos' : 'Ese enlace ya estaba en su lista', 3000);
+      };
+      form.querySelector('#asMine').onclick = async () => {
+        if (images.length > 1) {
+          for (const [i, image] of images.entries()) await db.save({ kind: 'mywish', listId: myListId(), title: '', url: i === 0 ? url : '', image, price: null, note: cleanText.slice(0, 300), previewTried: true });
+          closeSheet(); go('lista', 'me'); toast(`${images.length} deseos añadidos a tu lista`); return;
+        }
+        go('lista', 'me');
+        myWishForm({ title: (sh.title || (url ? '' : cleanText.split('\n')[0]) || '').slice(0, 90), url, image: images[0] || null, note: url ? cleanText.slice(0, 300) : '' });
+      };
+      form.querySelector('#asLetter').onclick = async () => {
+        const personId = form.personId.value;
+        if (!personId) return toast('Elige la persona');
+        if (images.length) for (const image of images) await db.save({ kind: 'letter', personId, image, text: fullText });
+        else await db.save({ kind: 'letter', personId, image: null, text: fullText });
+        closeSheet(); go('persona', personId); toast('Carta guardada');
+      };
+      form.querySelector('#asGift').onclick = () => {
+        const personId = form.personId.value;
+        giftForm({}, {
+          personId, title: (sh.title || cleanText.split('\n')[0] || '').slice(0, 90),
+          links: url ? [url] : [], photo: images[0] || null, notes: cleanText.length > 90 ? cleanText : '',
+        });
+      };
+    },
+  });
+}
+
+// ---------- Bloqueo: huella en el móvil, PIN en el ordenador ----------
+// Se pide al abrir la app y al volver tras más de 1 minuto fuera (salvo al volver de elegir una foto, contacto…)
+const LOCK_AFTER_MS = 60000;
+const lockEnabled = () => localStorage.lockOn === '1';
+let locked = false, hiddenAt = 0, skipLockUntil = 0;
+const afterUnlock = [];
+function expectReturn() { skipLockUntil = Date.now() + 10 * 60000; }
+const whenUnlocked = fn => locked ? afterUnlock.push(fn) : fn();
+
+async function sha256(s) {
+  const b = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s));
+  return [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, '0')).join('');
+}
+const pinHash = pin => sha256((localStorage.pinSalt || '') + ':' + pin);
+
+// Huella del ordenador (Windows Hello u otro lector integrado), solo en la web
+let hasHello = false;
+if (!NATIVE && window.PublicKeyCredential?.isUserVerifyingPlatformAuthenticatorAvailable) {
+  PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable().then(v => {
+    hasHello = !!v;
+    if (hasHello && ui.view === 'ajustes') render();
+  }).catch(() => {});
+}
+const b64 = buf => btoa(String.fromCharCode(...new Uint8Array(buf)));
+const unb64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+const randomBytes = n => crypto.getRandomValues(new Uint8Array(n));
+async function helloRegister() {
+  const cred = await navigator.credentials.create({ publicKey: {
+    challenge: randomBytes(32),
+    rp: { name: 'Regalos' },
+    user: { id: randomBytes(16), name: 'regalos', displayName: 'Regalos' },
+    pubKeyCredParams: [{ type: 'public-key', alg: -7 }, { type: 'public-key', alg: -257 }],
+    authenticatorSelection: { authenticatorAttachment: 'platform', userVerification: 'required', residentKey: 'discouraged' },
+    timeout: 60000,
+  } });
+  localStorage.helloId = b64(cred.rawId);
+}
+async function helloCheck() {
+  await navigator.credentials.get({ publicKey: {
+    challenge: randomBytes(32),
+    allowCredentials: [{ type: 'public-key', id: unb64(localStorage.helloId), transports: ['internal'] }],
+    userVerification: 'required',
+    timeout: 60000,
+  } });
+  return true;
+}
+async function toggleHello(box) {
+  if (localStorage.helloId) { localStorage.removeItem('helloId'); toast('Huella desactivada en este ordenador'); return render(); }
+  try { await helloRegister(); toast('Huella activada 👆'); }
+  catch (e) { toast('No se ha activado la huella' + (e?.name === 'NotAllowedError' ? ' (cancelado)' : ': ' + (e?.message || e)), 5000); }
+  render();
+}
+let helloBusy = false;
+async function tryHello() {
+  if (helloBusy || !localStorage.helloId) return;
+  helloBusy = true;
+  const msg = document.querySelector('#lockDlg .pin-msg');
+  try { if (await helloCheck()) unlock(); }
+  catch (e) { if (msg && locked) msg.textContent = 'Pon el dedo en el lector (pulsa 👆) o escribe tu PIN'; }
+  finally { helloBusy = false; }
+}
+
+// Teclado numérico para el PIN (4 cifras). onDone(pin) devuelve true si es correcto.
+function keypad(box, onDone) {
+  let pin = '';
+  box.innerHTML = `<div class="pin-dots">${'<i></i>'.repeat(4)}</div><div class="pin-msg muted small"></div>
+    <div class="pin-pad">${[1, 2, 3, 4, 5, 6, 7, 8, 9, '', 0, '⌫'].map(k => k === '' ? '<span></span>' : `<button type="button" data-k="${k}">${k}</button>`).join('')}</div>`;
+  const dots = box.querySelectorAll('.pin-dots i');
+  const paint = () => dots.forEach((d, i) => d.classList.toggle('on', i < pin.length));
+  let busy = false;
+  const press = async k => {
+    if (busy) return;
+    if (k === '⌫') pin = pin.slice(0, -1); else if (pin.length < 4) pin += k;
+    paint();
+    if (pin.length === 4) {
+      busy = true;
+      const ok = await onDone(pin);
+      if (!ok) { box.querySelector('.pin-dots').classList.add('wrong'); setTimeout(() => { box.querySelector('.pin-dots')?.classList.remove('wrong'); pin = ''; paint(); busy = false; }, 450); }
+      else busy = false;
+    }
+  };
+  box.querySelectorAll('[data-k]').forEach(b => b.onclick = () => { b.blur(); press(b.dataset.k); });
+  // También con el teclado del ordenador: cifras (también las del teclado numérico) y la tecla de borrar
+  const dlg = box.closest('dialog');
+  if (dlg) dlg.onkeydown = e => {
+    if (/^[0-9]$/.test(e.key)) { e.preventDefault(); press(e.key); }
+    else if (e.key === 'Backspace' || e.key === 'Delete') { e.preventDefault(); press('⌫'); }
+  };
+  return msg => { box.querySelector('.pin-msg').textContent = msg; };
+}
+
+// Pregunta un PIN (para ponerlo o cambiarlo). Devuelve el PIN o null.
+function askPin(title) {
+  return new Promise(resolve => {
+    const d = document.createElement('dialog');
+    d.className = 'pin-dialog';
+    d.innerHTML = `<div class="sheet-head"><button type="button" data-x>Cancelar</button><h3>${esc(title)}</h3></div><div class="lock-box"></div>`;
+    document.body.appendChild(d);
+    const done = v => { d.close(); d.remove(); resolve(v); };
+    d.querySelector('[data-x]').onclick = () => done(null);
+    d.addEventListener('cancel', e => { e.preventDefault(); done(null); });
+    keypad(d.querySelector('.lock-box'), async pin => { done(pin); return true; });
+    d.showModal();
+  });
+}
+
+function lock() {
+  if (!lockEnabled() || locked) return;
+  locked = true;
+  let d = document.getElementById('lockDlg');
+  if (!d) {
+    d = document.createElement('dialog');
+    d.id = 'lockDlg'; d.className = 'lock-dialog';
+    document.body.appendChild(d);
+    d.addEventListener('cancel', e => e.preventDefault()); // no se puede cerrar con "Esc"
+  }
+  d.innerHTML = `<div class="lock-box">
+    <img src="icons/icon-192.png" alt="" class="lock-logo">
+    <h2>Regalos</h2>
+    <p class="muted">Bloqueado para que nadie vea las sorpresas 🤫</p>
+    ${NATIVE ? `<button type="button" class="btn" id="unlockBtn" style="margin-top:20px">🔓 Desbloquear</button><p class="muted small" id="lockMsg"></p>`
+      : `${localStorage.helloId ? '<button type="button" class="btn" id="helloBtn" style="margin-top:18px">👆 Usar la huella</button>' : ''}<div id="lockPad"></div><button type="button" class="link small" id="forgotPin" style="background:none;border:0;margin-top:14px">¿Has olvidado el PIN?</button>`}
+  </div>`;
+  if (!d.open) d.showModal();
+  if (NATIVE) {
+    d.querySelector('#unlockBtn').onclick = tryBiometric;
+    tryBiometric();
+  } else {
+    let tries = 0;
+    const say = keypad(d.querySelector('#lockPad'), async pin => {
+      if (await pinHash(pin) === localStorage.pinHash) { unlock(); return true; }
+      tries++; say(tries >= 3 ? 'PIN incorrecto. Si no lo recuerdas, pulsa «¿Has olvidado el PIN?»' : 'PIN incorrecto');
+      return false;
+    });
+    say('Escribe tu PIN');
+    d.querySelector('#forgotPin').onclick = forgotPin;
+    const hb = d.querySelector('#helloBtn');
+    if (hb) { hb.onclick = tryHello; say('Usa la huella o escribe tu PIN'); setTimeout(tryHello, 300); }
+  }
+}
+
+let authBusy = false;
+async function tryBiometric() {
+  if (authBusy) return;
+  authBusy = true;
+  const msg = document.getElementById('lockMsg');
+  try {
+    const r = await nativeCall('AppLock', 'authenticate');
+    if (r?.ok) unlock();
+    else if (msg) msg.textContent = r?.error ? `${r.error}. Pulsa «Desbloquear» para intentarlo otra vez.` : '';
+  } catch (e) {
+    if (msg) msg.textContent = 'No se ha podido usar la huella: ' + (e?.message || e);
+  } finally { authBusy = false; }
+}
+
+function unlock() {
+  locked = false;
+  document.getElementById('lockDlg')?.close();
+  document.body.classList.remove('privacy');
+  while (afterUnlock.length) afterUnlock.shift()();
+}
+
+async function forgotPin() {
+  if (!confirm('Para quitar el PIN hay que cerrar la sesión en este ordenador: se borrarán los datos guardados aquí (en la nube siguen a salvo) y tendrás que volver a entrar con tu correo y contraseña.\n\n¿Continuar?')) return;
+  await db.logout();
+  ['lockOn', 'pinHash', 'pinSalt', 'helloId', 'lastSync', 'diag'].forEach(k => localStorage.removeItem(k));
+  (await db.openDB()).close();
+  indexedDB.deleteDatabase('regalos');
+  setTimeout(() => location.reload(), 300);
+}
+
+// Ajustes del bloqueo
+async function toggleLock() {
+  if (NATIVE) {
+    if (lockEnabled()) { localStorage.lockOn = '0'; toast('Bloqueo desactivado'); render(); return; }
+    const av = await nativeCall('AppLock', 'isAvailable').catch(() => null);
+    if (!av?.available) return toast('Primero configura una huella o un bloqueo de pantalla en los ajustes del móvil.', 5000);
+    const r = await nativeCall('AppLock', 'authenticate').catch(() => null);
+    if (!r?.ok) return toast('No se ha activado el bloqueo.');
+    localStorage.lockOn = '1'; toast('Bloqueo activado 🔒'); render();
+  } else {
+    if (lockEnabled()) {
+      const cur = await askPin('Escribe tu PIN actual');
+      if (cur === null) return;
+      if (await pinHash(cur) !== localStorage.pinHash) return toast('PIN incorrecto');
+      localStorage.lockOn = '0'; localStorage.removeItem('pinHash'); localStorage.removeItem('helloId'); toast('PIN quitado'); render(); return;
+    }
+    await setNewPin();
+  }
+}
+async function setNewPin() {
+  const a = await askPin('Elige un PIN de 4 cifras');
+  if (a === null) return;
+  const b = await askPin('Repite el PIN');
+  if (b === null) return;
+  if (a !== b) return toast('Los PIN no coinciden. Prueba otra vez.');
+  localStorage.pinSalt = crypto.getRandomValues(new Uint32Array(4)).join('-');
+  localStorage.pinHash = await pinHash(a);
+  localStorage.lockOn = '1';
+  toast('PIN activado 🔒'); render();
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (!lockEnabled()) return;
+  if (document.visibilityState === 'hidden') {
+    hiddenAt = Date.now();
+    // Tapar el contenido (para que no se vea en la lista de apps abiertas), salvo si vamos a elegir una foto…
+    if (Date.now() > skipLockUntil) document.body.classList.add('privacy');
+  } else {
+    const skip = Date.now() < skipLockUntil;
+    skipLockUntil = 0;
+    if (!skip && hiddenAt && Date.now() - hiddenAt > LOCK_AFTER_MS) lock();
+    else if (!locked) document.body.classList.remove('privacy');
+  }
+});
+
+// Botón "atrás" de Android (lo llama la parte nativa): true si se ha gestionado aquí
+window.appBack = () => {
+  if (locked) return false;
+  const top = document.querySelector('dialog.icon-dialog[open], dialog.pin-dialog[open]');
+  if (top) { top.querySelector('[data-x]')?.click(); return true; }
+  if (sheet.open) { closeSheet(); return true; }
+  if (ui.view === 'persona' || ui.view === 'evento' || ui.view === 'lista' || ui.view === 'amigo') { history.back(); return true; }
+  if (ui.view !== 'personas') { go('personas'); return true; }
+  return false;
+};
+
+// ---------- Eventos ----------
+document.addEventListener('click', async e => {
+  const nav = e.target.closest('[data-nav]');
+  if (nav) { go(nav.dataset.nav); return; }
+  const el = e.target.closest('[data-act]');
+  if (!el) return;
+  const id = el.dataset.id;
+  const a = el.dataset.act;
+  if (a === 'reimburse') return; // lo maneja 'change'
+  e.preventDefault();
+  if (a.endsWith('-amigo') || a.startsWith('add-amigo') || a === 'rm-amigo-person') { await amigoAct(a, id); return; }
+  switch (a) {
+    case 'open-person': go('persona', id); break;
+    case 'new-person': personForm(); break;
+    case 'edit-person': personForm(db.items.get(id)); break;
+    case 'import-contacts': NATIVE ? nativePickContact() : pickVcfFile(); break;
+    case 'edit-gift': giftForm(viewGift(db.items.get(id))); break;
+    case 'cycle': {
+      const g = db.items.get(id);
+      const i = STATUS.findIndex(s => s[0] === (g.status || 'idea'));
+      const next = STATUS[(i + 1) % STATUS.length];
+      let pr = {};
+      if (isIdea(g) && next[0] !== 'idea') {
+        pr = await askBoughtPrice(g);
+        if (!pr) break;
+      }
+      await db.save({ ...db.items.get(id), ...pr, status: next[0] });
+      toast(`${g.title}: ${next[2]} ${next[1]}`);
+      offerUnmark(db.items.get(id));
+      break;
+    }
+    case 'f-status': ui.fStatus = el.dataset.v; render(); break;
+    case 'p-status': ui.pStatus = { pid: ui.personId, v: el.dataset.v }; render(); break;
+    case 'gift-sort': if (sortByStatus()) localStorage.removeItem('giftSort'); else localStorage.giftSort = 'status'; render(); break;
+    case 'f-event': ui.fEvent = el.dataset.v; render(); break;
+    case 'c-event': ui.cEvent = el.dataset.v; render(); break;
+    case 'f-person': ui.fPerson = el.dataset.v; render(); break;
+    case 'goto-status': ui.fStatus = el.dataset.v; ui.fEvent = ui.cEvent || 'next'; ui.fPerson = ''; go('regalos'); break;
+    case 'add-letter': addLetterFiles(ui.personId); break;
+    case 'open-wish': wishView(db.items.get(id)); break;
+    case 'wish-gift': wishToGift(id); break;
+    case 'wish-discard': await setWish(id, 'discarded'); toast('Descartado'); break;
+    case 'wish-restore': await setWish(id, 'pending'); toast('Recuperado'); break;
+    case 'wish-retry-all': el.disabled = true; await retryMissingWishPhotos(id); break;
+    case 'wish-delete':
+      if (confirm('¿Borrar esta idea para siempre? No se podrá recuperar.')) { await db.remove(id); toast('Idea borrada'); }
+      break;
+    case 'wish-empty': {
+      const disc = wishesOf(id).filter(w => w.status === 'discarded');
+      if (disc.length && confirm(`¿Borrar para siempre las ${disc.length} ideas descartadas? No se podrán recuperar.`)) {
+        for (const w of disc) await db.remove(w.id);
+        ui.showDiscarded = false; toast(`${disc.length} ideas borradas`); render();
+      }
+      break;
+    }
+    case 'toggle-discarded': ui.showDiscarded = !ui.showDiscarded; render(); break;
+    case 'open-letter': letterView(db.items.get(id)); break;
+    case 'sync-now': await db.syncNow(); toast(db.syncState.status === 'error' ? db.syncState.message : 'Sincronizado'); break;
+    case 'redownload': {
+      if (!confirm('¿Volver a bajar todo de la nube?\n\nSe borra lo que hay en este dispositivo y se vuelve a descargar lo de tu cuenta. Antes se suben los cambios pendientes.')) break;
+      el.disabled = true; toast('Descargando…', 2000);
+      try { await db.redownload(); await migrateToEvents(); await refreshGroups(); await refreshLists(); await syncAmigoEvents(); toast(db.syncState.status === 'error' ? db.syncState.message : 'Listo: datos descargados de nuevo ✔', 3500); }
+      catch (err) { toast(err.message, 5000); }
+      el.disabled = false; render(); break;
+    }
+    case 'logout': if (confirm('¿Salir? Los datos seguirán en este dispositivo.')) { await db.logout(); render(); } break;
+    case 'login': case 'signup': {
+      const f = $('#loginForm');
+      localStorage.sbUrl = f.url.value.trim(); localStorage.sbKey = f.key.value.trim();
+      if (!db.isConfigured()) return toast('Faltan la dirección y la clave del servidor');
+      { const prev = db.dataOwnerEmail(), email = f.email.value.trim(), n = db.pendingCount();
+        if (prev && email && prev.toLowerCase() !== email.toLowerCase() && !confirm(`Este dispositivo tiene los datos de ${prev}.\n\nSi entras con ${email}, se quitarán de aquí (siguen guardados en la nube de ${prev}) y se bajarán los de ${email}.${n ? `\n\n⚠️ Hay ${n} cambio${n === 1 ? '' : 's'} de ${prev} sin subir que se perderán.` : ''}\n\n¿Seguir?`)) return; }
+      el.disabled = true;
+      try {
+        if (a === 'signup' && f.password.value.length < 8) throw new Error('Para una cuenta nueva, la contraseña debe tener al menos 8 caracteres (mejor si no es la misma que usas en otras webs).');
+        await (a === 'login' ? db.login : db.signup)(f.email.value.trim(), f.password.value);
+        await migrateToEvents();
+        await refreshGroups();
+        await refreshLists();
+        await syncAmigoEvents();
+        toast(db.syncState.status === 'error' ? db.syncState.message : '¡Conectada! Datos sincronizados', 3000);
+        render();
+      } catch (err) { toast(err.message, 4000); }
+      el.disabled = false;
+      break;
+    }
+    case 'export': {
+      const blob = new Blob([db.exportJSON()], { type: 'application/json' });
+      const link = document.createElement('a');
+      link.href = URL.createObjectURL(blob);
+      link.download = `regalos-${new Date().toISOString().slice(0, 10)}.json`;
+      link.click();
+      break;
+    }
+    case 'import': expectReturn(); $('#importFile').click(); break;
+    case 'toggle-lock': toggleLock(); break;
+    case 'change-pin': setNewPin(); break;
+    case 'toggle-hello': toggleHello(); break;
+    case 'new-money': moneyForm({}, id || (ui.view === 'persona' ? ui.personId : null), ui.view === 'cuentas' ? ui.cEvent : ''); break;
+    case 'open-event': go('evento', id); break;
+    case 'share-person': startShare(el.dataset.person, el.dataset.event); break;
+    case 'open-group': showGroup(id); break;
+    case 'join-group': joinGroupForm(); break;
+    case 'new-event': eventForm(); break;
+    case 'edit-event': eventForm(db.items.get(id)); break;
+    case 'repeat-event': repeatEvent(db.items.get(id)); break;
+    case 'edit-budget': budgetForm(el.dataset.event, el.dataset.person); break;
+    case 'new-gift': giftForm({}, { personId: el.dataset.person || '', eventId: el.dataset.event || '' }); break;
+    case 'edit-money': moneyForm(db.items.get(id)); break;
+    case 'open-list': go('lista', id); break;
+    case 'paste-chat': pasteChat(id); break;
+    case 'chat-file': openChatFile(id); break;
+    case 'compare': comparePrices(el); break;
+    case 'map': openMap(db.items.get(id)); break;
+    case 'photo-search': searchByPhoto(el); break;
+    case 'welcome': welcomeSheet(); break;
+    case 'set-pw': newPasswordForm(false); break;
+    case 'forgot-pw': {
+      const f = $('#loginForm'), email = f?.email.value.trim();
+      if (!email) { toast('Escribe arriba tu correo y vuelve a pulsar.', 4000); f?.email.focus(); break; }
+      if (!confirm(`¿Mandar a ${email} un correo para poner una contraseña nueva?`)) break;
+      try { await db.recover(email, location.origin + '/?auth=recovery'); alert(`Hecho. Mira tu correo (${email}), también en «Spam», y pulsa el enlace: te llevará a poner la contraseña nueva.`); }
+      catch (e) { toast(e.message, 6000); }
+      break;
+    }
+    case 'login-google': {
+      if (!db.isConfigured()) { toast('Faltan los datos del servidor', 3000); break; }
+      if (NATIVE) {
+        // Google no deja entrar dentro de la app: se hace en Chrome y vuelve con regalos://auth (.apk 2.0)
+        const info = await nativeCall('ShareIn', 'appInfo').catch(() => null);
+        if ((info?.versionCode || 0) < 11) { alert('Para entrar con Google desde la app, primero actualízala: Ajustes → «Guía y app» → Actualizar (o descarga la última).'); break; }
+        openExternal(db.oauthUrl('google', 'regalos://auth'));
+      } else location.href = db.oauthUrl('google', location.origin + '/?auth=1');
+      break;
+    }
+    case 'apk-update': if (apkNewer()) await apkUpdate(); break;
+    case 'news': newsSheet(true); break;
+    case 'copy-web': try { await navigator.clipboard.writeText(location.origin + '/'); toast('Dirección copiada'); } catch { toast(location.origin, 5000); } break;
+    case 'toggle-log': if (localStorage.showLog) localStorage.removeItem('showLog'); else localStorage.showLog = '1'; render(); break;
+    case 'notice-open': await openNotice(id); break;
+    case 'notice-amigo': closeSheet(); go('amigo', id); break;
+    case 'open-guide': openExternal(GUIDE); break;
+    case 'get-apk': openExternal(DL + 'Regalos.apk'); break;
+    case 'invite-app': inviteApp(); break;
+    case 'star': { const w = db.items.get(id), n = +el.dataset.n; await db.save({ ...w, stars: (+w.stars || 0) === n ? 0 : n }); break; }
+    case 'gone-amigo-del': { const e = db.items.get(id); if (e && confirm(`¿Borrar «${e.name}»?`)) { await removeEvent(e); go('eventos'); toast('Evento borrado'); } break; }
+    case 'open-person-wishes': go('persona', id); setTimeout(() => $('#wishes')?.scrollIntoView({ behavior: 'smooth' }), 80); break;
+    case 'edit-mywish': myWishForm(db.items.get(id)); break;
+    case 'view-mywish': otherWishView(db.items.get(id)); break;
+    case 'share-list': shareMyList(); break;
+    case 'follow-list': followListForm(); break;
+    case 'link-list': linkListForm(id); break;
+    case 'wish-idea': wishToIdea(id); break;
+    case 'wish-mark': askMark(db.items.get(id)); break;
+    case 'wish-unmark': if (await markWish(db.items.get(id), false)) toast('Vuelve a estar en la lista para todos'); break;
+    case 'reset-list':
+      if (!listInfo.mine) { toast('Todavía no has compartido tu lista: nadie ha podido quitar nada.', 3500); break; }
+      if (!confirm('¿Actualizar tu lista para todos?\n\nQuienes la ven volverán a verla entera, tal y como la tienes ahora, aunque alguien hubiera quitado algo porque ya estaba cogido. Ojo: así podrían comprarte algo repetido.')) break;
+      try { await db.rpc('reset_wishlist', {}); toast('Listo: todos ven tu lista tal y como la tienes', 3000); }
+      catch (err) { toast('No se ha podido: ' + err.message, 4000); }
+      break;
+    case 'unfollow-list': {
+      const l = listInfo.lists?.[id];
+      if (!confirm(`¿Dejar de ver la lista de ${l?.owner_name || 'esta persona'}? Las ideas que ya pasaste a tus regalos se quedan.`)) break;
+      try { await db.api(`wishlist_followers?list_id=eq.${id}&user_id=eq.${db.userId()}`, { method: 'DELETE', headers: { Prefer: 'return=minimal' } }); }
+      catch (err) { toast('No se ha podido: ' + err.message, 4000); break; }
+      const wl = wlinkOf(id); if (wl) await db.remove(wl.id);
+      await refreshLists(); go('listas'); toast('Ya no ves esa lista');
+      break;
+    }
+  }
+});
+
+document.addEventListener('change', async e => {
+  if (e.target.dataset?.act === 'reimburse') {
+    const g = db.items.get(e.target.dataset.id);
+    await db.save({ ...g, reimbursed: e.target.checked });
+  }
+  if (e.target.id === 'importFile' && e.target.files[0]) {
+    try { const n = await db.importJSON(await e.target.files[0].text()); toast(`${n} elementos recuperados`); }
+    catch (err) { toast(err.message, 4000); }
+  }
+});
+
+document.addEventListener('input', e => {
+  if (e.target.id === 'search') { ui.search = e.target.value; renderGiftList(); }
+});
+
+$('#back').onclick = () => history.length > 1 ? history.back() : go('personas');
+$('#syncDot').onclick = () => go('ajustes');
+$('#bell').onclick = () => noticeSheet();
+$('#fab').onclick = () => {
+  if (ui.view === 'personas') personForm();
+  else if (ui.view === 'persona') giftForm({}, { personId: ui.personId });
+  else if (ui.view === 'eventos') eventForm();
+  else if (ui.view === 'evento') giftForm({}, { eventId: ui.personId });
+  else if (ui.view === 'listas' || ui.view === 'lista') myWishForm();
+  else giftForm({}, { personId: ui.fPerson || '', eventId: eventOf(ui.fEvent) ? ui.fEvent : '' });
+};
+
+// Volver a pintar cuando cambian los datos (sin estropear lo que se está escribiendo)
+let rt;
+db.onChange(() => {
+  clearTimeout(rt);
+  rt = setTimeout(() => {
+    if (document.activeElement?.id === 'search') { renderGiftList(); renderSyncDot(); }
+    else if (ui.view === 'ajustes' && document.activeElement?.closest?.('#loginForm')) renderSyncDot();
+    else render();
+  }, 30);
+});
+
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') { db.scheduleSync(200); setTimeout(() => enrichWishes(), 3000); }
+});
+window.addEventListener('online', () => db.scheduleSync(200));
+setInterval(() => { if (document.visibilityState === 'visible') db.syncNow().then(migrateToEvents).then(refreshGroups).then(refreshLists).then(syncAmigoEvents).then(() => refreshAmigo()).then(() => enrichWishes()); }, 60000);
+
+// ---------- App Android sin internet ----------
+// Con internet, se guarda una copia de la web (y del «puente» con el móvil que la app añade a la página) en el almacén
+// 'regalos-offline'. Sin internet, la app Android abre su pantalla de error (android-app/www/index.html, el «arrancador»),
+// que está en la misma dirección y arranca esta copia. Desde el arrancador (/index.html) no se vuelve a guardar.
+async function saveOfflineCopy() {
+  if (!NATIVE || !navigator.onLine || !('caches' in window) || /index\.html$/.test(location.pathname)) return;
+  try {
+    const bridge = [...document.scripts].find(s => !s.src && /androidBridge|Capacitor/.test(s.textContent))?.textContent || '';
+    const files = ['/', '/app.js', '/db.js', '/config.js', '/styles.css', '/icons/icon-192.png'];
+    const got = await Promise.all(files.map(f => fetch(f, { cache: 'no-store' }).then(r => r.ok ? r : null).catch(() => null)));
+    if (got.some(r => !r)) return diag('Copia sin conexión: no se ha podido descargar todo');
+    const c = await caches.open('regalos-offline');
+    await Promise.all(files.map((f, i) => c.put(f, got[i])));
+    await c.put('/__bridge.js', new Response(bridge, { headers: { 'Content-Type': 'text/javascript' } }));
+    diag(`Copia sin conexión guardada${bridge ? ' (con puente)' : ''}`);
+  } catch (e) { diag('Copia sin conexión: ' + (e?.message || e)); }
+}
+
+// ---------- Arranque ----------
+(async () => {
+  if ('serviceWorker' in navigator) {
+    // En la app Android no sirve (la app pide la página por su cuenta): allí se usa saveOfflineCopy + el arrancador del .apk
+    if (NATIVE) navigator.serviceWorker.getRegistrations().then(rs => rs.forEach(r => r.unregister())).catch(() => { });
+    else navigator.serviceWorker.register('sw.js').catch(() => { });
+  }
+  diag('App abierta' + (NATIVE ? ' (Android)' : '') + (location.search ? ' ' + location.search : ''));
+  lock(); // si el bloqueo está activado, se pide nada más abrir
+  await db.loadAll();
+  await handleAuthReturn();
+  history.replaceState({ view: 'personas' }, '');
+  render();
+  db.syncNow().then(migrateToEvents).then(refreshGroups).then(refreshLists).then(syncAmigoEvents).then(() => enrichWishes());
+  setTimeout(saveOfflineCopy, 8000);
+  if (!db.getSession() && !localStorage.welcomed && !db.items.size && !location.search) whenUnlocked(() => setTimeout(() => { if (!sheet.open && !db.getSession()) welcomeSheet(); }, 600));
+  setTimeout(checkApkUpdate, 4000);
+  if (localStorage.welcomed || db.items.size || db.getSession()) checkNews(); else localStorage.newsSeen = WEB_V;
+  handleCodeLink();
+  if (NATIVE) {
+    try { await CAP.Plugins.ShareIn.addListener('shareReceived', handleNativeShare); }
+    catch (e) { diag('ShareIn: ' + (e?.message || e)); }
+  } else whenUnlocked(handleShared);
+})();

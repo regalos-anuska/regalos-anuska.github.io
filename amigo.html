@@ -1,0 +1,362 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#1f4d3a">
+  <title>🎅 Amigo invisible</title>
+  <link rel="icon" href="icons/icon-192.png">
+  <style>
+    :root { --green: #1f4d3a; --red: #b3261e; --gold: #d9a441; --bg: #f6f3ee; --muted: #6b6a66; --line: #e4dfd6;
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; color: #1d1d1b; background: var(--bg); }
+    * { box-sizing: border-box; }
+    body { margin: 0; min-height: 100vh; }
+    button { font: inherit; cursor: pointer; }
+    [hidden] { display: none !important; }
+    header { background: var(--green); color: #fff; text-align: center; padding: calc(18px + env(safe-area-inset-top)) 16px 22px; }
+    header .big { font-size: 2.6rem; line-height: 1; }
+    header h1 { margin: 8px 0 4px; font-size: 1.5rem; }
+    header .sub { opacity: .85; font-size: .95rem; }
+    main { max-width: 520px; margin: 0 auto; padding: 16px; }
+    .card { background: #fff; border-radius: 16px; padding: 16px; margin-bottom: 14px; box-shadow: 0 1px 3px rgba(0,0,0,.08); }
+    .muted { color: var(--muted); }
+    .small { font-size: .88rem; }
+    .center { text-align: center; }
+    .desc { white-space: pre-wrap; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(98px, 1fr)); gap: 10px; }
+    .who { background: #fff; border: 2px solid var(--line); border-radius: 14px; padding: 10px 6px; display: flex; flex-direction: column; align-items: center; gap: 6px; }
+    .who:not(:disabled):active { border-color: var(--green); }
+    .who:disabled { opacity: .45; cursor: default; }
+    .who .n { font-weight: 600; font-size: .92rem; line-height: 1.15; word-break: break-word; }
+    .who .t { font-size: .75rem; color: var(--muted); }
+    .av { width: 56px; height: 56px; border-radius: 50%; object-fit: cover; display: grid; place-items: center; color: #fff; font-weight: 700; font-size: 1.4rem; flex: none; }
+    .av.xl { width: 120px; height: 120px; font-size: 3rem; box-shadow: 0 4px 14px rgba(0,0,0,.2); }
+    .btn { display: block; width: 100%; border: 0; border-radius: 14px; padding: 15px; font-size: 1.1rem; font-weight: 700; background: var(--red); color: #fff; box-shadow: 0 4px 12px rgba(179,38,30,.3); }
+    .btn.sec { background: #fff; color: var(--green); border: 2px solid var(--green); box-shadow: none; font-size: 1rem; padding: 12px; }
+    .btn + .btn { margin-top: 10px; }
+    /* Tragaperras */
+    .slot { position: relative; height: 170px; overflow: hidden; border-radius: 18px; background: linear-gradient(#123528, #1f4d3a 30%, #1f4d3a 70%, #123528);
+      border: 5px solid var(--gold); box-shadow: inset 0 0 22px rgba(0,0,0,.6), 0 6px 18px rgba(0,0,0,.2); margin: 10px 0 18px; }
+    .slot::before, .slot::after { content: ''; position: absolute; left: 0; right: 0; height: 40px; z-index: 2; pointer-events: none; }
+    .slot::before { top: 0; background: linear-gradient(rgba(0,0,0,.55), transparent); }
+    .slot::after { bottom: 0; background: linear-gradient(transparent, rgba(0,0,0,.55)); }
+    .strip { position: absolute; left: 0; right: 0; top: 0; will-change: transform; }
+    .cell { height: 170px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; color: #fff; }
+    .cell .av { width: 84px; height: 84px; font-size: 2rem; border: 3px solid #fff; }
+    .cell .n { font-weight: 800; font-size: 1.35rem; text-shadow: 0 2px 4px rgba(0,0,0,.4); }
+    .result h2 { margin: 12px 0 4px; font-size: 1.9rem; color: var(--red); }
+    .pop { animation: pop .6s ease-out; }
+    @keyframes pop { 0% { transform: scale(.6); opacity: 0; } 70% { transform: scale(1.08); } 100% { transform: scale(1); opacity: 1; } }
+    .snow { position: fixed; top: -30px; font-size: 1.6rem; pointer-events: none; animation: fall linear forwards; z-index: 10; }
+    @keyframes fall { to { transform: translateY(110vh) rotate(360deg); } }
+    .tip { background: #fff8e6; border: 1px solid #f0dca8; border-radius: 12px; padding: 10px 12px; font-size: .9rem; margin-top: 14px; }
+    dialog { border: 0; border-radius: 18px; padding: 22px; max-width: 340px; width: calc(100% - 40px); text-align: center; }
+    dialog::backdrop { background: rgba(0,0,0,.45); }
+    .err { color: var(--red); font-weight: 600; }
+    .warn { background: #fdecea; border: 2px solid var(--red); }
+    .appcard { text-align: center; }
+    .appcard a { display: inline-block; margin: 6px 4px 0; padding: 9px 14px; border-radius: 12px; border: 2px solid var(--green); color: var(--green); font-weight: 700; text-decoration: none; }
+    .link { background: none; border: 0; color: var(--green); font-weight: 600; text-decoration: underline; padding: 6px 0; }
+    #notify { text-align: left; max-width: 400px; }
+    #notify label { display: block; font-size: .9rem; color: var(--muted); margin: 10px 0 4px; }
+    #notify select, #notify textarea { width: 100%; font: inherit; padding: 10px; border: 1px solid var(--line); border-radius: 10px; background: #fff; }
+    #notify textarea { min-height: 120px; resize: vertical; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="big">🎅</div>
+    <h1 id="title">Amigo invisible</h1>
+    <div class="sub" id="sub"></div>
+  </header>
+  <main id="main"><div class="card center muted">Cargando…</div></main>
+
+  <dialog id="confirm">
+    <div id="cfAv" style="display:flex;justify-content:center"></div>
+    <h2 style="margin:12px 0 6px">¿Eres <span id="cfName"></span>?</h2>
+    <p class="muted small" style="margin:0 0 16px">Elige solo tu propio nombre. Una vez elegido, ya no lo podrá coger nadie más.</p>
+    <button class="btn" id="cfYes">Sí, soy yo</button>
+    <button class="btn sec" id="cfNo">No, me he equivocado</button>
+  </dialog>
+
+  <dialog id="notify">
+    <h2 style="margin:0 0 4px;font-size:1.25rem">📨 Avisar a quien organiza</h2>
+    <div class="muted small" id="ntTo"></div>
+    <label>¿Qué ha pasado?</label>
+    <select id="ntKind">
+      <option value="cogido">Mi nombre sale como «ya elegido» y no he sido yo</option>
+      <option value="error">Me he equivocado y he elegido otro nombre</option>
+      <option value="movil">He cambiado de móvil o he borrado los datos</option>
+      <option value="otro">Otra cosa</option>
+    </select>
+    <label>¿Quién eres?</label>
+    <select id="ntFrom"></select>
+    <div id="ntWrongBox"><label>¿Qué nombre elegiste por error?</label><select id="ntWrong"></select></div>
+    <label>Mensaje (puedes cambiarlo)</label>
+    <textarea id="ntMsg" maxlength="500"></textarea>
+    <p class="err small" id="ntErr" style="margin:6px 0 0"></p>
+    <button class="btn" id="ntSend" style="margin-top:12px">Enviar aviso</button>
+    <button class="btn sec" id="ntCancel">Cancelar</button>
+  </dialog>
+<script type="module">
+import { CONFIG } from './config.js';
+
+const URL0 = (localStorage.sbUrl || CONFIG.url || '').trim().replace(/\/$/, '');
+const KEY = (localStorage.sbKey || CONFIG.key || '').trim();
+const code = (new URLSearchParams(location.search).get('c') || '').trim().toUpperCase();
+const store = 'amigo:' + code;
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const COLORS = ['#b3261e', '#2f6b52', '#3d5a80', '#9c4f7a', '#c77d2e', '#5b3fa0', '#00897b', '#8a5a44'];
+const av = (p, cls = '') => p.photo ? `<img class="av ${cls}" src="${esc(p.photo)}" alt="">`
+  : `<div class="av ${cls}" style="background:${COLORS[[...(p.name || '?')].reduce((a, c) => a + c.codePointAt(0), 0) % COLORS.length]}">${esc([...(p.name || '?')][0].toUpperCase())}</div>`;
+const fmtDate = d => d ? new Date(d + 'T12:00').toLocaleDateString('es-ES', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }) : '';
+const eur = n => (+n).toLocaleString('es-ES', { style: 'currency', currency: 'EUR', maximumFractionDigits: +n % 1 ? 2 : 0 });
+
+// Si este navegador tiene abierta la app Regalos con una cuenta, se usa (así se crea el evento en la app)
+async function accessToken() {
+  let s; try { s = JSON.parse(localStorage.sbSession || 'null'); } catch { s = null; }
+  if (!s) return null;
+  if (Date.now() < s.expires_at) return s.access_token;
+  try {
+    const r = await fetch(URL0 + '/auth/v1/token?grant_type=refresh_token', { method: 'POST', headers: { apikey: KEY, 'Content-Type': 'application/json' }, body: JSON.stringify({ refresh_token: s.refresh_token }) });
+    if (!r.ok) return null;
+    const j = await r.json();
+    localStorage.sbSession = JSON.stringify({ ...s, access_token: j.access_token, refresh_token: j.refresh_token, expires_at: Date.now() + ((j.expires_in || 3600) - 60) * 1000 });
+    return j.access_token;
+  } catch { return null; }
+}
+let logged = false;
+async function rpc(fn, args) {
+  const t = await accessToken();
+  logged = !!t;
+  const r = await fetch(URL0 + '/rest/v1/rpc/' + fn, {
+    method: 'POST',
+    headers: { apikey: KEY, 'Content-Type': 'application/json', ...(t ? { Authorization: 'Bearer ' + t } : {}) },
+    body: JSON.stringify(args),
+  });
+  const txt = await r.text();
+  if (!r.ok) { let m = txt; try { m = JSON.parse(txt).message || txt; } catch { } throw new Error(m); }
+  return txt ? JSON.parse(txt) : null;
+}
+
+const saved = () => { try { return JSON.parse(localStorage[store] || 'null'); } catch { return null; } };
+const prevStore = 'amigo-prev:' + code;
+const prevSaved = () => { try { return JSON.parse(localStorage[prevStore] || 'null'); } catch { return null; } };
+// El nombre que tenía este móvil se ha liberado: se recuerda su llave y se avisa
+function lostName(sv) {
+  localStorage[prevStore] = JSON.stringify({ person: sv.person, key: sv.key });
+  localStorage.removeItem(store);
+  const w = S.people.find(p => p.id === sv.person)?.name || '';
+  return `⚠️ El nombre <b>«${esc(w)}»</b> que elegiste en este móvil se ha liberado.<br><br>
+    <b>Si no eres ${esc(w)}</b>, lo que viste entonces <b>NO</b> es tu amigo invisible: elige ahora tu nombre de verdad.<br>
+    <span class="small muted">(Si eres ${esc(w)} y has cambiado de móvil o borrado datos, vuelve a elegirlo: te saldrá lo mismo.)</span>`;
+}
+const newKey = () => [...crypto.getRandomValues(new Uint8Array(24))].map(b => b.toString(16).padStart(2, '0')).join('');
+
+let S = null;   // datos del sorteo
+const me = () => { const s = saved(); return S.people.find(p => p.id === s?.person) || S.people.find(p => p.mine); };
+
+function header() {
+  $('#title').textContent = S.name || 'Amigo invisible';
+  document.title = '🎅 ' + (S.name || 'Amigo invisible');
+  $('#sub').innerHTML = [S.date ? '📅 ' + esc(fmtDate(S.date)) : '', S.budget ? '💶 Presupuesto: ' + esc(eur(S.budget)) : '', S.organizer ? '👤 Lo organiza: ' + esc(S.organizer) : ''].filter(Boolean).join('<br>');
+}
+let oldResult = false;   // este móvil tenía un resultado de antes de repetir el sorteo
+const fmtWhen = t => t ? new Date(t).toLocaleDateString('es-ES', { day: 'numeric', month: 'long' }) : '';
+const descCard = () => (S.round > 1 ? `<div class="card warn">⚠️ <b>Este sorteo se ha repetido${S.reset_at ? ' el ' + esc(fmtWhen(S.reset_at)) : ''}.</b> Lo que salió antes ya <b>NO vale</b>.${oldResult ? ' Lo que tenías en este móvil se ha borrado: vuelve a elegir tu nombre.' : ''}</div>` : '')
+  + (S.description ? `<div class="card desc">${esc(S.description)}</div>` : '');
+
+const GONE = '🗑️ <b>Este amigo invisible ya no existe.</b><br>Quien lo organizó lo ha borrado, así que lo que saliera en él <b>ya no vale</b>. Si te han mandado un enlace nuevo, usa ese.<br><span class="small muted">(O el enlace está mal copiado.)</span>';
+async function load() {
+  if (!code) return fatal('Falta el código del sorteo en el enlace.');
+  try { S = await rpc('ss_public', { p_code: code }); }
+  catch (e) {
+    if (/no es v[aá]lido/i.test(e.message)) return fatal(GONE);
+    return fatal('No se ha podido abrir el sorteo. Comprueba la conexión y vuelve a intentarlo.<br><span class="small muted">' + esc(e.message) + '</span>');
+  }
+  if (!S) return fatal(GONE);
+  const sv = saved();
+  if (sv && (sv.round || 1) < (S.round || 1)) { localStorage.removeItem(store); oldResult = true; }
+  header();
+  if (logged) $('#sub').insertAdjacentHTML('afterend', '<div style="margin-top:12px"><a href="./" style="color:#fff;font-size:.9rem">← Volver a la app Regalos</a></div>');
+  if (!S.drawn) return show(`${descCard()}<div class="card center">⏳ El sorteo todavía no se ha hecho.<br><span class="muted small">Vuelve a abrir el enlace más adelante.</span></div>`);
+  // ¿Sigue valiendo el nombre guardado en este móvil? (quien organiza puede haberlo liberado)
+  const sv0 = saved();
+  if (sv0?.person && sv0.key) {
+    const okKey = await rpc('ss_keyok', { p_code: code, p_person: sv0.person, p_key: sv0.key }).catch(() => true);
+    const byAccount = S.people.find(p => p.id === sv0.person)?.mine;
+    if (!okKey && !byAccount) return showPicker(lostName(sv0));
+  }
+  const m = me();
+  if (m) return showMine(m);
+  showPicker();
+}
+function fatal(html) { show(`<div class="card center"><p class="err">😕</p>${html}</div>`); }
+function show(html) { $('#main').innerHTML = html; }
+
+function showPicker(msg = '', p = null) {
+  show(`${descCard()}
+    ${msg ? `<div class="card center"><div class="err">${msg}</div><button class="link" id="ntErrBtn">📨 Avisar a quien organiza</button></div>` : ''}
+    <div class="card"><b>¿Quién eres?</b><div class="muted small" style="margin:2px 0 12px">Toca tu nombre para descubrir a quién le regalas.</div>
+    <div class="grid">${S.people.map(p => `<button class="who" data-id="${p.id}" ${p.taken ? 'disabled' : ''}>${av(p)}<span class="n">${esc(p.name)}</span>${p.taken ? '<span class="t">ya elegido</span>' : ''}</button>`).join('')}</div>
+    <div class="center small muted" style="margin-top:14px">¿Tu nombre sale como «ya elegido» y no has sido tú?<br><button class="link" id="ntBtn">📨 Avisar a quien organiza</button></div></div>${appCard()}`);
+  document.querySelectorAll('.who:not(:disabled)').forEach(b => b.onclick = () => askConfirm(S.people.find(p => p.id === b.dataset.id)));
+  $('#ntBtn').onclick = () => notifyForm('cogido');
+  if ($('#ntErrBtn')) $('#ntErrBtn').onclick = () => notifyForm('cogido', p?.id);
+}
+
+function askConfirm(p) {
+  const d = $('#confirm');
+  $('#cfAv').innerHTML = av(p, 'xl'); $('#cfName').textContent = p.name;
+  $('#cfNo').onclick = () => d.close();
+  $('#cfYes').onclick = async () => {
+    d.close();
+    const key = newKey();
+    // La llave se guarda antes de pedirla, por si se corta la conexión justo después
+    localStorage[store] = JSON.stringify({ person: p.id, key, round: S.round || 1, at: Date.now() });
+    const prev = prevSaved();
+    let res;
+    try { res = await rpc('ss_claim', { p_code: code, p_person: p.id, p_key: key, p_prev: prev && prev.person !== p.id ? prev.key : null }); localStorage.removeItem(prevStore); }
+    catch (e) {
+      try { res = await rpc('ss_reveal', { p_code: code, p_person: p.id, p_key: key }); }
+      catch {
+        localStorage.removeItem(store);
+        S = await rpc('ss_public', { p_code: code }).catch(() => S);
+        return showPicker(esc(e.message), p);
+      }
+    }
+    spin(p, res);
+  };
+  d.showModal();
+}
+
+function showMine(m) {
+  const sv = saved(), chk = S.check_at && (sv?.at || 0) < Date.parse(S.check_at);
+  show(`${descCard()}${chk ? `<div class="card warn">⚠️ <b>Se ha corregido una equivocación</b> en este sorteo (alguien eligió un nombre que no era el suyo). <b>Comprueba que tú eres ${esc(m.name)}.</b> Si no lo eres, pulsa «Avisar a quien organiza» más abajo.</div>` : ''}<div class="card center">
+    <div style="display:flex;justify-content:center">${av(m, 'xl')}</div>
+    <h2 style="margin:12px 0 4px">Hola, ${esc(m.name)} 👋</h2>
+    <p class="muted" style="margin:0 0 16px">Tu amigo invisible ya está elegido.</p>
+    <button class="btn" id="reveal">🎁 Ver a quién le regalo</button>
+    <p class="small muted" style="margin:14px 0 0">¿No eres ${esc(m.name)}? Te has equivocado de nombre:<br><button class="link" id="ntBtn">📨 Avisar a quien organiza</button></p></div>`);
+  $('#ntBtn').onclick = () => notifyForm('error', null, m.id);
+  $('#reveal').onclick = async () => {
+    $('#reveal').disabled = true; $('#reveal').textContent = 'Un momento…';
+    const s = saved();
+    try { spin(m, await rpc('ss_reveal', { p_code: code, p_person: m.id, p_key: s?.person === m.id ? s.key : null })); }
+    catch (e) {
+      S = await rpc('ss_public', { p_code: code }).catch(() => S);
+      if (!/reservado/.test(e.message)) localStorage.removeItem(store);
+      if (/reservado/.test(e.message)) showPicker(s?.person ? lostName(s) : 'Tu nombre ya no está reservado en este móvil. Vuelve a elegirlo.');
+      else { showMine(m); alert('No se ha podido: ' + e.message); }
+    }
+  };
+}
+
+// Tragaperras: pasan nombres y se para en el que te ha tocado
+function spin(m, res) {
+  const others = S.people.filter(p => p.id !== m.id);
+  const pool = others.length > 1 ? others.filter(p => p.name !== res.name) : others;
+  const seq = [];
+  for (let i = 0; i < 34; i++) seq.push(pool[Math.floor(Math.random() * pool.length)]);
+  seq.push(res);
+  show(`<div class="card center">
+    <div class="muted">${esc(m.name)}, le regalas a…</div>
+    <div class="slot"><div class="strip" id="strip">${seq.map(p => `<div class="cell">${av(p)}<span class="n">${esc(p.name)}</span></div>`).join('')}</div></div>
+    <div id="after"></div></div>`);
+  const strip = $('#strip'), H = 170;
+  strip.animate([{ transform: 'translateY(0)' }, { transform: `translateY(-${(seq.length - 1) * H}px)` }],
+    { duration: 4200, easing: 'cubic-bezier(.12,.75,.2,1)', fill: 'forwards' }).onfinish = () => result(m, res);
+}
+
+function result(m, res) {
+  show(`<div class="card center result pop">
+    <div class="muted">${esc(m.name)}, te ha tocado regalar a…</div>
+    <div style="display:flex;justify-content:center;margin-top:14px">${av(res, 'xl')}</div>
+    <h2>${esc(res.name)}</h2>
+    ${S.budget ? `<div>💶 Presupuesto: <b>${esc(eur(S.budget))}</b></div>` : ''}
+    ${S.date ? `<div class="muted small" style="margin-top:4px">📅 ${esc(fmtDate(S.date))}</div>` : ''}
+    ${res.mistake ? (res.mistake.swapped
+      ? `<div class="tip">✅ <b>Tu equivocación ya está arreglada.</b> Antes elegiste el nombre de «${esc(res.mistake.wrong)}» por error; ahora te toca regalar a <b>${esc(res.name)}</b>, que es lo mismo que viste entonces. ¡No le cuentes nada a nadie!</div>`
+      : `<div class="warn card small" style="margin-top:14px">⚠️ <b>Ojo:</b> antes elegiste por error el nombre de «${esc(res.mistake.wrong)}». <b>Lo que viste entonces NO es tu amigo invisible:</b> el tuyo es <b>${esc(res.name)}</b>. Y guarda el secreto de lo otro 🤫</div>`) : ''}
+    <div class="tip">🤫 ¡Es secreto! Si cambias de móvil o borras los datos del navegador, pide a quien organiza que libere tu nombre y vuelve a abrir este enlace: te saldrá la misma persona.</div>
+    ${logged ? '<div class="tip">🎄 Como tienes la app Regalos, se añadirá sola a tus eventos con su presupuesto.</div>' : ''}
+    <button class="btn sec" id="again" style="margin-top:16px">Volver</button>
+    <div class="small muted" style="margin-top:10px">¿Te has equivocado de nombre? <button class="link" id="ntBtn">📨 Avisar a quien organiza</button></div></div>${descCard()}${appCard()}`);
+  $('#ntBtn').onclick = () => notifyForm('error', null, m.id);
+  $('#again').onclick = () => showMine(m);
+  for (let i = 0; i < 26; i++) {
+    const f = document.createElement('div');
+    f.className = 'snow'; f.textContent = ['❄️', '🎁', '⭐', '🎄'][i % 4];
+    f.style.left = Math.random() * 100 + 'vw'; f.style.animationDuration = 2.5 + Math.random() * 2.5 + 's'; f.style.animationDelay = Math.random() * 1.2 + 's';
+    document.body.appendChild(f); setTimeout(() => f.remove(), 7000);
+  }
+}
+
+// Invitación a la app Regalos (no se enseña si ya se está dentro de la app)
+const appCard = () => window.Capacitor ? '' : `<div class="card appcard small">
+  <div style="font-size:1.6rem">🎁</div><b>¿Te gustaría organizar tus regalos?</b>
+  <div class="muted" style="margin:4px 0 6px">La app Regalos es gratis: listas de deseos, presupuesto por persona, regalos entre varios… y con ella el amigo invisible se apunta solo en tus eventos.</div>
+  ${/Android/i.test(navigator.userAgent) ? `<a href="descargas/Regalos.apk" download>📲 Instalar la app</a>` : `<a href="./">🌐 Abrir la app</a>`}
+  <a href="descargas/guia.pdf?v=20261129b" target="_blank">📘 Guía rápida</a>
+  ${/Android/i.test(navigator.userAgent) ? '<div class="muted" style="margin-top:8px">Pulsa Descargar cuando lo pregunte y luego Abrir. Si avisa de origen desconocido, Ajustes → Permitir.</div>' : '<div class="muted" style="margin-top:8px">En iPhone, para tenerla como una app: abre la dirección en Safari → botón Compartir → «Añadir a pantalla de inicio».</div>'}
+  <div style="margin-top:10px;padding-top:10px;border-top:1px solid var(--line)">
+    <div class="muted">${/Android/i.test(navigator.userAgent) ? 'También puedes usarla sin instalar nada, desde el navegador (y en el ordenador o el iPhone):' : 'Funciona desde el navegador, sin instalar nada. La dirección es:'}</div>
+    <div style="font-weight:700;font-size:1.05rem;margin:4px 0;word-break:break-all">${esc(location.host)}</div>
+    <button class="link" type="button" onclick="navigator.clipboard?.writeText(location.origin + '/').then(() => { this.textContent = '✔ Copiada'; }).catch(() => {})">📋 Copiar la dirección</button>
+  </div>
+</div>`;
+
+// 📨 Aviso a quien organiza: mensaje ya escrito según el caso (se puede cambiar) y quién lo manda
+function notifyForm(kind = 'cogido', fromId = null, wrongId = null) {
+  const d = $('#notify'), people = S.people;
+  const opts = (sel, none) => `<option value="">${none}</option>` + people.map(p => `<option value="${p.id}" ${p.id === sel ? 'selected' : ''}>${esc(p.name)}</option>`).join('');
+  $('#ntTo').textContent = S.organizer ? `Le llegará a ${S.organizer} en su app.` : 'Le llegará en su app.';
+  $('#ntKind').value = kind;
+  $('#ntFrom').innerHTML = opts(fromId, '— Elige tu nombre —');
+  $('#ntWrong').innerHTML = opts(wrongId, '— Elige —');
+  $('#ntErr').textContent = '';
+  let touched = false;
+  const nm = id => people.find(p => p.id === id)?.name || '';
+  const write = () => {
+    const k = $('#ntKind').value, me = nm($('#ntFrom').value) || '…', wrong = nm($('#ntWrong').value) || '…';
+    $('#ntWrongBox').hidden = k !== 'error';
+    if (touched) return;
+    const hi = `Hola${S.organizer ? ' ' + S.organizer : ''}, soy ${me}. `;
+    $('#ntMsg').value = hi + ({
+      cogido: `Mi nombre sale como «ya elegido» en el amigo invisible y no he sido yo. ¿Puedes liberarlo para que pueda entrar? ¡Gracias!`,
+      error: `Me he equivocado al elegir en el amigo invisible: elegí «${wrong}», pero yo soy ${me}. ¿Puedes liberar el nombre de ${wrong}? ¡Gracias!`,
+      movil: `He cambiado de móvil (o he borrado los datos) y no puedo volver a ver mi amigo invisible. ¿Puedes liberar mi nombre? ¡Gracias!`,
+      otro: '',
+    })[k];
+  };
+  $('#ntMsg').oninput = () => { touched = true; };
+  $('#ntKind').onchange = $('#ntFrom').onchange = $('#ntWrong').onchange = write;
+  write();
+  $('#ntCancel').onclick = () => d.close();
+  $('#ntSend').disabled = false; $('#ntSend').textContent = 'Enviar aviso';
+  $('#ntSend').onclick = async () => {
+    const k = $('#ntKind').value, from = $('#ntFrom').value || null, wrong = $('#ntWrong').value || null, msg = $('#ntMsg').value.trim();
+    if (!from) return $('#ntErr').textContent = 'Elige quién eres, para que sepa quién lo manda.';
+    if (k === 'error' && !wrong) return $('#ntErr').textContent = 'Elige qué nombre elegiste por error.';
+    if (!msg) return $('#ntErr').textContent = 'Escribe el mensaje.';
+    $('#ntSend').disabled = true; $('#ntSend').textContent = 'Enviando…';
+    try {
+      await rpc('ss_notify', { p_code: code, p_from: from, p_about: k === 'error' ? wrong : (k === 'otro' ? null : from), p_kind: k, p_msg: msg });
+      d.close();
+      show(`<div class="card center"><p style="font-size:2.4rem;margin:0">📨</p><h2 style="margin:6px 0">Aviso enviado</h2>
+        <p class="muted">${S.organizer ? esc(S.organizer) + ' lo verá' : 'Quien organiza lo verá'} en su app. Cuando lo arregle, vuelve a abrir este enlace.</p>
+        <button class="btn sec" id="ntBack">Volver</button></div>`);
+      $('#ntBack').onclick = () => load();
+    } catch (e) {
+      $('#ntErr').textContent = /no existe|function/i.test(e.message) ? 'Todavía no se pueden mandar avisos (falta actualizar el servidor). Avisa por WhatsApp.' : e.message;
+      $('#ntSend').disabled = false; $('#ntSend').textContent = 'Enviar aviso';
+    }
+  };
+  d.showModal();
+}
+
+load();
+</script>
+</body>
+</html>

@@ -1,0 +1,8 @@
+[{
+  "relation": ["delegate_permission/common.handle_all_urls"],
+  "target": {
+    "namespace": "android_app",
+    "package_name": "es.anuska.regalos",
+    "sha256_cert_fingerprints": ["61:2C:87:82:CF:42:D8:46:4E:9A:E9:CA:F0:DC:16:1B:55:83:A0:E1:43:D8:52:2B:BF:EC:4D:EB:36:E3:EC:75"]
+  }
+}]

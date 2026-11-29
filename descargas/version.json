@@ -1,0 +1,56 @@
+{
+  "versionCode": 17,
+  "versionName": "2.6",
+  "changes": [
+    {
+      "code": 17,
+      "name": "2.6",
+      "items": [
+        "Nueva dirección de la app (regalos-anuska.github.io): ya no se queda sin cargar durante los partidos de fútbol"
+      ]
+    },
+    {
+      "code": 16,
+      "name": "2.5",
+      "items": [
+        "«📤 Invitar a alguien» manda una imagen con lo mejor de la app y los enlaces para descargarla"
+      ]
+    },
+    {
+      "code": 15,
+      "name": "2.4",
+      "items": [
+        "El botón «📋 Pegar» funciona a la primera (enlaces de Google Maps y fotos copiadas)"
+      ]
+    },
+    {
+      "code": 14,
+      "name": "2.3",
+      "items": [
+        "«Buscar por la foto» abre directamente Google Lens",
+        "«📍 Estoy aquí» para guardar dónde está la tienda"
+      ]
+    },
+    {
+      "code": 13,
+      "name": "2.2",
+      "items": [
+        "Buscar por la foto (compartir la foto con Google Lens)"
+      ]
+    },
+    {
+      "code": 12,
+      "name": "2.1",
+      "items": [
+        "Si la web no contesta, abre la copia guardada en vez de quedarse cargando"
+      ]
+    },
+    {
+      "code": 11,
+      "name": "2.0",
+      "items": [
+        "Entrar con Google"
+      ]
+    }
+  ]
+}
