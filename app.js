@@ -2595,7 +2595,7 @@ function viewAjustes() {
   </div>`}
   <label class="check" style="margin:18px 4px 6px"><input type="checkbox" data-act="toggle-log" ${localStorage.showLog ? 'checked' : ''}> <span class="small">🔧 Mostrar el registro (para buscar fallos)</span></label>
   ${localStorage.showLog ? `<div class="card small" style="white-space:pre-wrap;word-break:break-word;font-family:monospace">${esc(JSON.parse(localStorage.diag || '[]').join('\n')) || 'Vacío'}</div>` : ''}
-  <p class="muted small" style="text-align:center;margin-top:20px">Regalos de Navidad · versión 80</p>`;
+  <p class="muted small" style="text-align:center;margin-top:20px">Regalos de Navidad · versión 81</p>`;
 }
 
 // ---------- Hoja (formularios) ----------
@@ -2993,7 +2993,9 @@ const nativeGet = (url, responseType = 'text') => nativeCall('CapacitorHttp', 'r
 async function readerGet(url, responseType = 'text') {
   const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), 15000);
   try {
-    const r = await fetch(READER + '/?url=' + encodeURIComponent(url), { signal: ctl.signal });
+    // (función de Supabase: lleva la clave pública; el lector antiguo de Cloudflare no la necesitaba)
+    const sb = READER.includes('.supabase.co') ? { headers: { apikey: CONFIG.key } } : {};
+    const r = await fetch(READER + '?url=' + encodeURIComponent(url), { signal: ctl.signal, ...sb });
     if (!r.ok) throw new Error('lector de tiendas: ' + r.status);
     const final = r.headers.get('X-Final-Url') || url;
     if (responseType === 'blob') { const b = await r.blob(); return { data: await blobToDataURL(b), url: final, headers: { 'Content-Type': b.type } }; }

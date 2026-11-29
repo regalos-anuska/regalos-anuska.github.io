@@ -4,6 +4,6 @@
 export const CONFIG = {
   url: 'https://oidjjinttcxhrqwrrbdh.supabase.co',   // ejemplo: 'https://abcdefgh.supabase.co'
   key: 'sb_publishable_OwdmkbOiymSGVkCKE-TzxQ_UWZpfBTc',   // la clave "publishable" o "anon public"
-  // Dirección del «lector de tiendas» (lector-tiendas-worker.js, ver GUIA.md). Vacía = solo lee tiendas la app Android
-  reader: 'https://lector-tiendas.anuskaeg.workers.dev',
+  // Dirección del «lector de tiendas» (función de Supabase, lector-tiendas-supabase.ts). Vacía = solo lee tiendas la app Android
+  reader: 'https://oidjjinttcxhrqwrrbdh.supabase.co/functions/v1/lector-tiendas',
 };

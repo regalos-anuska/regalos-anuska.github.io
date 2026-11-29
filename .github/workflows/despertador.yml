@@ -1,0 +1,15 @@
+# «Despertador» de reserva para Supabase (el principal está en Cloudflare Workers, despertador-worker.js).
+# Supabase gratis se pausa si pasa 7 días sin uso; esto le hace una pequeña consulta cada día.
+# Ojo: GitHub desactiva las tareas programadas si el repositorio pasa 60 días sin cambios (avisa por correo).
+name: Despertador de Supabase
+on:
+  schedule:
+    - cron: '17 7 * * *'   # cada día a las 7:17 (hora UTC)
+  workflow_dispatch: {}    # también se puede lanzar a mano (pestaña Actions → Run workflow)
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Avisar a Supabase
+        run: |
+          curl -fsS -X POST 'https://oidjjinttcxhrqwrrbdh.supabase.co/rest/v1/rpc/ping'             -H 'apikey: sb_publishable_OwdmkbOiymSGVkCKE-TzxQ_UWZpfBTc'             -H 'Content-Type: application/json' -d '{}'
