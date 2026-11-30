@@ -1,6 +1,6 @@
 // "Service worker": permite que la app funcione sin conexión
 // y que reciba fotos/enlaces compartidos desde WhatsApp u otras apps.
-const CACHE = 'regalos-v85';
+const CACHE = 'regalos-v86';
 const FILES = ['./', 'index.html', 'amigo.html', 'styles.css', 'app.js', 'db.js', 'config.js', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png'];
 
 self.addEventListener('install', e => {

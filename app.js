@@ -323,6 +323,8 @@ function viewPersonas() {
   <div class="btn-row">${contactsBtn}</div>`;
 }
 
+// Corazones del deseo de su lista del que sale el regalo (versión 86): se leen del deseo, así se ven los cambios al momento
+const wishHearts = g => { const w = g.fromWish && db.items.get(g.fromWish.wishId); return w && !w.deleted && +w.stars ? '♥︎'.repeat(+w.stars) : ''; };
 function giftRow(g, showPerson = true, showEvent = true) {
   const st = statusOf(g.status);
   const p = person(g.personId);
@@ -341,7 +343,7 @@ function giftRow(g, showPerson = true, showEvent = true) {
         ${hasShop(g) ? `<button type="button" class="chip" data-act="map" data-id="${g.id}" title="Ver en Google Maps">${shopTxt(g)}${(g.shop || '').trim() ? ' ' + mapTag : ''}</button>` : ''}
         ${g.links?.length ? `<span class="chip">🔗 ${g.links.length}</span>` : ''}
         ${g.fromWish?.gone ? '<span class="chip" title="Ya no está en la lista de deseos de donde lo sacaste">⚠️ ya no está en su lista</span>' : ''}
-        ${g.fromWish && !g.fromWish.gone ? '<span class="chip" title="Está en su lista de deseos">⭐ De su lista</span>' : ''}
+        ${g.fromWish && !g.fromWish.gone ? `<span class="chip" title="Está en su lista de deseos${wishHearts(g) ? ' (cuánto lo desea)' : ''}">⭐ De su lista${wishHearts(g) ? ` <span class="hearts">${wishHearts(g)}</span>` : ''}</span>` : ''}
       </div>
     </div>
   </div>`;
@@ -963,8 +965,9 @@ function newPasswordForm(fromEmail) {
 
 // 🎁 Novedades: se enseñan una vez al abrir cuando hay algo nuevo desde la última vez (localStorage.newsSeen).
 // Al cambiar la app con algo que se note, añadir una entrada arriba con el número de versión nuevo.
-const WEB_V = 85;
+const WEB_V = 86;
 const NEWS = [
+  [86, ['♥ Los regalos que salen de la lista de deseos de alguien muestran también sus corazones (cuánto lo desea), junto a «⭐ De su lista».']],
   [85, ['🕵️ Lo que recoges tú de cada persona (de WhatsApp o enlaces) ahora se llama «Pistas», para no confundirlo con la lista de deseos que te comparte esa persona.', '⭐ Al pasar algo de su lista de deseos, si ya tenías ese regalo apuntado, te pregunta si es el mismo y los une en vez de repetirlo. En un regalo ya hecho puedes elegir «⭐ Es de su lista de deseos». Los regalos unidos llevan la etiqueta «⭐ De su lista».', '♥ Cuánto deseas algo ahora se marca con corazones en vez de estrellas: la ⭐ queda solo para las listas.']],
   [84, ['⏸ En «Mis deseos» puedes pausar un deseo (botón «⏸ Pausar»): nadie más lo ve hasta que lo actives, sin tener que borrarlo. Los pausados van en un apartado al final.']],
   [82, ['🎁 La app ahora se llama Mi Regalario y tiene dirección nueva: miregalario.web.app (la anterior dejaba de funcionar durante los partidos de fútbol).']],
@@ -2661,7 +2664,7 @@ function viewAjustes() {
   </div>`}
   <label class="check" style="margin:18px 4px 6px"><input type="checkbox" data-act="toggle-log" ${localStorage.showLog ? 'checked' : ''}> <span class="small">🔧 Mostrar el registro (para buscar fallos)</span></label>
   ${localStorage.showLog ? `<div class="card small" style="white-space:pre-wrap;word-break:break-word;font-family:monospace">${esc(JSON.parse(localStorage.diag || '[]').join('\n')) || 'Vacío'}</div>` : ''}
-  <p class="muted small" style="text-align:center;margin-top:20px">Mi Regalario · versión 85</p>`;
+  <p class="muted small" style="text-align:center;margin-top:20px">Mi Regalario · versión 86</p>`;
 }
 
 // ---------- Hoja (formularios) ----------
@@ -3537,7 +3540,7 @@ ${shopField(g)}
         const pid = pSel?.value || g.personId, fw = g.fromWish, w = fw && db.items.get(fw.wishId);
         if (g.groupId || !pid || !listsOfPerson(pid).length) { fwRow.innerHTML = ''; return; }
         fwRow.innerHTML = w && !w.deleted
-          ? `⭐ De su lista de deseos: <b>${esc(myWishLabel(w))}</b> <button type="button" class="btn small secondary" id="fwPick">Cambiar</button> <button type="button" class="btn small secondary" id="fwOff">Quitar</button>`
+          ? `⭐ De su lista de deseos: <b>${esc(myWishLabel(w))}</b>${+w.stars ? ` <span class="hearts">${'♥︎'.repeat(+w.stars)}</span>` : ''} <button type="button" class="btn small secondary" id="fwPick">Cambiar</button> <button type="button" class="btn small secondary" id="fwOff">Quitar</button>`
           : `<button type="button" class="btn small secondary" id="fwPick">⭐ Es de su lista de deseos</button>`;
         fwRow.querySelector('#fwPick').onclick = async () => { const w2 = await pickWishFor(pid); if (w2) { g.fromWish = { listId: w2.listId, wishId: w2.id }; showFw(); } };
         fwRow.querySelector('#fwOff')?.addEventListener('click', () => { delete g.fromWish; showFw(); });
