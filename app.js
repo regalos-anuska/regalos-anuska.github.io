@@ -841,7 +841,7 @@ function startShare(pid, evId) {
       await db.save({ id: await uuidFrom('glink:' + gid), kind: 'glink', groupId: gid, personId: pid, eventId: evId });
       for (const id of fd.getAll('g')) {
         const { personId, eventId, ...rest } = db.items.get(id);
-        await db.save({ ...rest, groupId: gid, payer: db.userId(), giver: 'Yo', reimbursed: false });
+        await db.save({ ...rest, groupId: gid, payer: isIdea(rest) ? null : db.userId(), giver: 'Yo', reimbursed: false });
       }
       await refreshGroups();
       showGroup(gid);
@@ -965,8 +965,9 @@ function newPasswordForm(fromEmail) {
 
 // 🎁 Novedades: se enseñan una vez al abrir cuando hay algo nuevo desde la última vez (localStorage.newsSeen).
 // Al cambiar la app con algo que se note, añadir una entrada arriba con el número de versión nuevo.
-const WEB_V = 86;
+const WEB_V = 87;
 const NEWS = [
+  [87, ['🤝 En los regalos compartidos que aún son idea ya no hay que decir quién lo pagó: se pregunta al pasarlo a comprado.']],
   [86, ['♥ Los regalos que salen de la lista de deseos de alguien muestran también sus corazones (cuánto lo desea), junto a «⭐ De su lista».']],
   [85, ['🕵️ Lo que recoges tú de cada persona (de WhatsApp o enlaces) ahora se llama «Pistas», para no confundirlo con la lista de deseos que te comparte esa persona.', '⭐ Al pasar algo de su lista de deseos, si ya tenías ese regalo apuntado, te pregunta si es el mismo y los une en vez de repetirlo. En un regalo ya hecho puedes elegir «⭐ Es de su lista de deseos». Los regalos unidos llevan la etiqueta «⭐ De su lista».', '♥ Cuánto deseas algo ahora se marca con corazones en vez de estrellas: la ⭐ queda solo para las listas.']],
   [84, ['⏸ En «Mis deseos» puedes pausar un deseo (botón «⏸ Pausar»): nadie más lo ve hasta que lo actives, sin tener que borrarlo. Los pausados van en un apartado al final.']],
@@ -2664,7 +2665,7 @@ function viewAjustes() {
   </div>`}
   <label class="check" style="margin:18px 4px 6px"><input type="checkbox" data-act="toggle-log" ${localStorage.showLog ? 'checked' : ''}> <span class="small">🔧 Mostrar el registro (para buscar fallos)</span></label>
   ${localStorage.showLog ? `<div class="card small" style="white-space:pre-wrap;word-break:break-word;font-family:monospace">${esc(JSON.parse(localStorage.diag || '[]').join('\n')) || 'Vacío'}</div>` : ''}
-  <p class="muted small" style="text-align:center;margin-top:20px">Mi Regalario · versión 86</p>`;
+  <p class="muted small" style="text-align:center;margin-top:20px">Mi Regalario · versión 87</p>`;
 }
 
 // ---------- Hoja (formularios) ----------
@@ -3572,7 +3573,9 @@ ${shopField(g)}
         shareRow.hidden = !l;
         if (l) form.querySelector('#shareTxt').textContent = `🤝 Compartirlo con el grupo (${members(l.groupId).filter(m => m.user_id !== db.userId()).map(m => m.name).join(', ') || 'nadie más todavía'})`;
         const gid = curGroup();
-        payerRow.hidden = !gid; giverRow.hidden = !!gid;
+        // Quién lo pagó: solo cuando ya está comprado (en una idea aún no ha pagado nadie; versión 87)
+        const idea = (form.querySelector('[name="status"]:checked')?.value || 'idea') === 'idea';
+        payerRow.hidden = !gid || idea; giverRow.hidden = !!gid;
         if (gid) {
           reimbRow0.hidden = true;
           const cur = form.payer.value || g.payer || db.userId();
@@ -3582,6 +3585,7 @@ ${shopField(g)}
       };
       if (g.groupId) { form.personId.disabled = true; sel.disabled = true; }
       form.personId.addEventListener('change', updShare); sel.addEventListener('change', updShare); form.shared.addEventListener('change', updShare);
+      form.querySelectorAll('[name="status"]').forEach(r => r.addEventListener('change', updShare));
       setTimeout(updShare);
       form.querySelector('.photo-pick').insertAdjacentHTML('afterend', '<p class="muted small" id="linkInfo" hidden style="margin:-4px 0 12px"></p>');
       // Dibujo genérico (dinero, experiencias…), con sugerencias según el nombre del regalo
@@ -3645,7 +3649,7 @@ ${shopField(g)}
         ...pr,
         status,
         eventId,
-        ...(groupId ? { groupId, payer: fd.get('payer') || g.payer || db.userId(), _map: ['personId', 'eventId'] } : {}),
+        ...(groupId ? { groupId, payer: status === 'idea' ? null : (fd.get('payer') || g.payer || db.userId()), _map: ['personId', 'eventId'] } : {}),
         giver: giverVal,
         reimbursed: !isMine({ giver: giverVal }) && fd.get('reimbursed') === 'on',
         links: fd.getAll('link').map(s => s.trim()).filter(Boolean),
@@ -4424,8 +4428,10 @@ document.addEventListener('click', async e => {
         pr = await askBoughtPrice(g);
         if (!pr) break;
       }
-      await db.save({ ...db.items.get(id), ...pr, status: next[0] });
-      toast(`${g.title}: ${next[2]} ${next[1]}`);
+      // Compartido que deja de ser idea sin saber quién lo pagó: se pone quien lo marca (se puede cambiar en el regalo)
+      const payer = g.groupId && next[0] !== 'idea' && !g.payer ? { payer: db.userId() } : {};
+      await db.save({ ...db.items.get(id), ...pr, ...payer, status: next[0] });
+      toast(`${g.title}: ${next[2]} ${next[1]}${payer.payer && nMembers(g.groupId) > 1 ? '. Lo has pagado tú; si no, cámbialo en el regalo' : ''}`, payer.payer ? 4500 : undefined);
       offerUnmark(db.items.get(id));
       break;
     }
