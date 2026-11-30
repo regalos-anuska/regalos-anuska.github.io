@@ -465,7 +465,7 @@ async function addWishes(personId, list) {
 
 // Igual, para Mis deseos
 async function addMyWishes(list) {
-  const have = new Set(myWishes().filter(w => w.url).map(w => normLink(w.url)));
+  const have = new Set(allMyWishes().filter(w => w.url).map(w => normLink(w.url)));
   let n = 0;
   for (const it of list) {
     if (it.url) { const k = normLink(it.url); if (have.has(k)) continue; have.add(k); }
@@ -949,8 +949,9 @@ function newPasswordForm(fromEmail) {
 
 // 🎁 Novedades: se enseñan una vez al abrir cuando hay algo nuevo desde la última vez (localStorage.newsSeen).
 // Al cambiar la app con algo que se note, añadir una entrada arriba con el número de versión nuevo.
-const WEB_V = 82;
+const WEB_V = 84;
 const NEWS = [
+  [84, ['⏸ En «Mis deseos» puedes pausar un deseo (botón «⏸ Pausar»): nadie más lo ve hasta que lo actives, sin tener que borrarlo. Los pausados van en un apartado al final.']],
   [82, ['🎁 La app ahora se llama Mi Regalario y tiene dirección nueva: miregalario.web.app (la anterior dejaba de funcionar durante los partidos de fútbol).']],
   [77, ['📤 «Invitar a alguien» (en Ajustes) manda una imagen con lo mejor de la app y, debajo, los enlaces para descargarla.']],
   [71, ['📋 La ubicación de la tienda también se puede guardar sin estar allí: pegando el enlace de Google Maps o buscándola por su nombre.',
@@ -1212,7 +1213,15 @@ let listInfo = (() => { try { return JSON.parse(localStorage.listInfo || '{}'); 
 const byNew = (a, b) => (b.created_at || '').localeCompare(a.created_at || '');
 const myListId = () => listInfo.mine?.id || localStorage.myListId || '';
 const isMyWish = w => !w.listId || w.listId === myListId();
-const myWishes = () => db.list('mywish').filter(isMyWish).sort(byNew);
+// Pausados (versión 84): paused = true y listId vacío, así el servidor no los manda a quien sigue la lista (pausedList = la lista para volver)
+const allMyWishes = () => db.list('mywish').filter(isMyWish).sort(byNew);
+const myWishes = () => allMyWishes().filter(w => !w.paused);
+const myPaused = () => allMyWishes().filter(w => w.paused);
+async function pauseWish(w, on) {
+  if (on) await db.save({ ...w, paused: true, pausedList: w.listId || '', listId: '' });
+  else { const { pausedList, ...rest } = w; await db.save({ ...rest, paused: false, listId: pausedList || myListId() }); }
+  toast(on ? '⏸ Pausado: ya no lo ve nadie. Está al final de tu lista.' : '▶ Activado: vuelve a estar en tu lista para todos', 4000);
+}
 const followedLists = () => Object.values(listInfo.lists || {}).sort((a, b) => (a.owner_name || '').localeCompare(b.owner_name || '', 'es'));
 const listWishes = lid => db.list('mywish').filter(w => w.listId === lid).sort(byNew);
 const markOf = wid => listInfo.marks?.[wid];
@@ -1260,6 +1269,12 @@ async function refreshLists() {
     const pulled = JSON.parse(localStorage.pulledLists || '[]').filter(id => keep.has(id));
     for (const id of Object.keys(info.lists)) if (!pulled.includes(id)) { await db.pullList(id); pulled.push(id); }
     localStorage.pulledLists = JSON.stringify(pulled);
+    // Deseos que la dueña ha pausado: el servidor ya no los manda; se olvidan aquí (vuelven si los activa)
+    for (const id of Object.keys(info.lists)) {
+      const have = new Set((await db.api('items?select=id&list_id=eq.' + encodeURIComponent(id))).map(r => r.id));
+      const hid = listWishes(id).filter(w => !w.deleted && !have.has(w.id)).map(w => w.id);
+      if (hid.length) await db.forget(hid);
+    }
     // Listas que ya no veo: se olvidan sus deseos en este dispositivo
     const gone = [...db.items.values()].filter(i => i.kind === 'mywish' && i.listId && !keep.has(i.listId)).map(i => i.id);
     if (gone.length) await db.forget(gone);
@@ -1320,7 +1335,7 @@ function viewListas() {
 }
 
 function viewMyList() {
-  const ws = myWishes(), fs = listInfo.followers || [];
+  const ws = myWishes(), ps = myPaused(), fs = listInfo.followers || [];
   return `<div class="card">
     <div class="muted small">Ve apuntando lo que te gustaría que te regalaran, en cualquier momento del año. No cuenta en ningún presupuesto.</div>
     <div class="small" style="margin-top:6px">${fs.length ? '👀 La ven: <b>' + esc(fs.map(f => f.name || '¿?').join(', ')) + '</b>' : '<span class="muted">Todavía no la has compartido con nadie.</span>'}</div>
@@ -1328,7 +1343,10 @@ function viewMyList() {
   </div>
   <button class="btn secondary small" data-act="paste-chat" data-id="__me" style="margin-bottom:8px">📋 Pegar mensajes de WhatsApp</button>
     <button class="btn secondary small" data-act="chat-file" data-id="__me" style="margin-bottom:8px">📂 Abrir chat exportado</button>
-  ${ws.map(w => myWishRow(w)).join('') || '<div class="empty">Aún no hay nada.<br>Pulsa <b style="display:inline;font-size:1rem">+</b> para añadir un deseo.</div>'}`;
+  ${ws.map(w => myWishRow(w, `<button class="btn small secondary" data-act="wish-pause" data-id="${w.id}" title="Pausar: que nadie lo vea por ahora">⏸ Pausar</button>`)).join('') || '<div class="empty">Aún no hay nada.<br>Pulsa <b style="display:inline;font-size:1rem">+</b> para añadir un deseo.</div>'}
+  ${ps.length ? `<h2>⏸ Pausados (${ps.length})</h2>
+    <p class="muted small" style="margin:-4px 4px 8px">Nadie más los ve, así que nadie te los regalará. Actívalos cuando te decidas.</p>
+    <div class="paused">${ps.map(w => myWishRow(w, `<button class="btn small" data-act="wish-unpause" data-id="${w.id}">▶ Activar</button>`)).join('')}</div>` : ''}`;
 }
 
 function viewOtherList(l) {
@@ -1368,7 +1386,8 @@ ${shopField(w)}
       <div class="field"><span>¿Cuánto lo deseas?</span><div class="stars big" id="wStars">${[1, 2, 3, 4, 5].map(k => `<button type="button" class="${k <= (+w.stars || 0) ? 'on' : ''}" data-k="${k}">★</button>`).join('')}</div></div>
       ${priceField(w, 'Precio aproximado (€)')}
       <label class="field"><span>Notas (talla, color, modelo…)</span><textarea name="note">${esc(w.note || '')}</textarea></label>
-      ${w.id ? '<button type="button" class="btn danger" id="delW" style="width:100%;margin-top:10px">Quitar de mi lista</button>' : ''}`,
+      ${w.id ? `<button type="button" class="btn secondary" id="pauseW" style="width:100%;margin-top:10px">${w.paused ? '▶ Activar (que vuelvan a verlo)' : '⏸ Pausar (que nadie lo vea por ahora)'}</button>
+      <button type="button" class="btn danger" id="delW" style="width:100%;margin-top:10px">Quitar de mi lista</button>` : ''}`,
     onOpen: form => {
       const show = bindPhoto(form, st, 800, '⭐');
       bindPrice(form); bindShopLoc(form, st);
@@ -1388,6 +1407,7 @@ ${shopField(w)}
         if (e.target.closest('.rm-link')) { const r = e.target.closest('.link-row'); if (links.children.length > 1) r.remove(); else r.querySelector('input').value = ''; }
       });
       if (!w.id && w.url && !st.photo) fillFromLink(form, st, show, w.url);
+      form.querySelector('#pauseW')?.addEventListener('click', async () => { await pauseWish(db.items.get(w.id) || w, !w.paused); closeSheet(); });
       form.querySelector('#delW')?.addEventListener('click', async () => {
         if (!confirm(`¿Quitar «${myWishLabel(w)}» de tu lista? Dejará de verse para todos.
 
@@ -1399,7 +1419,7 @@ Si alguien ya lo tenía apuntado, se le avisará.`)) return;
       const title = fd.get('title').trim(), links = fd.getAll('link').map(x => x.trim()).filter(Boolean), url = links[0] || '';
       if (!title && !url) throw new Error('Escribe qué te gustaría (o pega un enlace).');
       await db.save({
-        ...w, kind: 'mywish', listId: w.listId || myListId(), title, url, links,
+        ...w, kind: 'mywish', listId: w.paused ? '' : (w.listId || myListId()), title, url, links,
         ...parsePrice(priceInput(fd)), stars: st.stars || 0, note: fd.get('note').trim(), shop: (fd.get('shop') || '').trim(), shopLoc: st.loc || null, image: st.photo,
         // En el móvil el formulario ya ha leído la tienda; si se guarda en el PC, el móvil lo intentará luego
         ...(st.photo || !url ? { previewTried: true } : tried(false)),
@@ -1519,7 +1539,7 @@ async function createMyList(name) {
   });
   listInfo = { ...listInfo, mine: l, followers: [] };
   localStorage.myListId = l.id; localStorage.listInfo = JSON.stringify(listInfo);
-  for (const w of db.list('mywish').filter(w => !w.listId)) await db.save({ ...w, listId: l.id });
+  for (const w of db.list('mywish').filter(w => !w.listId)) await db.save(w.paused ? { ...w, pausedList: l.id } : { ...w, listId: l.id });
 }
 
 async function shareMyList() {
@@ -2597,7 +2617,7 @@ function viewAjustes() {
   </div>`}
   <label class="check" style="margin:18px 4px 6px"><input type="checkbox" data-act="toggle-log" ${localStorage.showLog ? 'checked' : ''}> <span class="small">🔧 Mostrar el registro (para buscar fallos)</span></label>
   ${localStorage.showLog ? `<div class="card small" style="white-space:pre-wrap;word-break:break-word;font-family:monospace">${esc(JSON.parse(localStorage.diag || '[]').join('\n')) || 'Vacío'}</div>` : ''}
-  <p class="muted small" style="text-align:center;margin-top:20px">Mi Regalario · versión 83</p>`;
+  <p class="muted small" style="text-align:center;margin-top:20px">Mi Regalario · versión 84</p>`;
 }
 
 // ---------- Hoja (formularios) ----------
@@ -4472,6 +4492,8 @@ document.addEventListener('click', async e => {
     case 'link-list': linkListForm(id); break;
     case 'wish-idea': wishToIdea(id); break;
     case 'wish-mark': askMark(db.items.get(id)); break;
+    case 'wish-pause': await pauseWish(db.items.get(id), true); break;
+    case 'wish-unpause': await pauseWish(db.items.get(id), false); break;
     case 'wish-unmark': if (await markWish(db.items.get(id), false)) toast('Vuelve a estar en la lista para todos'); break;
     case 'reset-list':
       if (!listInfo.mine) { toast('Todavía no has compartido tu lista: nadie ha podido quitar nada.', 3500); break; }

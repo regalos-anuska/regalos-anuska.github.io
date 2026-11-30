@@ -218,3 +218,4 @@ dialog.icon-dialog { border: 0; padding: 0; margin: 0; width: 100%; max-width: 1
 /* Ventanita para preguntar el precio al comprar */
 .mini-dialog { border:0; border-radius:16px; padding:18px; width:min(90vw,380px); box-shadow:0 10px 40px rgba(0,0,0,.25); }
 .mini-dialog::backdrop { background:rgba(0,0,0,.4); }
+.paused .card .thumb, .paused .card .grow { opacity: .55; }
