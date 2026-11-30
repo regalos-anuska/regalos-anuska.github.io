@@ -215,7 +215,7 @@ window.addEventListener('popstate', e => {
 
 // ---------- Pintado ----------
 function render() {
-  const titles = { personas: 'Personas', eventos: 'Eventos', regalos: 'Regalos', listas: 'Listas', cuentas: 'Cuentas y encargos', ajustes: 'Ajustes' };
+  const titles = { personas: 'A quién regalo', eventos: 'Eventos', regalos: 'Regalos', listas: 'Listas', cuentas: 'Cuentas y encargos', ajustes: 'Ajustes' };
   const p = ui.view === 'persona' ? person(ui.personId) : null;
   const ev = ui.view === 'evento' ? eventOf(ui.personId) : null;
   if (ui.view === 'persona' && !p) ui.view = 'personas';
@@ -231,15 +231,15 @@ function render() {
   const tab = { persona: 'personas', evento: 'eventos', lista: 'listas', amigo: 'eventos' }[ui.view] || ui.view;
   document.querySelectorAll('[data-nav]').forEach(b => b.classList.toggle('active', b.dataset.nav === tab));
   const v = $('#view');
-  if (ui.view === 'personas') v.innerHTML = movedCard() + noAccountCard() + viewPersonas();
-  else if (ui.view === 'persona') v.innerHTML = viewPersona(p);
-  else if (ui.view === 'eventos') { v.innerHTML = viewEventos() + amigoSection(); setTimeout(() => refreshAmigo(), 0); }
+  if (ui.view === 'personas') v.innerHTML = movedCard() + noAccountCard() + (people().length ? tipCard('personas') : '') + viewPersonas();
+  else if (ui.view === 'persona') v.innerHTML = tipCard('persona') + viewPersona(p);
+  else if (ui.view === 'eventos') { v.innerHTML = tipCard('eventos') + viewEventos() + amigoSection(); setTimeout(() => refreshAmigo(), 0); }
   else if (ui.view === 'amigo') { v.innerHTML = viewAmigo(ss); setTimeout(() => refreshAmigo(), 0); }
   else if (ui.view === 'evento') v.innerHTML = viewEvento(ev);
-  else if (ui.view === 'regalos') { v.innerHTML = viewRegalos(); renderGiftList(); }
-  else if (ui.view === 'listas') v.innerHTML = viewListas();
+  else if (ui.view === 'regalos') { v.innerHTML = tipCard('regalos') + viewRegalos(); renderGiftList(); }
+  else if (ui.view === 'listas') v.innerHTML = tipCard('listas') + viewListas();
   else if (ui.view === 'lista') { v.innerHTML = lst === 'me' ? viewMyList() : viewOtherList(lst); if (lst !== 'me') paintListHighlights(); }
-  else if (ui.view === 'cuentas') v.innerHTML = viewCuentas();
+  else if (ui.view === 'cuentas') v.innerHTML = tipCard('cuentas') + viewCuentas();
   else if (ui.view === 'ajustes') v.innerHTML = viewAjustes();
   renderSyncDot();
   renderBell();
@@ -267,6 +267,54 @@ const noAccountCard = () => db.getSession() ? '' : `<div class="card" style="bor
   <div class="btn-row"><button class="btn small" data-act="welcome">Crear cuenta o entrar</button></div></div>`;
 
 // Primera vez que se abre la app (sin cuenta y sin datos): bienvenida
+// ---------- Primeros pasos y ayudas (versión 89) ----------
+// Pantallitas al abrir la app por primera vez (con «Saltar»); se pueden volver a ver en Ajustes.
+const INTRO = [
+  ['🎁', 'Mi Regalario', 'Para organizar tus regalos de todo el año: cumpleaños, Navidad, Reyes, aniversarios… lo que sea.'],
+  ['👪', 'Apunta a quién regalas', 'Cada persona tiene su ficha con sus ideas, sus regalos y lo que llevas gastado en ella.'],
+  ['💡', 'Guarda ideas y lo que compras', 'Apunta una idea en cuanto la veas (con foto o enlace) y luego márcala: pedido, en casa, envuelto, entregado.'],
+  ['💶', 'Controla lo que gastas', 'Pon un presupuesto por persona y por fecha, y la app te dice cuánto llevas y cuánto te queda.'],
+  ['✨', 'Y cuando lo necesites', '⭐ Listas de deseos para compartir · 🤝 Regalos a medias · 🎅 Amigo invisible.<br><br>No hace falta usarlo todo: empieza por apuntar a una persona.'],
+];
+function introSheet(then) {
+  localStorage.introSeen = '1';
+  const d = document.createElement('dialog');
+  d.className = 'mini-dialog intro';
+  let i = 0;
+  const paint = () => {
+    const [ico, t, txt] = INTRO[i], last = i === INTRO.length - 1;
+    d.innerHTML = `<div class="intro-ico">${ico}</div><h2>${t}</h2><p>${txt}</p>
+      <div class="intro-dots">${INTRO.map((_, k) => `<span class="${k === i ? 'on' : ''}"></span>`).join('')}</div>
+      <div class="btn-row">${i ? '<button type="button" class="btn secondary" data-k="-1">← Atrás</button>' : '<button type="button" class="btn secondary" data-x>Saltar</button>'}
+        <button type="button" class="btn" ${last ? 'data-x' : 'data-k="1"'}>${last ? '¡Empezar!' : 'Siguiente →'}</button></div>`;
+  };
+  d.addEventListener('click', e => {
+    const k = e.target.closest('[data-k]'); if (k) { i = Math.max(0, Math.min(INTRO.length - 1, i + +k.dataset.k)); paint(); }
+    if (e.target.closest('[data-x]')) d.close();
+  });
+  // Pasar con el dedo
+  let x0 = null;
+  d.addEventListener('touchstart', e => { x0 = e.touches[0].clientX; }, { passive: true });
+  d.addEventListener('touchend', e => {
+    if (x0 === null) return; const dx = e.changedTouches[0].clientX - x0; x0 = null;
+    if (Math.abs(dx) > 50) { i = Math.max(0, Math.min(INTRO.length - 1, i + (dx < 0 ? 1 : -1))); paint(); }
+  });
+  d.addEventListener('close', () => { d.remove(); then?.(); });
+  paint(); document.body.append(d); d.showModal();
+}
+// Tarjetitas de ayuda: una por apartado, hasta que se cierran con la ✕ (localStorage.tipsDone, por aparato)
+const TIPS = {
+  personas: '👪 Aquí apuntas a las <b>personas a las que regalas</b> (familia, amigos…). Toca una para ver sus ideas, sus regalos y lo que llevas gastado.',
+  persona: '🎁 Esta es su ficha: sus regalos (de 💡 idea a ✅ entregado) y lo que llevas gastado. Pulsa <b>+</b> para apuntarle un regalo o una idea.',
+  eventos: '📅 Las <b>fechas en las que regalas</b>: un cumpleaños, Navidad, Reyes… En cada una eliges a quién regalas y cuánto quieres gastar. Aquí también se organiza el <b>amigo invisible</b>.',
+  regalos: '🎁 <b>Todos tus regalos</b> juntos. Toca la etiqueta del estado (💡 Idea, 📦 Pedido…) para pasarlo al siguiente paso.',
+  listas: '⭐ <b>Tu lista de deseos</b> (lo que te gustaría que te regalaran, para compartirla) y las listas que te comparten. 🕵️ Las <b>pistas</b> son lo que vas recogiendo tú de cada persona.',
+  cuentas: '💶 Cuánto llevas gastado, el <b>dinero que te da la familia</b> para regalos y, en los regalos a medias, quién debe a quién.',
+};
+const tipsDone = () => JSON.parse(localStorage.tipsDone || '[]');
+const tipCard = k => TIPS[k] && !tipsDone().includes(k)
+  ? `<div class="card tip small"><button type="button" class="tip-x" data-act="tip-close" data-id="${k}" aria-label="Cerrar">✕</button>${TIPS[k]}</div>` : '';
+
 function welcomeSheet() {
   localStorage.welcomed = '1';
   openSheet({
@@ -291,7 +339,7 @@ function welcomeSheet() {
 function viewPersonas() {
   const ps = people();
   const contactsBtn = `<button class="btn secondary" data-act="import-contacts">📇 Añadir desde contactos</button>`;
-  if (!ps.length) return `<div class="empty"><b>🎅</b>Aún no hay nadie en la lista.<br>Empieza añadiendo a las personas a las que regalas.
+  if (!ps.length) return `<div class="empty"><b>🎁</b>¿A quién vas a regalar?<br>Apunta a las personas a las que les haces regalos: por su cumpleaños, en Navidad o cuando sea.<br><span class="small">(No hace falta que tengan la app: es solo tu lista.)</span>
     <div class="btn-row" style="justify-content:center"><button class="btn" data-act="new-person">Añadir persona</button>${contactsBtn}</div></div>`;
   const stats = ps.map(p => [p, personStats(p.id)]);
   const totalBudget = sum(stats.map(([, st]) => st.budget));
@@ -966,8 +1014,9 @@ function newPasswordForm(fromEmail) {
 
 // 🎁 Novedades: se enseñan una vez al abrir cuando hay algo nuevo desde la última vez (localStorage.newsSeen).
 // Al cambiar la app con algo que se note, añadir una entrada arriba con el número de versión nuevo.
-const WEB_V = 88;
+const WEB_V = 89;
 const NEWS = [
+  [89, ['💬 Cada apartado tiene una pequeña ayuda arriba que explica para qué sirve (se quita con la ✕). Y en Ajustes, «👋 Primeros pasos» para ver la presentación de la app.']],
   [88, ['🔔 Regalos compartidos: la campanita te avisa cuando otra persona del grupo añade un regalo, lo pasa a comprado (y quién lo pagó), cambia el precio o lo quita.']],
   [87, ['🤝 En los regalos compartidos que aún son idea ya no hay que decir quién lo pagó: se pregunta al pasarlo a comprado.']],
   [86, ['♥ Los regalos que salen de la lista de deseos de alguien muestran también sus corazones (cuánto lo desea), junto a «⭐ De su lista».']],
@@ -2686,6 +2735,7 @@ function viewAjustes() {
     <p class="small" style="margin-top:0">La guía rápida con capturas y la última versión de la app para Android. Puedes mandárselas a quien quieras.</p>
     <div class="btn-row"><button class="btn secondary" data-act="open-guide">📘 Ver la guía (PDF)</button><button class="btn secondary" data-act="get-apk">📲 Descargar la app (Android)</button></div>
     <div class="btn-row"><button class="btn secondary" data-act="invite-app">📤 Invitar a alguien a usar la app</button><button class="btn secondary" data-act="news">🎁 Novedades</button></div>
+    <div class="btn-row"><button class="btn secondary" data-act="intro">👋 Primeros pasos</button><button class="btn secondary" data-act="tips-reset">💬 Volver a ver las ayudas</button></div>
     ${NATIVE ? `<div style="border-top:1px solid var(--line);margin-top:12px;padding-top:12px">
       <div class="small">📲 Versión instalada: <b>${esc(apkState.installed?.versionName || 'anterior a la 1.9')}</b>${apkState.latest ? ` · la última es la <b>${esc(apkState.latest.versionName)}</b>` : ''}</div>
       ${apkNewer() && apkChanges().length ? `<div class="small" style="margin-top:8px"><b>Qué trae:</b><ul style="margin:4px 0 0;padding-left:20px">${apkChanges().flatMap(c => c.items).map(t => `<li>${esc(t)}</li>`).join('')}</ul></div>` : ''}
@@ -2715,7 +2765,7 @@ function viewAjustes() {
   </div>`}
   <label class="check" style="margin:18px 4px 6px"><input type="checkbox" data-act="toggle-log" ${localStorage.showLog ? 'checked' : ''}> <span class="small">🔧 Mostrar el registro (para buscar fallos)</span></label>
   ${localStorage.showLog ? `<div class="card small" style="white-space:pre-wrap;word-break:break-word;font-family:monospace">${esc(JSON.parse(localStorage.diag || '[]').join('\n')) || 'Vacío'}</div>` : ''}
-  <p class="muted small" style="text-align:center;margin-top:20px">Mi Regalario · versión 88</p>`;
+  <p class="muted small" style="text-align:center;margin-top:20px">Mi Regalario · versión 89</p>`;
 }
 
 // ---------- Hoja (formularios) ----------
@@ -4572,6 +4622,9 @@ document.addEventListener('click', async e => {
     case 'map': openMap(db.items.get(id)); break;
     case 'photo-search': searchByPhoto(el); break;
     case 'welcome': welcomeSheet(); break;
+    case 'intro': introSheet(); break;
+    case 'tip-close': localStorage.tipsDone = JSON.stringify([...new Set([...tipsDone(), id])]); render(); break;
+    case 'tips-reset': localStorage.removeItem('tipsDone'); toast('Las ayudas volverán a salir en cada apartado', 3000); break;
     case 'set-pw': newPasswordForm(false); break;
     case 'forgot-pw': {
       const f = $('#loginForm'), email = f?.email.value.trim();
@@ -4708,7 +4761,9 @@ async function saveOfflineCopy() {
   render();
   db.syncNow().then(migrateToEvents).then(refreshGroups).then(refreshLists).then(syncAmigoEvents).then(() => enrichWishes());
   setTimeout(saveOfflineCopy, 8000);
-  if (!db.getSession() && !localStorage.welcomed && !db.items.size && !location.search) whenUnlocked(() => setTimeout(() => { if (!sheet.open && !db.getSession()) welcomeSheet(); }, 600));
+  // Primera vez: primeros pasos y, si no hay cuenta, la bienvenida para crearla
+  if (!localStorage.introSeen && !localStorage.welcomed && !db.items.size && !location.search) whenUnlocked(() => setTimeout(() => { if (!sheet.open) introSheet(() => { if (!db.getSession() && !localStorage.welcomed) welcomeSheet(); }); }, 600));
+  else if (!db.getSession() && !localStorage.welcomed && !db.items.size && !location.search) whenUnlocked(() => setTimeout(() => { if (!sheet.open && !db.getSession()) welcomeSheet(); }, 600));
   setTimeout(checkApkUpdate, 4000);
   if (localStorage.welcomed || db.items.size || db.getSession()) checkNews(); else localStorage.newsSeen = WEB_V;
   handleCodeLink();

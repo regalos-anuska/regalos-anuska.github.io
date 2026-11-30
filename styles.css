@@ -220,3 +220,15 @@ dialog.icon-dialog { border: 0; padding: 0; margin: 0; width: 100%; max-width: 1
 .mini-dialog::backdrop { background:rgba(0,0,0,.4); }
 .paused .card .thumb, .paused .card .grow { opacity: .55; }
 .hearts { color:#e0435a; letter-spacing:-1px; }
+
+/* Primeros pasos y ayudas (versión 89) */
+.intro { text-align:center; max-width:360px; }
+.intro .intro-ico { font-size:3.6rem; margin:6px 0 2px; }
+.intro h2 { margin:4px 0 8px; }
+.intro p { min-height:5.5em; margin:0 4px 10px; line-height:1.45; }
+.intro-dots { display:flex; justify-content:center; gap:6px; margin:4px 0 12px; }
+.intro-dots span { width:8px; height:8px; border-radius:50%; background:#d6d0c4; }
+.intro-dots span.on { background:var(--green, #234d3a); }
+.intro .btn-row { justify-content:center; }
+.card.tip { position:relative; background:#fff8e6; border:1px solid #f0dca8; padding:10px 34px 10px 12px; line-height:1.4; }
+.tip-x { position:absolute; top:4px; right:4px; background:none; border:0; font-size:1rem; color:#8a7a55; padding:6px 8px; cursor:pointer; }
