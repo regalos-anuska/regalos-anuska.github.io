@@ -212,7 +212,7 @@ dialog.icon-dialog { border: 0; padding: 0; margin: 0; width: 100%; max-width: 1
 .stars { display:flex; gap:1px; margin:1px 0 2px; line-height:1; }
 .stars button, .stars span { background:none; border:0; padding:2px 1px; font-size:1.15rem; color:#d6d0c4; cursor:pointer; }
 .stars.ro span { cursor:default; font-size:1rem; padding:0 1px; }
-.stars .on { color:#f2b01e; }
+.stars .on { color:#e0435a; }
 .stars.big button { font-size:1.8rem; padding:2px 3px; }
 
 /* Ventanita para preguntar el precio al comprar */

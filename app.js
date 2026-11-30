@@ -51,12 +51,12 @@ function askBoughtPrice(g) {
     setTimeout(() => { inp.focus(); inp.select(); }, 50);
   });
 }
-// Estrellas de «Mis deseos»: cuánto lo deseo (1 a 5). Tocables en mi lista; solo se ven en las listas ajenas.
+// Corazones (antes estrellas; desde la versión 85) de «Mis deseos»: cuánto lo deseo (1 a 5). Tocables en mi lista; solo se ven en las listas ajenas.
 const starsHtml = w => {
   const n = +w.stars || 0, mine = isMyWish(w);
   if (!mine && !n) return '';
   return `<div class="stars${mine ? '' : ' ro'}" title="${n ? n + ' de 5' : 'Toca para decir cuánto lo deseas'}">${[1, 2, 3, 4, 5].map(k =>
-    mine ? `<button type="button" class="${k <= n ? 'on' : ''}" data-act="star" data-id="${w.id}" data-n="${k}" aria-label="${k} estrellas">★</button>` : `<span class="${k <= n ? 'on' : ''}">★</span>`).join('')}</div>`;
+    mine ? `<button type="button" class="${k <= n ? 'on' : ''}" data-act="star" data-id="${w.id}" data-n="${k}" aria-label="${k} corazones">♥︎</button>` : `<span class="${k <= n ? 'on' : ''}">♥︎</span>`).join('')}</div>`;
 };
 const num = v => { const n = parseFloat(String(v ?? '').replace(',', '.')); return isNaN(n) ? 0 : n; };
 const sum = arr => arr.reduce((a, b) => a + b, 0);
@@ -341,12 +341,20 @@ function giftRow(g, showPerson = true, showEvent = true) {
         ${hasShop(g) ? `<button type="button" class="chip" data-act="map" data-id="${g.id}" title="Ver en Google Maps">${shopTxt(g)}${(g.shop || '').trim() ? ' ' + mapTag : ''}</button>` : ''}
         ${g.links?.length ? `<span class="chip">🔗 ${g.links.length}</span>` : ''}
         ${g.fromWish?.gone ? '<span class="chip" title="Ya no está en la lista de deseos de donde lo sacaste">⚠️ ya no está en su lista</span>' : ''}
+        ${g.fromWish && !g.fromWish.gone ? '<span class="chip" title="Está en su lista de deseos">⭐ De su lista</span>' : ''}
       </div>
     </div>
   </div>`;
 }
 
-// ---------- Lista de deseos ----------
+// ---------- Pistas (antes «Lista de deseos» de cada persona; desde la versión 85 se llaman Pistas) ----------
+// Lo que voy recogiendo yo (WhatsApp, enlaces); solo lo veo yo. No confundir con la lista de deseos que comparte la persona.
+// Estado real: si el regalo al que se pasó ya no existe, cuenta como pasado solo si hay otro regalo igual (mismo enlace o nombre) para esa persona; si no, vuelve a «por revisar».
+const wishSt = w => {
+  if (w.status !== 'gift' || !w.giftId) return w.status;
+  const g = db.items.get(w.giftId); if (g && !g.deleted) return 'gift';
+  return findDuplicate({ personId: w.personId, title: w.title || '', links: w.url ? [w.url] : [] }) ? 'gift' : 'pending';
+};
 // Cada deseo: { kind:'wish', personId, url, image, title, price, note, status:'pending'|'gift'|'discarded' }
 const wishesOf = pid => db.list('wish').filter(w => w.personId === pid)
   .sort((a, b) => (b.date || b.created_at || '').localeCompare(a.date || a.created_at || ''));
@@ -374,26 +382,32 @@ function wishRow(w) {
 
 function wishSection(p) {
   const ws = wishesOf(p.id);
-  if (!ws.length) return `<h2 id="wishes">⭐ Lista de deseos</h2>
-    <div class="card muted small">Aún está vacía. Aquí irán las ideas por revisar: desde WhatsApp, comparte con <b>Mi Regalario</b> un chat exportado, una foto o un enlace y elige <b>⭐ Añadir a su lista de deseos</b>. O copia varios mensajes en WhatsApp y pégalos aquí:</div>
+  if (!ws.length) return `<h2 id="wishes">🕵️ Pistas sobre ${esc(p.name)}</h2>
+    <div class="card muted small">Lo que vas pillando que le gustaría (solo lo ves tú). Desde WhatsApp, comparte con <b>Mi Regalario</b> un chat exportado, una foto o un enlace y elige <b>🕵️ Añadir a sus pistas</b>. O copia varios mensajes en WhatsApp y pégalos aquí:</div>
     <button class="btn secondary small" data-act="paste-chat" data-id="${p.id}" style="margin-bottom:8px">📋 Pegar mensajes de WhatsApp</button>
     <button class="btn secondary small" data-act="chat-file" data-id="${p.id}" style="margin-bottom:8px">📂 Abrir chat exportado</button>`;
-  const pend = ws.filter(w => w.status === 'pending'), gift = ws.filter(w => w.status === 'gift'), disc = ws.filter(w => w.status === 'discarded');
-  return `<h2 id="wishes">⭐ Lista de deseos</h2>
-    <div class="muted small" style="margin:-4px 4px 8px">${pend.length} por revisar · ${gift.length} pasados a regalo · ${disc.length} descartados</div>
+  const pend = ws.filter(w => wishSt(w) === 'pending'), gift = ws.filter(w => wishSt(w) === 'gift'), disc = ws.filter(w => w.status === 'discarded');
+  const resumen = `${pend.length} por revisar · ${gift.length} pasada${gift.length === 1 ? '' : 's'} a regalo · ${disc.length} descartada${disc.length === 1 ? '' : 's'}`;
+  // Sin nada por revisar: una sola tarjeta pequeña, para que no parezca otra lista igual de importante
+  if (!pend.length && !ui.showDiscarded) return `<h2 id="wishes">🕵️ Pistas sobre ${esc(p.name)}</h2>
+    <div class="card small"><div class="muted">Lo que vas pillando que le gustaría (solo lo ves tú). Nada por revisar 👍<br>${resumen}</div>
+      <div class="btn-row"><button class="btn secondary small" data-act="paste-chat" data-id="${p.id}">📋 Pegar mensajes de WhatsApp</button>
+    <button class="btn secondary small" data-act="chat-file" data-id="${p.id}">📂 Abrir chat exportado</button>${disc.length ? `<button class="btn secondary small" data-act="toggle-discarded">Ver descartadas (${disc.length})</button>` : ''}</div></div>`;
+  return `<h2 id="wishes">🕵️ Pistas sobre ${esc(p.name)}</h2>
+    <div class="muted small" style="margin:-4px 4px 8px">Lo que vas pillando que le gustaría (solo lo ves tú) · ${resumen}</div>
     <button class="btn secondary small" data-act="paste-chat" data-id="${p.id}" style="margin-bottom:8px">📋 Pegar mensajes de WhatsApp</button>
     <button class="btn secondary small" data-act="chat-file" data-id="${p.id}" style="margin-bottom:8px">📂 Abrir chat exportado</button>
     ${(() => { const k = pend.filter(w => w.url && !w.image).length;
       return CAN_READ && k ? `<button class="btn secondary small" data-act="wish-retry-all" data-id="${p.id}" style="margin-bottom:8px">🔄 ${k === 1 ? 'Buscar la foto que falta' : `Buscar las ${k} fotos que faltan`}</button>` : ''; })()}
     ${pend.length ? pend.map(wishRow).join('') : `<div class="card muted small">No queda nada por revisar 👍</div>`}
-    ${disc.length ? `<button class="btn secondary small" data-act="toggle-discarded" style="margin-bottom:8px">${ui.showDiscarded ? 'Ocultar' : 'Ver'} descartados (${disc.length})</button>
+    ${disc.length ? `<button class="btn secondary small" data-act="toggle-discarded" style="margin-bottom:8px">${ui.showDiscarded ? 'Ocultar' : 'Ver'} descartadas (${disc.length})</button>
       ${ui.showDiscarded ? disc.map(wishRow).join('') + `<button class="btn danger small" data-act="wish-empty" data-id="${p.id}" style="margin-bottom:8px">🗑 Vaciar descartados (${disc.length})</button>` : ''}` : ''}`;
 }
 
 function wishView(w) {
   const p = person(w.personId);
   openSheet({
-    title: 'Deseo' + (p ? ' de ' + p.name : ''),
+    title: 'Pista' + (p ? ' sobre ' + p.name : ''),
     cancelLabel: 'Cerrar',
     body: `
       ${w.image ? `<img class="big-img wish-img" src="${w.image}" alt="">` : ''}
@@ -405,9 +419,9 @@ function wishView(w) {
         ${w.note ? `<div class="small" style="white-space:pre-wrap;margin-top:6px">💬 ${esc(w.note)}</div>` : ''}
         ${w.date ? `<div class="muted small" style="margin-top:6px">${fmtDate(w.date)}</div>` : ''}
       </div>
-      ${w.status === 'gift' ? `<p class="muted small">Ya lo pasaste a la lista de regalos.</p>` : ''}
+      ${wishSt(w) === 'gift' ? `<p class="muted small">Ya lo pasaste a la lista de regalos.</p>` : ''}
       <div class="btn-row">
-        ${w.status !== 'gift' ? `<button type="button" class="btn" id="wGift">🎁 Es un regalo</button>` : ''}
+        ${wishSt(w) !== 'gift' ? `<button type="button" class="btn" id="wGift">🎁 Es un regalo</button>` : ''}
         ${w.status === 'discarded' ? `<button type="button" class="btn secondary" id="wRestore">Recuperar</button>` : `<button type="button" class="btn danger" id="wDiscard">✕ Descartar</button>`}
       </div>
       <div class="btn-row">
@@ -574,7 +588,7 @@ function viewPersona(p) {
     <div class="chips" style="justify-content:center;flex-wrap:wrap;margin-top:8px">${myEvents.length ? myEvents.map(e => `<button class="chip" data-act="open-event" data-id="${e.id}">${esc(evName(e))}</button>`).join('') : '<span class="muted small">No está en ningún evento próximo</span>'}</div>
     ${p.notes ? `<div class="small" style="margin-top:8px;white-space:pre-wrap">${esc(p.notes)}</div>` : ''}
     <div class="btn-row"><button class="btn secondary small" data-act="edit-person" data-id="${p.id}">Editar persona</button><button class="btn secondary small" data-act="new-money" data-id="${p.id}">💶 Dinero de la familia</button></div>
-    ${listsOfPerson(p.id).map(l => `<div class="btn-row"><button class="btn small" data-act="open-list" data-id="${l.listId}">⭐ Su lista de deseos compartida (${visibleWishes(l.listId).length})</button></div>`).join('')}
+    ${listsOfPerson(p.id).map(l => `<div class="btn-row"><button class="btn small" data-act="open-list" data-id="${l.listId}">⭐ Lista de deseos de ${esc(p.name)} (${visibleWishes(l.listId).length})</button></div>`).join('')}
   </div>
 
   <h2>✉️ Cartas</h2>
@@ -949,8 +963,9 @@ function newPasswordForm(fromEmail) {
 
 // 🎁 Novedades: se enseñan una vez al abrir cuando hay algo nuevo desde la última vez (localStorage.newsSeen).
 // Al cambiar la app con algo que se note, añadir una entrada arriba con el número de versión nuevo.
-const WEB_V = 84;
+const WEB_V = 85;
 const NEWS = [
+  [85, ['🕵️ Lo que recoges tú de cada persona (de WhatsApp o enlaces) ahora se llama «Pistas», para no confundirlo con la lista de deseos que te comparte esa persona.', '⭐ Al pasar algo de su lista de deseos, si ya tenías ese regalo apuntado, te pregunta si es el mismo y los une en vez de repetirlo. En un regalo ya hecho puedes elegir «⭐ Es de su lista de deseos». Los regalos unidos llevan la etiqueta «⭐ De su lista».', '♥ Cuánto deseas algo ahora se marca con corazones en vez de estrellas: la ⭐ queda solo para las listas.']],
   [84, ['⏸ En «Mis deseos» puedes pausar un deseo (botón «⏸ Pausar»): nadie más lo ve hasta que lo actives, sin tener que borrarlo. Los pausados van en un apartado al final.']],
   [82, ['🎁 La app ahora se llama Mi Regalario y tiene dirección nueva: miregalario.web.app (la anterior dejaba de funcionar durante los partidos de fútbol).']],
   [77, ['📤 «Invitar a alguien» (en Ajustes) manda una imagen con lo mejor de la app y, debajo, los enlaces para descargarla.']],
@@ -1325,13 +1340,13 @@ function viewListas() {
         <div class="muted small">${n} deseo${n === 1 ? '' : 's'} disponible${n === 1 ? '' : 's'}</div></div></div>`;
   }).join('') || '<div class="card muted small">Nadie te ha compartido su lista todavía. Si te mandan un código, pulsa el botón de abajo.</div>'}
   <div class="btn-row"><button class="btn secondary" data-act="follow-list">🔗 Abrir una lista con un código</button></div>
-  <h2>📝 Listas de deseos de cada persona</h2>
-  <p class="muted small" style="margin:-4px 4px 8px">Las ideas que recoges tú para cada persona (desde WhatsApp o con enlaces).</p>
+  <h2>🕵️ Pistas sobre cada persona</h2>
+  <p class="muted small" style="margin:-4px 4px 8px">Lo que vas pillando tú que le gustaría a cada persona (desde WhatsApp o con enlaces). Solo lo ves tú.</p>
   ${per.map(([p, ws]) => {
-    const k = ws.filter(w => w.status === 'pending').length;
+    const k = ws.filter(w => wishSt(w) === 'pending').length;
     return `<div class="card row clickable" data-act="open-person-wishes" data-id="${p.id}">${avatar(p)}
       <div class="grow"><div class="title">${esc(p.name)}</div><div class="muted small">${k ? `⭐ ${k} por revisar` : 'todo revisado 👍'} · ${ws.length} en total</div></div></div>`;
-  }).join('') || '<div class="card muted small">Todavía no hay deseos recogidos para nadie.</div>'}`;
+  }).join('') || '<div class="card muted small">Todavía no has recogido pistas de nadie.</div>'}`;
 }
 
 function viewMyList() {
@@ -1383,7 +1398,7 @@ ${shopField(w)}
         <button type="button" class="btn small secondary" id="addLink" style="margin-top:4px">+ Otro enlace</button>
         ${compareRow()}
       </div>
-      <div class="field"><span>¿Cuánto lo deseas?</span><div class="stars big" id="wStars">${[1, 2, 3, 4, 5].map(k => `<button type="button" class="${k <= (+w.stars || 0) ? 'on' : ''}" data-k="${k}">★</button>`).join('')}</div></div>
+      <div class="field"><span>¿Cuánto lo deseas?</span><div class="stars big" id="wStars">${[1, 2, 3, 4, 5].map(k => `<button type="button" class="${k <= (+w.stars || 0) ? 'on' : ''}" data-k="${k}">♥︎</button>`).join('')}</div></div>
       ${priceField(w, 'Precio aproximado (€)')}
       <label class="field"><span>Notas (talla, color, modelo…)</span><textarea name="note">${esc(w.note || '')}</textarea></label>
       ${w.id ? `<button type="button" class="btn secondary" id="pauseW" style="width:100%;margin-top:10px">${w.paused ? '▶ Activar (que vuelvan a verlo)' : '⏸ Pausar (que nadie lo vea por ahora)'}</button>
@@ -1469,9 +1484,38 @@ async function askMark(w) {
 function wishToIdea(id) {
   const w = db.items.get(id), l = wlinkOf(w.listId);
   if (!l || !person(l.personId)) return linkListForm(w.listId, () => wishToIdea(id));
+  // ¿Ya hay un regalo igual (mismo nombre o enlace) que no venga de esta lista? Entonces se une en vez de repetirlo
+  const dup = findDuplicate({ personId: l.personId, title: w.title || '', links: wishLinks(w) });
+  if (dup && dup.fromWish?.wishId !== w.id && confirm(`Ya tienes el regalo «${dup.title}» para ${person(l.personId).name}.\n\n¿Es el mismo que «${myWishLabel(w)}» de su lista de deseos?\n\nAceptar = unirlos (te avisará si cambia en su lista). Cancelar = crear otro regalo.`))
+    return linkGiftToWish(dup, w);
   giftForm({}, {
     personId: l.personId, title: w.title || '', links: wishLinks(w), photo: w.image || null,
     price: w.price ?? null, priceMin: w.priceMin ?? null, priceMax: w.priceMax ?? null, notes: w.note || '', shop: w.shop || '', shopLoc: w.shopLoc || null, fromWish: { listId: w.listId, wishId: w.id },
+  });
+}
+
+// Une un regalo que ya existía con un deseo de una lista compartida (versión 85)
+async function linkGiftToWish(g, w) {
+  const cur = db.items.get(g.id) || g, { _map, ...rest } = cur;
+  await db.save({ ...rest, fromWish: { listId: w.listId, wishId: w.id }, photo: cur.photo || w.image || null, shop: cur.shop || w.shop || '' });
+  toast(`Unido: «${cur.title}» es el de su lista de deseos. Te avisará si cambia.`, 4000);
+  render();
+}
+// Elegir a mano de qué deseo de su lista sale un regalo (desde el formulario del regalo)
+function pickWishFor(pid) {
+  return new Promise(res => {
+    const ws = listsOfPerson(pid).flatMap(l => listWishes(l.listId).filter(w => !w.deleted));
+    const d = document.createElement('dialog');
+    d.className = 'mini-dialog';
+    d.innerHTML = `<p style="margin-top:0"><b>¿Cuál de su lista de deseos es?</b></p>
+      <div style="max-height:55vh;overflow:auto">${ws.map(w => `<button type="button" class="btn secondary" data-w="${w.id}" style="width:100%;margin-bottom:6px;text-align:left;display:flex;gap:8px;align-items:center">
+        ${w.image ? `<img src="${w.image}" alt="" style="width:40px;height:40px;object-fit:cover;border-radius:8px">` : '⭐'}<span>${esc(myWishLabel(w))}</span></button>`).join('') || '<p class="muted small">Su lista está vacía.</p>'}</div>
+      <div class="btn-row"><button type="button" class="btn secondary" data-x>Cancelar</button></div>`;
+    document.body.append(d);
+    let out = null;
+    d.addEventListener('click', e => { const b = e.target.closest('[data-w]'); if (b) { out = db.items.get(b.dataset.w); d.close(); } if (e.target.closest('[data-x]')) d.close(); });
+    d.addEventListener('close', () => { d.remove(); res(out); });
+    d.showModal();
   });
 }
 
@@ -2176,7 +2220,7 @@ async function detectListChanges() {
         continue;
       }
       const ch = [], tags = [];
-      if (o.s !== s.s) { ch.push(`estrellas de ${o.s} a ${s.s} ★`); tags.push(`⭐ ${o.s}→${s.s}`); }
+      if (o.s !== s.s) { ch.push(`corazones de ${o.s} a ${s.s} ♥`); tags.push(`♥ ${o.s}→${s.s}`); }
       if (o.p !== s.p) { ch.push(`precio ${o.p || 'sin precio'} → ${s.p || 'sin precio'}`); tags.push('💶 precio'); }
       if (o.t !== s.t) { ch.push(`el nombre (antes «${o.t}»)`); tags.push('✏️ nombre'); }
       if (o.n !== s.n) { ch.push('las notas'); tags.push('💬 notas'); }
@@ -2617,7 +2661,7 @@ function viewAjustes() {
   </div>`}
   <label class="check" style="margin:18px 4px 6px"><input type="checkbox" data-act="toggle-log" ${localStorage.showLog ? 'checked' : ''}> <span class="small">🔧 Mostrar el registro (para buscar fallos)</span></label>
   ${localStorage.showLog ? `<div class="card small" style="white-space:pre-wrap;word-break:break-word;font-family:monospace">${esc(JSON.parse(localStorage.diag || '[]').join('\n')) || 'Vacío'}</div>` : ''}
-  <p class="muted small" style="text-align:center;margin-top:20px">Mi Regalario · versión 84</p>`;
+  <p class="muted small" style="text-align:center;margin-top:20px">Mi Regalario · versión 85</p>`;
 }
 
 // ---------- Hoja (formularios) ----------
@@ -3459,6 +3503,7 @@ function giftForm(g = {}, defaults = {}, opts = {}) {
       ${g.fromWish?.gone ? `<p class="card small" style="margin:0 0 12px">⚠️ Ya no está en la lista de deseos de ${esc(listInfo.lists?.[g.fromWish.listId]?.owner_name || 'esa persona')}: puede que ya no lo quiera o que alguien se haya adelantado. ${bought(g) ? 'Si ya lo has comprado, mira si puedes devolverlo o cambiarlo.' : 'Mejor no lo compres.'}</p>` : ''}
       ${photoField(st.photo, false, '🎁')}
       <label class="field"><span>¿Qué es?</span><input name="title" value="${esc(g.title)}" placeholder="Ej: Lego Ciudad" required></label>
+      <div id="fromWishRow" class="small" style="margin:-4px 0 12px"></div>
       <div class="two">
         <label class="field"><span>Para</span><select name="personId"><option value="">— Sin decidir —</option>
           ${people().map(p => `<option value="${p.id}" ${p.id === g.personId ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select></label>
@@ -3486,6 +3531,18 @@ ${shopField(g)}
     onOpen: form => {
       const show = bindPhoto(form, st, 800, '🎁');
       bindPrice(form); bindShopLoc(form, st);
+      // ¿De qué deseo de su lista sale? (versión 85): se muestra si la persona tiene lista compartida
+      const fwRow = form.querySelector('#fromWishRow'), pSel = form.querySelector('[name="personId"]');
+      const showFw = () => {
+        const pid = pSel?.value || g.personId, fw = g.fromWish, w = fw && db.items.get(fw.wishId);
+        if (g.groupId || !pid || !listsOfPerson(pid).length) { fwRow.innerHTML = ''; return; }
+        fwRow.innerHTML = w && !w.deleted
+          ? `⭐ De su lista de deseos: <b>${esc(myWishLabel(w))}</b> <button type="button" class="btn small secondary" id="fwPick">Cambiar</button> <button type="button" class="btn small secondary" id="fwOff">Quitar</button>`
+          : `<button type="button" class="btn small secondary" id="fwPick">⭐ Es de su lista de deseos</button>`;
+        fwRow.querySelector('#fwPick').onclick = async () => { const w2 = await pickWishFor(pid); if (w2) { g.fromWish = { listId: w2.listId, wishId: w2.id }; showFw(); } };
+        fwRow.querySelector('#fwOff')?.addEventListener('click', () => { delete g.fromWish; showFw(); });
+      };
+      pSel?.addEventListener('change', showFw); showFw();
       // Lista de eventos: primero los de esa persona, luego los demás
       const sel = form.querySelector('#evSel');
       const opt = e => `<option value="${e.id}">${esc(evName(e))}${e.date ? ' · ' + fmtDate(e.date) : ''}</option>`;
@@ -3968,16 +4025,16 @@ async function chatSheet(raw, imageFiles, nameHint, opts = {}) {
         <option value="__me" ${opts.preset === '__me' ? 'selected' : ''}>⭐ Mía (a «Mis deseos»)</option>
         ${people().map(p => `<option value="${p.id}" ${guess?.id === p.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select></label>
       <label class="check" id="imgRow"><input type="checkbox" name="withImages" checked> <span></span></label>
-      <div class="btn-row"><button type="button" class="btn" id="saveChat">⭐ Añadir a su lista de deseos</button></div>
-      <p class="muted small" id="chatHelp">No se crea ningún regalo automáticamente: cada enlace y cada foto va a la <b>lista de deseos</b> de la persona, donde decides cuáles son regalo y cuáles descartas. La conversación completa también se guarda en sus cartas.</p>`,
+      <div class="btn-row"><button type="button" class="btn" id="saveChat">🕵️ Añadir a sus pistas</button></div>
+      <p class="muted small" id="chatHelp">No se crea ningún regalo automáticamente: cada enlace y cada foto va a las <b>pistas</b> de la persona, donde decides cuáles son regalo y cuáles descartas. La conversación completa también se guarda en sus cartas.</p>`,
     onOpen: form => {
       let cur;
       const refresh = () => {
         cur = build(form.from.value, form.onlyLinks.checked, form.who.value);
-        form.querySelector('#chatSummary').innerHTML = `<b>${cur.links.length} enlace${cur.links.length === 1 ? '' : 's'} y ${cur.imgs.length} foto${cur.imgs.length === 1 ? '' : 's'}</b><div class="muted small">irán a la lista de deseos · ${cur.n} mensajes${cur.cut ? ' (es muy larga: solo la parte más reciente)' : ''}</div>`;
+        form.querySelector('#chatSummary').innerHTML = `<b>${cur.links.length} enlace${cur.links.length === 1 ? '' : 's'} y ${cur.imgs.length} foto${cur.imgs.length === 1 ? '' : 's'}</b><div class="muted small">irán a sus pistas · ${cur.n} mensajes${cur.cut ? ' (es muy larga: solo la parte más reciente)' : ''}</div>`;
         form.querySelector('#chatPreview').textContent = cur.text.slice(-1500) || 'No hay mensajes desde esa fecha.';
         form.querySelector('#imgRow').hidden = !cur.imgs.length;
-        form.querySelector('#imgRow span').textContent = `Añadir también ${cur.imgs.length === 1 ? 'la foto' : `las ${cur.imgs.length} fotos`} a la lista de deseos`;
+        form.querySelector('#imgRow span').textContent = `Añadir también ${cur.imgs.length === 1 ? 'la foto' : `las ${cur.imgs.length} fotos`} a sus pistas`;
       };
       form.from.addEventListener('change', refresh);
       form.onlyLinks.addEventListener('change', refresh);
@@ -3986,8 +4043,8 @@ async function chatSheet(raw, imageFiles, nameHint, opts = {}) {
       // «Mía»: va a Mis deseos (sin guardar la conversación como carta)
       const updWho = () => {
         const me = form.personId.value === '__me';
-        form.querySelector('#saveChat').textContent = me ? '⭐ Añadir a mis deseos' : '⭐ Añadir a su lista de deseos';
-        form.querySelector('#chatHelp').innerHTML = me ? 'Cada enlace y cada foto irá a <b>Mis deseos</b> (pestaña ⭐ Listas). Desde ahí puedes quitar lo que no quieras.' : 'No se crea ningún regalo automáticamente: cada enlace y cada foto va a la <b>lista de deseos</b> de la persona, donde decides cuáles son regalo y cuáles descartas. La conversación completa también se guarda en sus cartas.';
+        form.querySelector('#saveChat').textContent = me ? '⭐ Añadir a mis deseos' : '🕵️ Añadir a sus pistas';
+        form.querySelector('#chatHelp').innerHTML = me ? 'Cada enlace y cada foto irá a <b>Mis deseos</b> (pestaña ⭐ Listas). Desde ahí puedes quitar lo que no quieras.' : 'No se crea ningún regalo automáticamente: cada enlace y cada foto va a las <b>pistas</b> de la persona, donde decides cuáles son regalo y cuáles descartas. La conversación completa también se guarda en sus cartas.';
       };
       form.personId.addEventListener('change', () => {
         updWho();
@@ -4070,7 +4127,7 @@ async function processShared(sh) {
       ${fullText ? `<div class="card small" style="white-space:pre-wrap;word-break:break-word">${esc(fullText)}</div>` : ''}
       <label class="field"><span>¿De quién es o para quién?</span><select name="personId"><option value="">— Elegir —</option>
         ${people().map(p => `<option value="${p.id}">${esc(p.name)}</option>`).join('')}</select></label>
-      <div class="btn-row"><button type="button" class="btn" id="asWish">⭐ Añadir a su lista de deseos</button></div>
+      <div class="btn-row"><button type="button" class="btn" id="asWish">🕵️ Añadir a sus pistas</button></div>
       <div class="btn-row"><button type="button" class="btn secondary" id="asGift">🎁 Crear un regalo con esto</button></div>
       <div class="btn-row"><button type="button" class="btn secondary" id="asMine">⭐ A mis deseos (lo quiero yo)</button></div>
       <div class="btn-row"><button type="button" class="btn secondary" id="asLetter">✉️ Guardar como carta</button></div>`,
@@ -4083,7 +4140,7 @@ async function processShared(sh) {
           : [{ url, note: url ? note : fullText.slice(0, 300) }];
         const n = await addWishes(personId, items);
         closeSheet(); go('persona', personId);
-        toast(n ? 'Añadido a la lista de deseos' : 'Ese enlace ya estaba en su lista', 3000);
+        toast(n ? 'Añadido a sus pistas' : 'Ese enlace ya estaba en sus pistas', 3000);
       };
       form.querySelector('#asMine').onclick = async () => {
         if (images.length > 1) {
