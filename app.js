@@ -336,6 +336,52 @@ function welcomeSheet() {
   });
 }
 
+// ---------- 🎂 Cumpleaños (versión 90) ----------
+// person.bday = { d, m, y? } (y opcional: para decir cuántos cumple). Aviso en la campanita X días antes
+// (localStorage.bdayLead, por defecto 21; 0 = no avisar) si esa persona no tiene ya un evento cerca de esa fecha.
+const MESES = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
+const bdayLead = () => localStorage.bdayLead === undefined ? 21 : +localStorage.bdayLead;
+const isoOf = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+// Próximo cumpleaños (hoy incluido). El 29 de febrero, en años normales, se celebra el 28.
+function nextBday(p) {
+  const b = p?.bday; if (!b?.d || !b?.m) return null;
+  const t = new Date(); t.setHours(12, 0, 0, 0);
+  for (const y of [t.getFullYear(), t.getFullYear() + 1]) {
+    let d = new Date(y, b.m - 1, b.d, 12);
+    if (d.getMonth() !== b.m - 1) d = new Date(y, b.m - 1, 28, 12);
+    if (d >= t) return { date: d, iso: isoOf(d), days: Math.round((d - t) / 864e5), age: b.y ? y - b.y : null };
+  }
+  return null;
+}
+const bdayTxt = p => p?.bday?.d && p?.bday?.m ? `${p.bday.d} ${MESES[p.bday.m - 1].slice(0, 3)}` : '';
+const whenTxt = n => n === 0 ? '¡hoy!' : n === 1 ? 'mañana' : n < 14 ? `dentro de ${n} días` : `dentro de ${Math.round(n / 7)} semanas`;
+// ¿Tiene ya un evento esa persona cerca de esa fecha (±10 días)?
+const bdayEvent = (p, iso) => events().find(e => inEvent(e, p.id) && e.date && Math.abs((Date.parse(e.date) - Date.parse(iso)) / 864e5) <= 10);
+const upcomingBdays = days => people().map(p => [p, nextBday(p)]).filter(([, n]) => n && n.days <= days).sort((a, b) => a[1].days - b[1].days);
+function bdayEventForm(p) {
+  const n = nextBday(p); if (!n) return;
+  eventForm({ name: `Cumpleaños de ${p.name}`, date: n.iso, icon: '🎂', people: [p.id], budgets: {} });
+}
+async function checkBirthdays() {
+  const lead = bdayLead(); if (!lead) return;
+  let added = 0;
+  for (const [p, n] of upcomingBdays(lead)) {
+    if (bdayEvent(p, n.iso)) continue;
+    const text = `🎂 El ${n.date.getDate()} de ${MESES[n.date.getMonth()]} es el cumpleaños de ${p.name}${n.age ? ` (cumple ${n.age})` : ''}, ${whenTxt(n.days)}. ¿Creas un evento para regalarle?`;
+    if (await addNotice(`bday:${p.id}:${n.date.getFullYear()}`, { src: 'bday', personId: p.id, text })) added++;
+  }
+  if (added) { toast(`🎂 ${added === 1 ? 'Se acerca un cumpleaños' : 'Se acercan ' + added + ' cumpleaños'}: míralo en los avisos 🔔`, 4500); renderBell(); }
+}
+function bdaySection() {
+  const list = upcomingBdays(60); if (!list.length) return '';
+  return `<h2>🎂 Próximos cumpleaños</h2>${list.map(([p, n]) => {
+    const ev = bdayEvent(p, n.iso);
+    return `<div class="card row" style="padding:8px 10px">${avatar(p)}
+      <div class="grow"><div class="title small">${esc(p.name)}${n.age ? ` <span class="muted">· cumple ${n.age}</span>` : ''}</div><div class="muted small">${n.date.getDate()} de ${MESES[n.date.getMonth()]} · ${whenTxt(n.days)}</div></div>
+      ${ev ? `<button class="btn small secondary" data-act="open-event" data-id="${ev.id}">${ev.icon || '📅'} Ver evento</button>` : `<button class="btn small" data-act="bday-event" data-id="${p.id}">＋ Crear evento</button>`}</div>`;
+  }).join('')}`;
+}
+
 function viewPersonas() {
   const ps = people();
   const contactsBtn = `<button class="btn secondary" data-act="import-contacts">📇 Añadir desde contactos</button>`;
@@ -361,7 +407,7 @@ function viewPersonas() {
     return `<div class="card row clickable" data-act="open-person" data-id="${p.id}">
       ${avatar(p)}
       <div class="grow">
-        <div class="title">${esc(p.name)}</div>
+        <div class="title">${esc(p.name)}${bdayTxt(p) ? ` <span class="chip" style="font-size:.72rem;padding:1px 7px;vertical-align:middle">🎂 ${bdayTxt(p)}</span>` : ''}</div>
         <div class="muted small">${gs.length} regalo${gs.length === 1 ? '' : 's'}${evs.length ? ' · ' + evs.map(e => `${e.icon || '📅'}${gs.filter(g => g.eventId === e.id).length}`).join(' ') : ''}${pend ? ` · ${pend} sin envolver` : ''}</div>
         <div class="muted small">${eur(spent)}${budget ? ` de ${eur(budget)}` : ''}${family ? ` · 💶 ${eur(family)} de la familia${st.famLeft ? ` (te quedan ${eur(st.famLeft)})` : ''}` : ''}${ideas ? ` · 💡 ${eur(ideas)} en ideas` : ''}${(() => { const k = wishesOf(p.id).filter(w => w.status === 'pending').length; return k ? ` · ⭐ ${k} deseo${k === 1 ? '' : 's'} por revisar` : ''; })()}</div>
         ${budgetBar(spent, budget, ideas)}
@@ -636,6 +682,7 @@ function viewPersona(p) {
     ${ideas ? `<div class="muted small" style="margin-top:6px">💡 Ideas sin comprar: ${eur(ideas)}${budget ? ` · si las compras todas: ${eur(spent + ideas)} de ${eur(budget)}${spent + ideas > budget ? ' <b style="color:var(--red)">(te pasarías)</b>' : ''}` : ''}</div>` : ''}
     ${others ? `<div class="muted small" style="margin-top:6px">Además, encargos de otros: ${eur(others)}</div>` : ''}
     <div class="chips" style="justify-content:center;flex-wrap:wrap;margin-top:8px">${myEvents.length ? myEvents.map(e => `<button class="chip" data-act="open-event" data-id="${e.id}">${esc(evName(e))}</button>`).join('') : '<span class="muted small">No está en ningún evento próximo</span>'}</div>
+    ${(n => n ? `<div class="small" style="margin-top:8px">🎂 Cumple el ${p.bday.d} de ${MESES[p.bday.m - 1]}${n.age ? ` (${n.age} años)` : ''} · ${whenTxt(n.days)}${!bdayEvent(p, n.iso) && n.days <= 90 ? ` <button class="chip" data-act="bday-event" data-id="${p.id}">＋ Crear evento</button>` : ''}</div>` : '')(nextBday(p))}
     ${p.notes ? `<div class="small" style="margin-top:8px;white-space:pre-wrap">${esc(p.notes)}</div>` : ''}
     <div class="btn-row"><button class="btn secondary small" data-act="edit-person" data-id="${p.id}">Editar persona</button><button class="btn secondary small" data-act="new-money" data-id="${p.id}">💶 Dinero de la familia</button></div>
     ${listsOfPerson(p.id).map(l => `<div class="btn-row"><button class="btn small" data-act="open-list" data-id="${l.listId}">⭐ Lista de deseos de ${esc(p.name)} (${visibleWishes(l.listId).length})</button></div>`).join('')}
@@ -695,9 +742,10 @@ function eventCard(ev) {
 function viewEventos() {
   const act = activeEvents(), past = events().filter(isPast).reverse();
   if (!act.length && !past.length) return `<div class="empty"><b>📅</b>No hay eventos.<br>Crea uno (Navidad, Reyes, un cumpleaños…) y elige a quién regalas.
-    <div class="btn-row" style="justify-content:center"><button class="btn" data-act="new-event">Crear evento</button></div></div>`;
+    <div class="btn-row" style="justify-content:center"><button class="btn" data-act="new-event">Crear evento</button></div></div>${bdaySection()}`;
   return `${act.length ? act.map(eventCard).join('') : '<div class="card muted">No hay eventos próximos.</div>'}
   <div class="btn-row"><button class="btn secondary" data-act="new-event">＋ Nuevo evento (cumpleaños, fiesta…)</button><button class="btn secondary" data-act="join-group">🤝 Unirme con un código</button></div>
+  ${bdaySection()}
   ${past.length ? `<h2>🕰 Pasados</h2>${past.map(eventCard).join('')}` : ''}`;
 }
 // Borra un evento; sus regalos y su dinero pasan a «Sin evento»
@@ -972,7 +1020,8 @@ const DL = `${location.origin}/descargas/`;
 // El .apk se descarga de GitHub: el plan gratis de Firebase no deja alojar archivos «ejecutables»
 const APK_URL = 'https://regalos-anuska.github.io/descargas/Regalos.apk';
 // Fecha de la guía: va en su enlace para que los móviles no enseñen una copia antigua. Cambiarla al rehacer la guía.
-const GUIDE = DL + 'guia.pdf?v=20261129c';
+const GUIDE = DL + 'guia.pdf?v=20261201';
+const GUIDE_SHORT = DL + 'guia-corta.pdf?v=20261201';   // guía de una hoja (versión 90)
 async function openExternal(url) {
   if (!NATIVE) return window.open(url, '_blank');
   try { await nativeCall('ShareIn', 'openExternal', { url }); }
@@ -1014,8 +1063,9 @@ function newPasswordForm(fromEmail) {
 
 // 🎁 Novedades: se enseñan una vez al abrir cuando hay algo nuevo desde la última vez (localStorage.newsSeen).
 // Al cambiar la app con algo que se note, añadir una entrada arriba con el número de versión nuevo.
-const WEB_V = 89;
+const WEB_V = 90;
 const NEWS = [
+  [90, ['🎂 Cumpleaños: ponlo en la ficha de cada persona (al cogerla de los contactos del móvil se rellena solo, si lo tiene). Unas semanas antes te avisa la campanita para crear su evento, y en Eventos salen los próximos cumpleaños. El plazo del aviso se cambia en Ajustes.', '📄 Nueva guía en una sola hoja, con lo básico en 5 pasos, y la guía completa actualizada: las dos en Ajustes → «Guía y app». Al invitar a alguien se manda la de una hoja.']],
   [89, ['💬 Cada apartado tiene una pequeña ayuda arriba que explica para qué sirve (se quita con la ✕). Y en Ajustes, «👋 Primeros pasos» para ver la presentación de la app.']],
   [88, ['🔔 Regalos compartidos: la campanita te avisa cuando otra persona del grupo añade un regalo, lo pasa a comprado (y quién lo pagó), cambia el precio o lo quita.']],
   [87, ['🤝 En los regalos compartidos que aún son idea ya no hay que decir quién lo pagó: se pregunta al pasarlo a comprado.']],
@@ -1092,7 +1142,7 @@ async function inviteApp() {
 
 📲 Android: ${APK_URL}
 🍏 iPhone u ordenador: ${location.origin}/
-📘 Guía: ${GUIDE}`;
+📘 Guía en una hoja: ${GUIDE_SHORT}`;
   const textOnly = () => window.open('https://wa.me/?text=' + encodeURIComponent(msg), '_blank');
   let blob = null;
   try { const r = await fetch(DL + 'flyer.jpg', { cache: 'no-store' }); if (r.ok) blob = await r.blob(); } catch { }
@@ -1209,17 +1259,19 @@ function choosePhoto(photos) {
   });
 }
 
+// Cumpleaños del contacto (solo en la app Android; el navegador no lo da)
+const contactBday = c => { const b = c?.birthday; return b?.day && b?.month ? { d: +b.day, m: +b.month, ...(b.year ? { y: +b.year } : {}) } : null; };
 async function pickOneContact() {
   if (NATIVE) {
     expectReturn();
-    const r = await nativeCall('Contacts', 'pickContact', { projection: { name: true, image: true } });
+    const r = await nativeCall('Contacts', 'pickContact', { projection: { name: true, image: true, birthday: true } });
     const c = r?.contact || {}, nm = c.name || {};
     const name = (nm.display || [nm.given, nm.middle, nm.family].filter(Boolean).join(' ') || '').trim();
     if (!name) return null;
     const img = await nativeContactImage(c);
     let photo = null;
     if (img) try { photo = await withTimeout(fetch(img).then(x => x.blob()).then(b => toDataURL(b, 300, 0.8)), 4000); } catch { }
-    return name ? { name, photo } : null;
+    return name ? { name, photo, bday: contactBday(c) } : null;
   }
   const [c] = (await pickContacts(false)) || [];
   const name = c && (c.name || []).map(x => (x || '').trim()).find(Boolean);
@@ -1980,7 +2032,7 @@ async function amigoFromContacts(ssId) {
   try {
     if (NATIVE) {
       expectReturn();
-      const r = await nativeCall('Contacts', 'pickContact', { projection: { name: true, image: true } });
+      const r = await nativeCall('Contacts', 'pickContact', { projection: { name: true, image: true, birthday: true } });
       const c = r?.contact || {}, nm = c.name || {};
       const name = (nm.display || [nm.given, nm.middle, nm.family].filter(Boolean).join(' ') || '').trim();
       if (!name) return toast('El contacto elegido no tiene nombre.', 3500);
@@ -2356,7 +2408,7 @@ function noticeSheet() {
   for (const n of ns) {
     const key = n.src === 'list' ? 'L' + n.listId : n.src;
     let g = groups.find(x => x.key === key);
-    if (!g) groups.push(g = { key, title: n.src === 'list' ? `⭐ Lista de ${listInfo.lists?.[n.listId]?.owner_name || '¿?'}` : n.src === 'gift' ? '🎁 Tus regalos' : n.src === 'group' ? '🤝 Regalos compartidos' : n.src === 'apk' ? '📲 La app' : '🎅 Amigo invisible', items: [] });
+    if (!g) groups.push(g = { key, title: n.src === 'list' ? `⭐ Lista de ${listInfo.lists?.[n.listId]?.owner_name || '¿?'}` : n.src === 'gift' ? '🎁 Tus regalos' : n.src === 'group' ? '🤝 Regalos compartidos' : n.src === 'bday' ? '🎂 Cumpleaños' : n.src === 'apk' ? '📲 La app' : '🎅 Amigo invisible', items: [] });
     g.items.push(n);
   }
   const when = t => new Date(t).toLocaleString('es-ES', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
@@ -2384,6 +2436,7 @@ async function openNotice(id) {
     return go('lista', n.listId);
   }
   if (n.src === 'gift') { const g = db.items.get(n.giftId); return g && !g.deleted ? giftForm(viewGift(g)) : toast('Ese regalo ya no está', 3000); }
+  if (n.src === 'bday') { const p = person(n.personId); if (!p) return toast('Esa persona ya no está', 3000); const nx = nextBday(p), ev = nx && bdayEvent(p, nx.iso); return ev ? go('evento', ev.id) : bdayEventForm(p); }
   if (n.src === 'group') { const g = n.giftId && db.items.get(n.giftId); return g && !g.deleted ? giftForm(viewGift(g)) : showGroup(n.groupId); }
   if (n.src === 'apk') return go('ajustes');
   if (n.src === 'amigo-gone') { const e = db.items.get(n.eventId); return e && !e.deleted ? go('evento', e.id) : toast('Ese evento ya se borró', 3000); }
@@ -2730,10 +2783,18 @@ function viewAjustes() {
     <p class="muted small">Se configura en cada dispositivo por separado.</p>
   </div>
 
+  <h2>🎂 Cumpleaños</h2>
+  <div class="card">
+    <label class="field" style="margin:0"><span>Avisarme de los cumpleaños (se ponen en la ficha de cada persona)</span>
+      <select id="bdayLead">${[[7, '1 semana antes'], [14, '2 semanas antes'], [21, '3 semanas antes'], [30, '1 mes antes'], [60, '2 meses antes'], [0, 'No avisarme']].map(([v, t]) => `<option value="${v}" ${bdayLead() === v ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
+    <p class="muted small" style="margin-bottom:0">El aviso sale en la campanita 🔔 al abrir la app, si esa persona aún no tiene un evento en esa fecha. Se configura en cada aparato.</p>
+  </div>
+
   <h2>📘 Guía y app</h2>
   <div class="card">
-    <p class="small" style="margin-top:0">La guía rápida con capturas y la última versión de la app para Android. Puedes mandárselas a quien quieras.</p>
-    <div class="btn-row"><button class="btn secondary" data-act="open-guide">📘 Ver la guía (PDF)</button><button class="btn secondary" data-act="get-apk">📲 Descargar la app (Android)</button></div>
+    <p class="small" style="margin-top:0">La guía en una hoja (lo básico en 5 pasos), la guía completa con capturas y la última versión de la app para Android. Puedes mandárselas a quien quieras.</p>
+    <div class="btn-row"><button class="btn secondary" data-act="open-guide-short">📄 Guía en una hoja</button><button class="btn secondary" data-act="open-guide">📘 Guía completa</button></div>
+    <div class="btn-row"><button class="btn secondary" data-act="get-apk">📲 Descargar la app (Android)</button></div>
     <div class="btn-row"><button class="btn secondary" data-act="invite-app">📤 Invitar a alguien a usar la app</button><button class="btn secondary" data-act="news">🎁 Novedades</button></div>
     <div class="btn-row"><button class="btn secondary" data-act="intro">👋 Primeros pasos</button><button class="btn secondary" data-act="tips-reset">💬 Volver a ver las ayudas</button></div>
     ${NATIVE ? `<div style="border-top:1px solid var(--line);margin-top:12px;padding-top:12px">
@@ -2765,7 +2826,7 @@ function viewAjustes() {
   </div>`}
   <label class="check" style="margin:18px 4px 6px"><input type="checkbox" data-act="toggle-log" ${localStorage.showLog ? 'checked' : ''}> <span class="small">🔧 Mostrar el registro (para buscar fallos)</span></label>
   ${localStorage.showLog ? `<div class="card small" style="white-space:pre-wrap;word-break:break-word;font-family:monospace">${esc(JSON.parse(localStorage.diag || '[]').join('\n')) || 'Vacío'}</div>` : ''}
-  <p class="muted small" style="text-align:center;margin-top:20px">Mi Regalario · versión 89</p>`;
+  <p class="muted small" style="text-align:center;margin-top:20px">Mi Regalario · versión 90</p>`;
 }
 
 // ---------- Hoja (formularios) ----------
@@ -3015,6 +3076,10 @@ function personForm(p = {}) {
       ${photoField(st.photo, true, '🙂')}
       ${canContacts() ? `<button type="button" class="btn small secondary" id="fromContact" style="margin:-4px 0 12px">📇 Coger nombre y foto de mis contactos</button>` : ''}
       <label class="field"><span>Nombre</span><input name="name" value="${esc(p.name)}" required></label>
+      <div class="field"><span>🎂 Cumpleaños (el año, si lo sabes, para saber cuántos cumple)</span><div style="display:flex;gap:6px">
+        <select name="bd" style="flex:0 0 72px"><option value="">Día</option>${Array.from({ length: 31 }, (_, i) => `<option ${p.bday?.d === i + 1 ? 'selected' : ''}>${i + 1}</option>`).join('')}</select>
+        <select name="bm" style="flex:1"><option value="">Mes</option>${MESES.map((m, i) => `<option value="${i + 1}" ${p.bday?.m === i + 1 ? 'selected' : ''}>${m}</option>`).join('')}</select>
+        <input name="by" inputmode="numeric" maxlength="4" placeholder="Año" value="${p.bday?.y || ''}" style="flex:0 0 76px"></div></div>
       ${activeEvents().length ? `<div class="field"><span>Le regalo en (el presupuesto se pone en cada evento)</span>
         ${activeEvents().map(e => `<label class="check" style="margin-bottom:6px"><input type="checkbox" name="ev" value="${e.id}" ${inEvent(e, p.id) || (!p.id && ui.view === 'evento' && ui.personId === e.id) ? 'checked' : ''}> ${esc(evName(e))}</label>`).join('')}</div>` : ''}
       <label class="field"><span>Notas (tallas, gustos…)</span><textarea name="notes">${esc(p.notes)}</textarea></label>
@@ -3028,6 +3093,7 @@ function personForm(p = {}) {
           if (!c) return toast('No ha llegado ningún contacto.', 3500);
           form.name.value = c.name;
           if (c.photo) { st.photo = c.photo; show(); }
+          if (c.bday) { form.bd.value = c.bday.d; form.bm.value = c.bday.m; form.by.value = c.bday.y || ''; }
           toast('Ahora pulsa «Guardar»');
         } catch (e) { toast('Problema con los contactos: ' + (e?.message || e), 5000); }
       });
@@ -3041,7 +3107,11 @@ function personForm(p = {}) {
     onSave: async fd => {
       const name = fd.get('name').trim();
       if (!name) throw new Error('Escribe el nombre.');
-      const saved = await db.save({ ...p, kind: 'person', name, evMigrated: true, notes: fd.get('notes').trim(), photo: st.photo });
+      const bd = +fd.get('bd'), bm = +fd.get('bm'), by = +fd.get('by');
+      if (!!bd !== !!bm) throw new Error('Para el cumpleaños, pon el día y el mes (o deja los dos vacíos).');
+      if (by && (by < 1900 || by > new Date().getFullYear())) throw new Error('El año del cumpleaños no es válido.');
+      const bday = bd && bm ? { d: bd, m: bm, ...(by ? { y: by } : {}) } : null;
+      const saved = await db.save({ ...p, kind: 'person', name, evMigrated: true, notes: fd.get('notes').trim(), photo: st.photo, bday });
       const want = fd.getAll('ev');
       for (const e of activeEvents()) {
         const has = inEvent(e, saved.id), on = want.includes(e.id);
@@ -3883,7 +3953,7 @@ async function nativePickContact() {
   try {
     diag('Contactos (Android): abriendo selector');
     expectReturn();
-    const r = await nativeCall('Contacts', 'pickContact', { projection: { name: true, image: true } });
+    const r = await nativeCall('Contacts', 'pickContact', { projection: { name: true, image: true, birthday: true } });
     const c = r?.contact || {};
     const nm = c.name || {};
     const name = (nm.display || [nm.given, nm.middle, nm.family].filter(Boolean).join(' ') || '').trim();
@@ -3891,7 +3961,7 @@ async function nativePickContact() {
     if (!name) return toast('El contacto elegido no tiene nombre.', 3500);
     if (people().some(p => p.name.toLowerCase() === name.toLowerCase())) return toast('Esa persona ya estaba en la lista.', 3500);
     const img = await nativeContactImage(c);
-    const p = await db.save({ kind: 'person', name, budget: null, evMigrated: true, notes: '', photo: null });
+    const p = await db.save({ kind: 'person', name, budget: null, evMigrated: true, notes: '', photo: null, bday: contactBday(c) });
     if (img) {
       let photo = null;
       try { photo = await withTimeout(fetch(img).then(x => x.blob()).then(b => toDataURL(b, 300, 0.8)), 4000); } catch { }
@@ -4623,6 +4693,7 @@ document.addEventListener('click', async e => {
     case 'photo-search': searchByPhoto(el); break;
     case 'welcome': welcomeSheet(); break;
     case 'intro': introSheet(); break;
+    case 'bday-event': bdayEventForm(person(id)); break;
     case 'tip-close': localStorage.tipsDone = JSON.stringify([...new Set([...tipsDone(), id])]); render(); break;
     case 'tips-reset': localStorage.removeItem('tipsDone'); toast('Las ayudas volverán a salir en cada apartado', 3000); break;
     case 'set-pw': newPasswordForm(false); break;
@@ -4651,6 +4722,7 @@ document.addEventListener('click', async e => {
     case 'notice-open': await openNotice(id); break;
     case 'notice-amigo': closeSheet(); go('amigo', id); break;
     case 'open-guide': openExternal(GUIDE); break;
+    case 'open-guide-short': openExternal(GUIDE_SHORT); break;
     case 'get-apk': openExternal(APK_URL); break;
     case 'invite-app': inviteApp(); break;
     case 'star': { const w = db.items.get(id), n = +el.dataset.n; await db.save({ ...w, stars: (+w.stars || 0) === n ? 0 : n }); break; }
@@ -4726,7 +4798,14 @@ document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible') { db.scheduleSync(200); setTimeout(() => enrichWishes(), 3000); }
 });
 window.addEventListener('online', () => db.scheduleSync(200));
-setInterval(() => { if (document.visibilityState === 'visible') db.syncNow().then(migrateToEvents).then(refreshGroups).then(refreshLists).then(syncAmigoEvents).then(() => refreshAmigo()).then(() => enrichWishes()); }, 60000);
+// Plazo del aviso de cumpleaños (Ajustes)
+document.addEventListener('change', e => {
+  if (e.target.id !== 'bdayLead') return;
+  localStorage.bdayLead = e.target.value;
+  toast(+e.target.value ? 'Hecho: te avisaré con ese tiempo' : 'No te avisaré de los cumpleaños', 3000);
+  checkBirthdays();
+});
+setInterval(() => { if (document.visibilityState === 'visible') db.syncNow().then(migrateToEvents).then(refreshGroups).then(refreshLists).then(syncAmigoEvents).then(() => refreshAmigo()).then(() => enrichWishes()).then(checkBirthdays); }, 60000);
 
 // ---------- App Android sin internet ----------
 // Con internet, se guarda una copia de la web (y del «puente» con el móvil que la app añade a la página) en el almacén
@@ -4759,7 +4838,7 @@ async function saveOfflineCopy() {
   await handleAuthReturn();
   history.replaceState({ view: 'personas' }, '');
   render();
-  db.syncNow().then(migrateToEvents).then(refreshGroups).then(refreshLists).then(syncAmigoEvents).then(() => enrichWishes());
+  db.syncNow().then(migrateToEvents).then(refreshGroups).then(refreshLists).then(syncAmigoEvents).then(() => enrichWishes()).then(checkBirthdays);
   setTimeout(saveOfflineCopy, 8000);
   // Primera vez: primeros pasos y, si no hay cuenta, la bienvenida para crearla
   if (!localStorage.introSeen && !localStorage.welcomed && !db.items.size && !location.search) whenUnlocked(() => setTimeout(() => { if (!sheet.open) introSheet(() => { if (!db.getSession() && !localStorage.welcomed) welcomeSheet(); }); }, 600));
