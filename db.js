@@ -61,6 +61,8 @@ export async function save(obj) {
   if (!obj.id) obj.id = uid();
   if (!obj.created_at) obj.created_at = new Date().toISOString();
   obj.updated_at = new Date().toISOString();
+  // Quién lo ha cambiado (versión 88: para avisar de cambios en regalos compartidos)
+  const me = userId(); if (me) obj.by = me;
   items.set(obj.id, obj);
   await idb.put('items', obj);
   dirty.add(obj.id);

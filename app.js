@@ -797,6 +797,7 @@ async function refreshGroups() {
     const changed = JSON.stringify(info) !== JSON.stringify(groupInfo);
     groupInfo = info; localStorage.groupInfo = JSON.stringify(info);
     await dedupeLinks('glink', 'groupId');
+    await detectGroupChanges();
     if (changed && !sheet.open) render();
   } catch (e) { /* sin compartir.sql en Supabase o sin conexión */ }
 }
@@ -965,8 +966,9 @@ function newPasswordForm(fromEmail) {
 
 // 🎁 Novedades: se enseñan una vez al abrir cuando hay algo nuevo desde la última vez (localStorage.newsSeen).
 // Al cambiar la app con algo que se note, añadir una entrada arriba con el número de versión nuevo.
-const WEB_V = 87;
+const WEB_V = 88;
 const NEWS = [
+  [88, ['🔔 Regalos compartidos: la campanita te avisa cuando otra persona del grupo añade un regalo, lo pasa a comprado (y quién lo pagó), cambia el precio o lo quita.']],
   [87, ['🤝 En los regalos compartidos que aún son idea ya no hay que decir quién lo pagó: se pregunta al pasarlo a comprado.']],
   [86, ['♥ Los regalos que salen de la lista de deseos de alguien muestran también sus corazones (cuánto lo desea), junto a «⭐ De su lista».']],
   [85, ['🕵️ Lo que recoges tú de cada persona (de WhatsApp o enlaces) ahora se llama «Pistas», para no confundirlo con la lista de deseos que te comparte esa persona.', '⭐ Al pasar algo de su lista de deseos, si ya tenías ese regalo apuntado, te pregunta si es el mismo y los une en vez de repetirlo. En un regalo ya hecho puedes elegir «⭐ Es de su lista de deseos». Los regalos unidos llevan la etiqueta «⭐ De su lista».', '♥ Cuánto deseas algo ahora se marca con corazones en vez de estrellas: la ⭐ queda solo para las listas.']],
@@ -2251,6 +2253,53 @@ async function detectListChanges() {
   if (added) { toast(`🔔 Hay ${added === 1 ? 'un aviso nuevo' : added + ' avisos nuevos'} en tus listas compartidas`, 4000); renderBell(); }
 }
 
+// Cambios en los regalos compartidos hechos por otra persona del grupo (versión 88). Igual que con las listas:
+// se compara con lo último que vio este aparato (localStorage.groupSnap, por grupo; grupo nuevo = punto de partida).
+// Quién lo cambió sale de `by` (lo pone db.save); lo que cambio yo (en cualquier aparato) no avisa.
+const giftSig = g => ({ t: g.title || '', st: g.status || 'idea', p: hasPrice(g) ? priceTxt(g) : '', py: g.payer || '', by: g.by || '' });
+const cap = s => s.charAt(0).toUpperCase() + s.slice(1);
+async function detectGroupChanges() {
+  const snap = JSON.parse(localStorage.groupSnap || '{}'), next = {}, me = db.userId();
+  let added = 0;
+  for (const gid of Object.keys(groupInfo)) {
+    const cur = {};
+    for (const g of db.list('gift')) if (g.groupId === gid) cur[g.id] = giftSig(g);
+    next[gid] = cur;
+    const old = snap[gid];
+    if (!old) continue;
+    const info = groupInfo[gid], where = ` (regalos de ${info.person_name || '¿?'}${info.event_name ? ' · ' + info.event_name : ''})`;
+    const who = by => cap(by ? memberName(gid, by) : 'alguien');
+    const list = [];
+    for (const [id, s] of Object.entries(cur)) {
+      const o = old[id], it = db.items.get(id);
+      if (!s.by || s.by === me) continue;
+      const W = who(s.by);
+      if (!o) { list.push({ id, key: `group:${id}:new`, text: `🤝 ${W} ha añadido «${s.t}»${where}` }); continue; }
+      const ch = [];
+      if (o.st !== s.st) {
+        const st = statusOf(s.st);
+        ch.push(`${st[2]} ${W} ha pasado «${s.t}» a ${st[1]}${s.st !== 'idea' && s.py ? ` (pagó ${memberName(gid, s.py)}${s.p ? ', ' + s.p : ''})` : ''}`);
+      } else {
+        if (o.p !== s.p) ch.push(`💶 ${W} ha cambiado el precio de «${s.t}»: ${o.p || 'sin precio'} → ${s.p || 'sin precio'}`);
+        if (o.py !== s.py && s.st !== 'idea' && s.py) ch.push(`💶 ${W} ha cambiado quién pagó «${s.t}»: ${memberName(gid, s.py)}`);
+      }
+      if (o.t !== s.t) ch.push(`✏️ ${W} ha cambiado el nombre de «${o.t}» a «${s.t}»`);
+      ch.forEach((text, i) => list.push({ id, key: `group:${id}:${it?.updated_at || todayISO()}:${i}`, text: text + where }));
+    }
+    for (const [id, o] of Object.entries(old)) if (!cur[id]) {
+      const by = db.items.get(id)?.by;
+      if (by === me) continue;
+      list.push({ id, key: `group:${id}:gone`, text: `🗑️ ${who(by)} ha quitado «${o.t}»${where}` });
+    }
+    if (!list.length) continue;
+    if (list.length > 6) {   // muchos cambios a la vez: un solo aviso
+      if (await addNotice(`group:${gid}:batch:${list.map(x => x.key).sort().join(',')}`, { src: 'group', groupId: gid, text: `🤝 Hay ${list.length} cambios en los regalos compartidos${where}` })) added++;
+    } else for (const x of list) if (await addNotice(x.key, { src: 'group', groupId: gid, giftId: x.id, text: x.text })) added++;
+  }
+  localStorage.groupSnap = JSON.stringify(next);
+  if (added) { toast(`🔔 Hay ${added === 1 ? 'un aviso nuevo' : added + ' avisos nuevos'} en tus regalos compartidos`, 4000); renderBell(); }
+}
+
 // El buzón
 function noticeSheet() {
   const ns = notices(), am = Object.values(ssInfo.notes || {}).flat();
@@ -2258,7 +2307,7 @@ function noticeSheet() {
   for (const n of ns) {
     const key = n.src === 'list' ? 'L' + n.listId : n.src;
     let g = groups.find(x => x.key === key);
-    if (!g) groups.push(g = { key, title: n.src === 'list' ? `⭐ Lista de ${listInfo.lists?.[n.listId]?.owner_name || '¿?'}` : n.src === 'gift' ? '🎁 Tus regalos' : n.src === 'apk' ? '📲 La app' : '🎅 Amigo invisible', items: [] });
+    if (!g) groups.push(g = { key, title: n.src === 'list' ? `⭐ Lista de ${listInfo.lists?.[n.listId]?.owner_name || '¿?'}` : n.src === 'gift' ? '🎁 Tus regalos' : n.src === 'group' ? '🤝 Regalos compartidos' : n.src === 'apk' ? '📲 La app' : '🎅 Amigo invisible', items: [] });
     g.items.push(n);
   }
   const when = t => new Date(t).toLocaleString('es-ES', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
@@ -2269,7 +2318,7 @@ function noticeSheet() {
     body: `${amHtml}
       ${groups.map(g => `<h3 style="margin:14px 4px 6px">${esc(g.title)}</h3>${g.items.map(n => `<div class="card clickable small" data-act="notice-open" data-id="${n.id}" style="padding:10px 12px;${n.read ? 'opacity:.55' : 'border-left:4px solid var(--gold)'}">
         <div>${n.read ? '' : '<b>● </b>'}${esc(n.text)}</div><div class="muted" style="font-size:.78rem;margin-top:2px">${when(n.at)}</div></div>`).join('')}`).join('')}
-      ${!ns.length && !am.length ? '<div class="empty"><b>🔔</b>No tienes avisos.<br><span class="small">Aquí te avisaremos de los cambios en las listas de deseos que sigues.</span></div>' : ''}
+      ${!ns.length && !am.length ? '<div class="empty"><b>🔔</b>No tienes avisos.<br><span class="small">Aquí te avisaremos de los cambios en las listas de deseos que sigues y en los regalos que compartes.</span></div>' : ''}
       ${ns.some(n => !n.read) ? '<div class="btn-row"><button type="button" class="btn secondary" id="readAll">✔ Marcar todo como leído</button></div>' : ''}
       <p class="muted small">Los avisos leídos se borran solos a la semana.</p>`,
     onOpen: f => {
@@ -2286,6 +2335,7 @@ async function openNotice(id) {
     return go('lista', n.listId);
   }
   if (n.src === 'gift') { const g = db.items.get(n.giftId); return g && !g.deleted ? giftForm(viewGift(g)) : toast('Ese regalo ya no está', 3000); }
+  if (n.src === 'group') { const g = n.giftId && db.items.get(n.giftId); return g && !g.deleted ? giftForm(viewGift(g)) : showGroup(n.groupId); }
   if (n.src === 'apk') return go('ajustes');
   if (n.src === 'amigo-gone') { const e = db.items.get(n.eventId); return e && !e.deleted ? go('evento', e.id) : toast('Ese evento ya se borró', 3000); }
 }
@@ -2665,7 +2715,7 @@ function viewAjustes() {
   </div>`}
   <label class="check" style="margin:18px 4px 6px"><input type="checkbox" data-act="toggle-log" ${localStorage.showLog ? 'checked' : ''}> <span class="small">🔧 Mostrar el registro (para buscar fallos)</span></label>
   ${localStorage.showLog ? `<div class="card small" style="white-space:pre-wrap;word-break:break-word;font-family:monospace">${esc(JSON.parse(localStorage.diag || '[]').join('\n')) || 'Vacío'}</div>` : ''}
-  <p class="muted small" style="text-align:center;margin-top:20px">Mi Regalario · versión 87</p>`;
+  <p class="muted small" style="text-align:center;margin-top:20px">Mi Regalario · versión 88</p>`;
 }
 
 // ---------- Hoja (formularios) ----------
@@ -4412,6 +4462,8 @@ document.addEventListener('click', async e => {
   const a = el.dataset.act;
   if (a === 'reimburse') return; // lo maneja 'change'
   e.preventDefault();
+  // El aviso del amigo invisible (en la campanita) también acaba en -amigo, pero no es un botón del sorteo (arreglado en la versión 88)
+  if (a === 'notice-amigo') { closeSheet(); go('amigo', id); return; }
   if (a.endsWith('-amigo') || a.startsWith('add-amigo') || a === 'rm-amigo-person') { await amigoAct(a, id); return; }
   switch (a) {
     case 'open-person': go('persona', id); break;
