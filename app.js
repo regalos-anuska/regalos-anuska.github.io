@@ -376,7 +376,54 @@ async function checkBirthdays() {
     const text = `🎂 El ${n.date.getDate()} de ${MESES[n.date.getMonth()]} es el cumpleaños de ${p.name}${n.age ? ` (cumple ${n.age})` : ''}, ${whenTxt(n.days)}. ¿Creas un evento para regalarle?`;
     if (await addNotice(`bday:${p.id}:${n.date.getFullYear()}`, { src: 'bday', personId: p.id, text })) added++;
   }
-  if (added) { toast(`🎂 ${added === 1 ? 'Se acerca un cumpleaños' : 'Se acercan ' + added + ' cumpleaños'}: míralo en los avisos 🔔`, 4500); renderBell(); }
+  if (added && !upcomingBdays(lead).every(([, n]) => n.days === 0)) { toast(`🎂 ${added === 1 ? 'Se acerca un cumpleaños' : 'Se acercan ' + added + ' cumpleaños'}: míralo en los avisos 🔔`, 4500); }
+  if (added) renderBell();
+}
+// 🎉 Hoy es su cumpleaños (versión 96): al abrir la app, una tarjeta grande con confeti, una vez al día por aparato
+// (localStorage.bdayParty = fecha de hoy). Espera a que no haya otra ventana abierta (novedades, bienvenida…).
+function bdayParty(tries = 0) {
+  const today = todayISO();
+  if (localStorage.bdayParty === today) return;
+  const hoy = people().filter(p => nextBday(p)?.days === 0);
+  if (!hoy.length) return;
+  if ((sheet.open || document.querySelector('dialog[open]')) && tries < 40) return setTimeout(() => bdayParty(tries + 1), 1500);
+  localStorage.bdayParty = today;
+  const d = new Date(), fecha = `${d.getDate()} de ${MESES[d.getMonth()]}`;
+  const dlg = document.createElement('dialog');
+  dlg.className = 'bday-party';
+  dlg.innerHTML = `<canvas></canvas><div class="bp-card">
+    <div class="bp-cake">🎂</div>
+    <h2>¡Hoy es ${hoy.length === 1 ? 'el cumpleaños de' : 'el cumpleaños de…'}</h2>
+    ${hoy.map(p => { const n = nextBday(p); return `<div class="bp-person" data-p="${p.id}">${avatar(p, 'huge')}
+      <div class="bp-name">${esc(p.name)}!</div><div class="bp-date">${fecha}${n.age ? ` · cumple ${n.age} años` : ''}</div></div>`; }).join('')}
+    <div class="btn-row" style="justify-content:center">${hoy.length === 1 ? `<button type="button" class="btn" data-go="${hoy[0].id}">🎁 Ver su ficha</button>` : ''}<button type="button" class="btn secondary" data-x>Cerrar</button></div></div>`;
+  document.body.append(dlg);
+  const cv = dlg.querySelector('canvas'), cx = cv.getContext('2d');
+  const W = () => (cv.width = innerWidth), H = () => (cv.height = innerHeight); W(); H();
+  const cols = ['#e0435a', '#f2b01e', '#2f6b52', '#4aa3df', '#a35bd6', '#ff8a3d'];
+  const bits = Array.from({ length: 160 }, () => ({ x: Math.random() * cv.width, y: -Math.random() * cv.height, w: 6 + Math.random() * 6, h: 8 + Math.random() * 8,
+    vy: 1.6 + Math.random() * 2.6, vx: -1 + Math.random() * 2, r: Math.random() * 6, vr: -0.15 + Math.random() * 0.3, c: cols[Math.floor(Math.random() * cols.length)] }));
+  let run = true; const t0 = Date.now();
+  const frame = () => {
+    if (!run) return;
+    cx.clearRect(0, 0, cv.width, cv.height);
+    const fresh = Date.now() - t0 < 6000;   // 6 s cayendo; luego se acaban los que quedan
+    let alive = 0;
+    for (const b of bits) {
+      b.y += b.vy; b.x += b.vx + Math.sin((b.y + b.r * 40) / 40) * 0.6; b.r += b.vr;
+      if (b.y > cv.height + 20) { if (!fresh) continue; b.y = -20; b.x = Math.random() * cv.width; }
+      alive++;
+      cx.save(); cx.translate(b.x, b.y); cx.rotate(b.r); cx.fillStyle = b.c; cx.fillRect(-b.w / 2, -b.h / 2, b.w, b.h * Math.abs(Math.cos(b.r))); cx.restore();
+    }
+    if (alive) requestAnimationFrame(frame);
+  };
+  requestAnimationFrame(frame);
+  const close = () => { run = false; dlg.close(); };
+  dlg.querySelector('[data-x]').onclick = close;
+  dlg.querySelector('[data-go]')?.addEventListener('click', e => { const id = e.target.dataset.go; close(); go('persona', id); });
+  dlg.querySelectorAll('.bp-person').forEach(el => el.addEventListener('click', () => { close(); go('persona', el.dataset.p); }));
+  dlg.addEventListener('close', () => { run = false; dlg.remove(); });
+  dlg.showModal();
 }
 function bdaySection() {
   const list = upcomingBdays(60); if (!list.length) return '';
@@ -1085,8 +1132,9 @@ function newPasswordForm(fromEmail) {
 
 // 🎁 Novedades: se enseñan una vez al abrir cuando hay algo nuevo desde la última vez (localStorage.newsSeen).
 // Al cambiar la app con algo que se note, añadir una entrada arriba con el número de versión nuevo.
-const WEB_V = 95;
+const WEB_V = 96;
 const NEWS = [
+  [96, ['🎉 El día del cumpleaños de alguien de tu lista, al abrir la app te sale una tarjeta con su foto y confeti.']],
   [95, ['📇 En la app de Android, «Contactos» enseña todos tus contactos para marcar varios a la vez (en Personas y en el amigo invisible). La primera vez pide permiso para verlos.', '🎅 Al añadir participantes al amigo invisible puedes marcar «Añadir también a mis Personas».']],
   [94, ['📇 El botón «Contactos» está ahora arriba en Personas, junto a buscar. En el ordenador explica cómo sacar tus contactos de Google y te deja marcar solo a quienes quieres añadir (con su foto y su cumpleaños, si los tienen).']],
   [93, ['👪 En Personas puedes buscar por nombre (si tienes más de 6) y ordenar: A-Z, por el evento más próximo o por el próximo cumpleaños.']],
@@ -2871,7 +2919,7 @@ function viewAjustes() {
   </div>`}
   <label class="check" style="margin:18px 4px 6px"><input type="checkbox" data-act="toggle-log" ${localStorage.showLog ? 'checked' : ''}> <span class="small">🔧 Mostrar el registro (para buscar fallos)</span></label>
   ${localStorage.showLog ? `<div class="card small" style="white-space:pre-wrap;word-break:break-word;font-family:monospace">${esc(JSON.parse(localStorage.diag || '[]').join('\n')) || 'Vacío'}</div>` : ''}
-  <p class="muted small" style="text-align:center;margin-top:20px">Mi Regalario · versión 95</p>`;
+  <p class="muted small" style="text-align:center;margin-top:20px">Mi Regalario · versión 96</p>`;
 }
 
 // ---------- Hoja (formularios) ----------
@@ -4988,6 +5036,7 @@ async function saveOfflineCopy() {
   else if (!db.getSession() && !localStorage.welcomed && !db.items.size && !location.search) whenUnlocked(() => setTimeout(() => { if (!sheet.open && !db.getSession()) welcomeSheet(); }, 600));
   setTimeout(checkApkUpdate, 4000);
   if (localStorage.welcomed || db.items.size || db.getSession()) checkNews(); else localStorage.newsSeen = WEB_V;
+  whenUnlocked(() => setTimeout(bdayParty, 1800));
   handleCodeLink();
   if (NATIVE) {
     try { await CAP.Plugins.ShareIn.addListener('shareReceived', handleNativeShare); }
