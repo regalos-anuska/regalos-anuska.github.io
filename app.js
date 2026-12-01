@@ -234,6 +234,10 @@ function render() {
   $('#title').textContent = p ? p.name : ev ? evName(ev) : lst === 'me' ? '⭐ Mis deseos' : lst ? 'Lista de ' + (lst.owner_name || '¿?') : ss ? '🎅 ' + ss.name : titles[ui.view];
   $('#back').hidden = !p && !ev && !lst && !ss;
   $('#fab').hidden = ui.view === 'ajustes' || !!(lst && lst !== 'me') || !!ss;
+  // Botón ＋ con una palabra según la pantalla (versión 102)
+  const fabTxt = { personas: 'Persona', persona: 'Regalo', evento: 'Regalo', regalos: 'Regalo', listas: 'Deseo', lista: 'Deseo', cuentas: 'Dinero' }[ui.view] || (ui.view === 'eventos' ? (localStorage.evTab === 'amigo' ? 'Sorteo' : 'Evento') : 'Regalo');
+  $('#fab').innerHTML = `<svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v16M4 12h16" stroke="#fff" stroke-width="3.2" stroke-linecap="round"/></svg><span>${fabTxt}</span>`;
+  $('#fab').setAttribute('aria-label', 'Añadir ' + fabTxt.toLowerCase());
   const tab = { persona: 'personas', evento: 'eventos', lista: 'listas', amigo: 'eventos' }[ui.view] || ui.view;
   document.querySelectorAll('[data-nav]').forEach(b => b.classList.toggle('active', b.dataset.nav === tab));
   const v = $('#view');
@@ -1148,8 +1152,9 @@ function newPasswordForm(fromEmail) {
 
 // 🎁 Novedades: se enseñan una vez al abrir cuando hay algo nuevo desde la última vez (localStorage.newsSeen).
 // Al cambiar la app con algo que se note, añadir una entrada arriba con el número de versión nuevo.
-const WEB_V = 98;
+const WEB_V = 102;
 const NEWS = [
+  [102, ['➕ El botón de añadir dice qué añade en cada pantalla: Persona, Regalo, Evento, Sorteo, Deseo o Dinero.']],
   [98, ['🎅 El amigo invisible tiene su propio botón arriba en Eventos.', '👪 Dentro de un evento, cada persona tiene una cabecera de color; tócala para plegar o desplegar sus regalos.']],
   [97, ['🕰 Un evento pasa a «Pasados» (en gris, al final) al día siguiente de su fecha y deja de contar en el presupuesto de los próximos. En Cuentas, abajo, ves lo gastado cada año.']],
   [96, ['🎉 El día del cumpleaños de alguien de tu lista, al abrir la app te sale una tarjeta con su foto y confeti.']],
@@ -2801,7 +2806,8 @@ function yearSummary() {
 function moneySection(ps, famPending, evId = null) {
   const withMoney = ps.map(p => [p, personStats(p.id, evId)]).filter(([, st]) => st.ms.length);
   const intro = `<p class="muted small" style="margin:0 0 8px">Lo que te dan los familiares para que compres los regalos de alguien. Pon una <b>previsión</b> (lo de otros años) y, cuando te lo den, rellena lo que te han dado de verdad. Se descuenta de tu gasto.</p>`;
-  const add = `<div class="btn-row"><button class="btn secondary small" data-act="new-money">＋ Añadir dinero de un familiar</button></div>`;
+  // Se añade con el botón «＋ Dinero» de abajo (versión 102)
+  const add = `<p class="muted small" style="margin:4px 0 0">Pulsa <b>＋ Dinero</b> para añadirlo.</p>`;
   if (!withMoney.length) return `<div class="card">${intro}${add}</div>`;
   return `${famPending ? `<div class="muted small" style="margin:0 4px 8px">Pendiente de que te den: <b>${eur(famPending)}</b> (previsto)</div>` : ''}
   ${withMoney.map(([p, st]) => `<div class="card">
@@ -2956,7 +2962,7 @@ function viewAjustes() {
   </div>`}
   <label class="check" style="margin:18px 4px 6px"><input type="checkbox" data-act="toggle-log" ${localStorage.showLog ? 'checked' : ''}> <span class="small">🔧 Mostrar el registro (para buscar fallos)</span></label>
   ${localStorage.showLog ? `<div class="card small" style="white-space:pre-wrap;word-break:break-word;font-family:monospace">${esc(JSON.parse(localStorage.diag || '[]').join('\n')) || 'Vacío'}</div>` : ''}
-  <p class="muted small" style="text-align:center;margin-top:20px">Mi Regalario · versión 101</p>`;
+  <p class="muted small" style="text-align:center;margin-top:20px">Mi Regalario · versión 102</p>`;
 }
 
 // ---------- Hoja (formularios) ----------
@@ -5011,6 +5017,7 @@ $('#fab').onclick = () => {
   else if (ui.view === 'eventos') eventForm();
   else if (ui.view === 'evento') giftForm({}, { eventId: ui.personId });
   else if (ui.view === 'listas' || ui.view === 'lista') myWishForm();
+  else if (ui.view === 'cuentas') moneyForm({}, null, ui.cEvent || '');
   else giftForm({}, { personId: ui.fPerson || '', eventId: eventOf(ui.fEvent) ? ui.fEvent : '' });
 };
 
