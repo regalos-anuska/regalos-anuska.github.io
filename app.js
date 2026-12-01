@@ -1216,8 +1216,9 @@ function newPasswordForm(fromEmail) {
 
 // 🎁 Novedades: se enseñan una vez al abrir cuando hay algo nuevo desde la última vez (localStorage.newsSeen).
 // Al cambiar la app con algo que se note, añadir una entrada arriba con el número de versión nuevo.
-const WEB_V = 106;
+const WEB_V = 107;
 const NEWS = [
+  [107, ['🔔 Notificaciones en el móvil Android aunque la app esté cerrada: cambios en las listas que sigues y en los regalos compartidos (juntos cada 10 minutos), avisos del amigo invisible y cumpleaños. Actualiza la app y actívalas en Ajustes → 🔔 Notificaciones.']],
   [106, ['🎁 El logo de la app se ve arriba en la barra y en Ajustes.', '👫 En un regalo para varias personas, la persona elegida en «Para» ya sale marcada en la lista.']],
   [105, ['👫 Un regalo puede ser para varias personas (por ejemplo, papá y mamá): marca «Es para más personas» y el precio se reparte.', '💶 Presupuestos con rango («entre 30 y 40 €») para cada persona, para el evento entero y para el amigo invisible. El evento puede tener su propio presupuesto (útil si cada uno compra un regalo sin saber para quién).', '🤝 Regalos a medias: salir de un grupo, repartos que no sean a partes iguales y, en Cuentas, cuánto te deben o debes en total.', '📆 En Cuentas, lo gastado en Navidad (Nochebuena y Reyes juntos), en cumpleaños y en otros eventos.', '🎁 Logo nuevo.']],
   [104, ['✂️ Al elegir una foto (de una persona o de un regalo) puedes recortarla: arrástrala y acércala para que se vea lo que quieres. También con «✂️ Recortar la foto» en las opciones de la foto.']],
@@ -3012,6 +3013,7 @@ function viewAjustes() {
     <p class="muted small">Se configura en cada dispositivo por separado.</p>
   </div>
 
+  ${pushCard()}
   <h2>🎂 Cumpleaños</h2>
   <div class="card">
     <label class="field" style="margin:0"><span>Avisarme de los cumpleaños (se ponen en la ficha de cada persona)</span>
@@ -3055,7 +3057,7 @@ function viewAjustes() {
   </div>`}
   <label class="check" style="margin:18px 4px 6px"><input type="checkbox" data-act="toggle-log" ${localStorage.showLog ? 'checked' : ''}> <span class="small">🔧 Mostrar el registro (para buscar fallos)</span></label>
   ${localStorage.showLog ? `<div class="card small" style="white-space:pre-wrap;word-break:break-word;font-family:monospace">${esc(JSON.parse(localStorage.diag || '[]').join('\n')) || 'Vacío'}</div>` : ''}
-  <p class="muted small" style="text-align:center;margin-top:20px">Mi Regalario · versión 106</p>`;
+  <p class="muted small" style="text-align:center;margin-top:20px">Mi Regalario · versión 107</p>`;
 }
 
 // ---------- Hoja (formularios) ----------
@@ -5233,8 +5235,46 @@ addEventListener('scroll', () => {
   if (y < 60 || y < lastY - 4) f.classList.remove('mini'); else if (y > lastY + 4) f.classList.add('mini');
   lastY = y;
 }, { passive: true });
+// ---------- 🔔 Notificaciones en el móvil (en preparación: .apk 2.9 + notificaciones.sql) ----------
+// Solo en la app Android con el complemento PushNotifications. Al activarlas en Ajustes (localStorage.pushOn) se pide permiso,
+// el móvil recibe su «dirección de avisos» (token de Firebase) y se guarda en Supabase (push_register). Al desactivarlas, se borra.
+const PUSH = () => NATIVE && CAP.Plugins?.PushNotifications;
+const pushOn = () => localStorage.pushOn === '1';
+let pushReady = false;
+async function pushSetup() {
+  const P = PUSH(); if (!P || !db.getSession() || !pushOn()) return;
+  if (!pushReady) {
+    pushReady = true;
+    P.addListener('registration', async t => {
+      localStorage.pushToken = t.value;
+      try { await db.rpc('push_register', { p_token: t.value, p_platform: 'android' }); diag('Notificaciones: móvil registrado'); }
+      catch (e) { diag('Notificaciones: no se ha podido registrar (' + (e?.message || e) + ')'); }
+    });
+    P.addListener('registrationError', e => diag('Notificaciones: error al registrar ' + JSON.stringify(e)));
+    // Al tocar una notificación: abrir donde toque (los avisos llevan data.view y data.id)
+    P.addListener('pushNotificationActionPerformed', a => { const d = a?.notification?.data || {}; if (d.view) go(d.view, d.id || null); else noticeSheet(); });
+  }
+  let st = await P.checkPermissions();
+  if (st.receive === 'prompt' || st.receive === 'prompt-with-rationale') st = await P.requestPermissions();
+  if (st.receive !== 'granted') { localStorage.pushOn = '0'; toast('Sin permiso para notificaciones. Puedes darlo en los ajustes del móvil → Aplicaciones → Mi Regalario → Notificaciones.', 6000); if (ui.view === 'ajustes') render(); return; }
+  await P.register();
+}
+async function pushOff() {
+  const t = localStorage.pushToken;
+  if (t) { try { await db.api('push_tokens?token=eq.' + encodeURIComponent(t), { method: 'DELETE', headers: { Prefer: 'return=minimal' } }); } catch { } }
+  try { await PUSH()?.unregister?.(); } catch { }
+  localStorage.removeItem('pushToken');
+}
+const pushCard = () => `<h2>🔔 Notificaciones</h2>
+  <div class="card">${!NATIVE ? '<p class="muted small" style="margin:0">Por ahora, las notificaciones con la app cerrada solo están en la app de Android. Aquí te avisa la campanita al abrirla.</p>'
+    : !PUSH() ? '<p class="small" style="margin:0">Para recibir notificaciones aunque la app esté cerrada, actualiza la app (⬆️ Actualizar, más abajo).</p>'
+    : !db.getSession() ? '<p class="muted small" style="margin:0">Para recibir notificaciones hay que entrar con tu cuenta.</p>'
+    : `<label class="check" style="margin:0"><input type="checkbox" id="pushToggle" ${pushOn() ? 'checked' : ''}> <span>Avisarme en el móvil aunque la app esté cerrada</span></label>
+      <p class="muted small" style="margin:6px 0 0">Cambios en las listas que sigues, en los regalos compartidos, en el amigo invisible y cumpleaños cercanos. Se configura en cada móvil.</p>`}</div>`;
+
 // Plazo del aviso de cumpleaños (Ajustes)
 document.addEventListener('change', e => {
+  if (e.target.id === 'pushToggle') { localStorage.pushOn = e.target.checked ? '1' : '0'; if (e.target.checked) pushSetup(); else pushOff().then(() => toast('Notificaciones desactivadas en este móvil', 3000)); return; }
   if (e.target.id !== 'bdayLead') return;
   localStorage.bdayLead = e.target.value;
   toast(+e.target.value ? 'Hecho: te avisaré con ese tiempo' : 'No te avisaré de los cumpleaños', 3000);
@@ -5273,7 +5313,7 @@ async function saveOfflineCopy() {
   await handleAuthReturn();
   history.replaceState({ view: 'personas' }, '');
   render();
-  db.syncNow().then(migrateToEvents).then(refreshGroups).then(refreshLists).then(syncAmigoEvents).then(() => enrichWishes()).then(checkBirthdays);
+  db.syncNow().then(migrateToEvents).then(refreshGroups).then(refreshLists).then(syncAmigoEvents).then(() => enrichWishes()).then(checkBirthdays).then(() => pushSetup().catch(() => {}));
   setTimeout(saveOfflineCopy, 8000);
   // Primera vez: primeros pasos y, si no hay cuenta, la bienvenida para crearla
   if (!localStorage.introSeen && !localStorage.welcomed && !db.items.size && !location.search) whenUnlocked(() => setTimeout(() => { if (!sheet.open) introSheet(() => { if (!db.getSession() && !localStorage.welcomed) welcomeSheet(); }); }, 600));
