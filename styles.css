@@ -38,7 +38,7 @@ button { cursor: pointer; }
 .sync-dot.busy { background: var(--gold); }
 .sync-dot.error { background: #ff6b6b; }
 
-main { padding: 12px; max-width: 760px; margin: 0 auto; }
+main { padding: 12px 12px 84px; max-width: 760px; margin: 0 auto; }   /* abajo, hueco para que el botón ＋ no tape lo último (versión 103) */
 
 /* Barra inferior */
 .bottom {
@@ -60,6 +60,11 @@ main { padding: 12px; max-width: 760px; margin: 0 auto; }
   box-shadow: 0 8px 20px rgba(163,32,26,.4), 0 2px 4px rgba(0,0,0,.2); cursor: pointer;
 }
 .fab:active { transform: scale(.96); }
+/* Al bajar por la lista se queda en un círculo con el + (versión 103) */
+.fab { transition: padding .25s, gap .25s; }
+.fab span { max-width: 160px; overflow: hidden; white-space: nowrap; transition: max-width .25s, opacity .2s; }
+.fab.mini { padding: 0 16px; gap: 0; }
+.fab.mini span { max-width: 0; opacity: 0; }
 
 /* Tarjetas y listas */
 .card { background: var(--card); border-radius: var(--radius); padding: 12px; margin-bottom: 10px; box-shadow: 0 1px 2px rgba(0,0,0,.06); }

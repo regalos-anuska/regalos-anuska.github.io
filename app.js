@@ -1152,8 +1152,9 @@ function newPasswordForm(fromEmail) {
 
 // 🎁 Novedades: se enseñan una vez al abrir cuando hay algo nuevo desde la última vez (localStorage.newsSeen).
 // Al cambiar la app con algo que se note, añadir una entrada arriba con el número de versión nuevo.
-const WEB_V = 102;
+const WEB_V = 103;
 const NEWS = [
+  [103, ['➕ Al bajar por una lista, el botón de añadir se hace pequeño para no tapar nada, y al final de cada pantalla queda un hueco para que se vea lo último.']],
   [102, ['➕ El botón de añadir dice qué añade en cada pantalla: Persona, Regalo, Evento, Sorteo, Deseo o Dinero.']],
   [98, ['🎅 El amigo invisible tiene su propio botón arriba en Eventos.', '👪 Dentro de un evento, cada persona tiene una cabecera de color; tócala para plegar o desplegar sus regalos.']],
   [97, ['🕰 Un evento pasa a «Pasados» (en gris, al final) al día siguiente de su fecha y deja de contar en el presupuesto de los próximos. En Cuentas, abajo, ves lo gastado cada año.']],
@@ -2962,7 +2963,7 @@ function viewAjustes() {
   </div>`}
   <label class="check" style="margin:18px 4px 6px"><input type="checkbox" data-act="toggle-log" ${localStorage.showLog ? 'checked' : ''}> <span class="small">🔧 Mostrar el registro (para buscar fallos)</span></label>
   ${localStorage.showLog ? `<div class="card small" style="white-space:pre-wrap;word-break:break-word;font-family:monospace">${esc(JSON.parse(localStorage.diag || '[]').join('\n')) || 'Vacío'}</div>` : ''}
-  <p class="muted small" style="text-align:center;margin-top:20px">Mi Regalario · versión 102</p>`;
+  <p class="muted small" style="text-align:center;margin-top:20px">Mi Regalario · versión 103</p>`;
 }
 
 // ---------- Hoja (formularios) ----------
@@ -5044,6 +5045,13 @@ document.addEventListener('input', e => {
   document.querySelectorAll('[data-act="open-person"][data-name]').forEach(c => { const on = !q || c.dataset.name.includes(q); c.hidden = !on; if (on) n++; });
   const none = document.getElementById('pNone'); if (none) none.hidden = !!n;
 });
+// Botón ＋: al bajar por la lista se encoge a un círculo; al subir o volver arriba recupera el texto (versión 103)
+let lastY = 0;
+addEventListener('scroll', () => {
+  const y = scrollY, f = document.getElementById('fab'); if (!f) return;
+  if (y < 60 || y < lastY - 4) f.classList.remove('mini'); else if (y > lastY + 4) f.classList.add('mini');
+  lastY = y;
+}, { passive: true });
 // Plazo del aviso de cumpleaños (Ajustes)
 document.addEventListener('change', e => {
   if (e.target.id !== 'bdayLead') return;
