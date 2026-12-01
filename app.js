@@ -1024,7 +1024,7 @@ function startShare(pid, evId) {
       } catch (e) {
         throw new Error('No se ha podido crear. ¿Has ejecutado compartir.sql en Supabase? (' + e.message + ')');
       }
-      await db.save({ id: await uuidFrom('glink:' + gid), kind: 'glink', groupId: gid, personId: pid, eventId: evId });
+      await db.save({ id: await uuidMine('glink:' + gid), kind: 'glink', groupId: gid, personId: pid, eventId: evId });
       for (const id of fd.getAll('g')) {
         const { personId, eventId, ...rest } = db.items.get(id);
         await db.save({ ...rest, groupId: gid, payer: isIdea(rest) ? null : db.userId(), giver: 'Yo', reimbursed: false });
@@ -1152,8 +1152,9 @@ function newPasswordForm(fromEmail) {
 
 // 🎁 Novedades: se enseñan una vez al abrir cuando hay algo nuevo desde la última vez (localStorage.newsSeen).
 // Al cambiar la app con algo que se note, añadir una entrada arriba con el número de versión nuevo.
-const WEB_V = 103;
+const WEB_V = 104;
 const NEWS = [
+  [104, ['✂️ Al elegir una foto (de una persona o de un regalo) puedes recortarla: arrástrala y acércala para que se vea lo que quieres. También con «✂️ Recortar la foto» en las opciones de la foto.']],
   [103, ['➕ Al bajar por una lista, el botón de añadir se hace pequeño para no tapar nada, y al final de cada pantalla queda un hueco para que se vea lo último.']],
   [102, ['➕ El botón de añadir dice qué añade en cada pantalla: Persona, Regalo, Evento, Sorteo, Deseo o Dinero.']],
   [98, ['🎅 El amigo invisible tiene su propio botón arriba en Eventos.', '👪 Dentro de un evento, cada persona tiene una cabecera de color; tócala para plegar o desplegar sus regalos.']],
@@ -1416,7 +1417,7 @@ function linkGroupForm(gid) {
       if (!eid) eid = (await db.save({ kind: 'event', name: info.event_name || 'Evento', date: info.event_date || '', icon: '🎁', people: [pid], budgets: {} })).id;
       else { const e = eventOf(eid); if (!inEvent(e, pid)) await db.save({ ...e, people: [...(e.people || []), pid] }); }
       const old = glinkOf(gid);
-      await db.save({ id: await uuidFrom('glink:' + gid), ...(old || {}), kind: 'glink', groupId: gid, personId: pid, eventId: eid });
+      await db.save({ ...(old || {}), id: old?.id || await uuidMine('glink:' + gid), kind: 'glink', groupId: gid, personId: pid, eventId: eid });
       try { await db.pullGroup(gid); } catch { }
       closeSheet(); go('evento', eid); toast('¡Listo! Ya compartís los regalos 🤝', 3500);
       return false;
@@ -1773,7 +1774,7 @@ function linkListForm(lid, then) {
       let pid = fd.get('pid');
       if (!pid) pid = (await saveNewPerson(fd, st, l.owner_name)).id;
       const old = wlinkOf(lid);
-      await db.save({ id: await uuidFrom('wlink:' + lid), ...(old || {}), kind: 'wlink', listId: lid, personId: pid });
+      await db.save({ ...(old || {}), id: old?.id || await uuidMine('wlink:' + lid), kind: 'wlink', listId: lid, personId: pid });
       if (then) { then(); return false; }
       closeSheet(); go('lista', lid); toast(`Lista de ${l.owner_name} guardada ⭐`, 3000);
       return false;
@@ -2414,8 +2415,8 @@ Lo que le salió a cada uno dejará de valer: todos tendrán que volver a entrar
 // Id fijo (uuidFrom) para que el móvil y el PC no creen el mismo aviso dos veces.
 const notices = () => db.list('notice').sort((a, b) => (b.at || '').localeCompare(a.at || ''));
 async function addNotice(key, data) {
-  const id = await uuidFrom('notice:' + key);
-  if (db.items.has(id)) return false;   // ya existe (aunque se haya borrado): no se repite
+  const id = await uuidMine('notice:' + key);
+  if (db.items.has(id) || db.items.has(await uuidFrom('notice:' + key))) return false;   // también el id antiguo, para no repetir avisos   // ya existe (aunque se haya borrado): no se repite
   await db.save({ id, kind: 'notice', at: new Date().toISOString(), read: false, ...data });
   return true;
 }
@@ -2444,7 +2445,7 @@ async function detectListChanges() {
     for (const [id, s] of Object.entries(cur)) {
       const o = old[id];
       if (!o) {
-        const back = db.items.has(await uuidFrom('notice:list:' + id + ':new'));
+        const back = db.items.has(await uuidMine('notice:list:' + id + ':new')) || db.items.has(await uuidFrom('notice:list:' + id + ':new'));
         list.push({ id, key: back ? `list:${id}:back:${todayISO()}` : `list:${id}:new`, text: back ? `«${s.t}» vuelve a estar` : `Ha añadido «${s.t}»`, hl: '🆕 Nuevo' });
         continue;
       }
@@ -2583,6 +2584,9 @@ function paintListHighlights() {
 // ---------- Paso de los datos antiguos (🎄 Nochebuena / 👑 Reyes) a eventos ----------
 // Los eventos creados aquí tienen un identificador fijo por cuenta, para que el móvil y el PC
 // no creen cada uno los suyos si hacen el paso a la vez.
+// Id fijo propio de esta cuenta (versión 104). Los enlaces privados (wlink, glink) y los avisos se calculaban solo con la lista o el grupo,
+// así que dos cuentas que siguen la misma lista generaban el mismo id: el servidor rechazaba el de la segunda (pasó con la hija de Anuska).
+const uuidMine = text => uuidFrom(accountKey() + ':' + text);
 async function uuidFrom(text) {
   const h = await sha256(text);
   return `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-8${h.slice(17, 20)}-${h.slice(20, 32)}`;
@@ -2963,7 +2967,7 @@ function viewAjustes() {
   </div>`}
   <label class="check" style="margin:18px 4px 6px"><input type="checkbox" data-act="toggle-log" ${localStorage.showLog ? 'checked' : ''}> <span class="small">🔧 Mostrar el registro (para buscar fallos)</span></label>
   ${localStorage.showLog ? `<div class="card small" style="white-space:pre-wrap;word-break:break-word;font-family:monospace">${esc(JSON.parse(localStorage.diag || '[]').join('\n')) || 'Vacío'}</div>` : ''}
-  <p class="muted small" style="text-align:center;margin-top:20px">Mi Regalario · versión 103</p>`;
+  <p class="muted small" style="text-align:center;margin-top:20px">Mi Regalario · versión 104</p>`;
 }
 
 // ---------- Hoja (formularios) ----------
@@ -3099,31 +3103,85 @@ function photoField(current, round, emoji) {
       ${TOUCH ? '<input type="file" accept="image/*" capture="environment" class="ph-cam-input" hidden>' : ''}
     </div></div>`;
 }
+// ✂️ Recortar una foto (versión 104): se arrastra para moverla y se acerca con dos dedos, la rueda o la barrita.
+// round = círculo (personas) o cuadrado (regalos y deseos). Devuelve la foto recortada (cuadrada) o null si se cancela.
+function cropPhoto(src, round, out = 600) {
+  return new Promise(res => {
+    const img = new Image();
+    img.onload = () => {
+      const V = Math.min(300, innerWidth - 80);   // tamaño del recuadro en pantalla
+      const base = V / Math.min(img.width, img.height);   // escala para que la foto cubra el recuadro
+      let z = 1, x = 0, y = 0;   // zoom y desplazamiento (en píxeles de pantalla, desde el centro)
+      const d = document.createElement('dialog');
+      d.className = 'mini-dialog crop';
+      d.innerHTML = `<p style="margin-top:0"><b>✂️ Elige qué se ve</b><br><span class="muted small">Arrastra para mover y acerca con dos dedos o con la barra.</span></p>
+        <div class="crop-box" style="width:${V}px;height:${V}px"><img src="${src}" alt="" draggable="false"><div class="crop-mask ${round ? 'round' : ''}"></div></div>
+        <input type="range" min="1" max="4" step="0.01" value="1" class="crop-zoom" aria-label="Acercar">
+        <div class="btn-row"><button type="button" class="btn secondary" data-x>Cancelar</button><button type="button" class="btn" data-ok>✔ Usar</button></div>`;
+      document.body.append(d);
+      const box = d.querySelector('.crop-box'), im = box.querySelector('img'), zr = d.querySelector('.crop-zoom');
+      const W = () => img.width * base * z, H = () => img.height * base * z;
+      const clamp = () => { const mx = (W() - V) / 2, my = (H() - V) / 2; x = Math.max(-mx, Math.min(mx, x)); y = Math.max(-my, Math.min(my, y)); };
+      const paint = () => { clamp(); im.style.width = W() + 'px'; im.style.height = H() + 'px'; im.style.left = (V - W()) / 2 + x + 'px'; im.style.top = (V - H()) / 2 + y + 'px'; zr.value = z; };
+      const setZ = nz => { z = Math.max(1, Math.min(4, nz)); paint(); };
+      const pts = new Map(); let pinch = 0, z0 = 1;
+      box.addEventListener('pointerdown', e => { box.setPointerCapture(e.pointerId); pts.set(e.pointerId, { x: e.clientX, y: e.clientY }); if (pts.size === 2) { const [a, b] = [...pts.values()]; pinch = Math.hypot(a.x - b.x, a.y - b.y); z0 = z; } });
+      box.addEventListener('pointermove', e => {
+        const p0 = pts.get(e.pointerId); if (!p0) return;
+        const p1 = { x: e.clientX, y: e.clientY }; pts.set(e.pointerId, p1);
+        if (pts.size === 2) { const [a, b] = [...pts.values()]; setZ(z0 * Math.hypot(a.x - b.x, a.y - b.y) / (pinch || 1)); }
+        else { x += p1.x - p0.x; y += p1.y - p0.y; paint(); }
+      });
+      const up = e => { pts.delete(e.pointerId); if (pts.size < 2) pinch = 0; };
+      box.addEventListener('pointerup', up); box.addEventListener('pointercancel', up);
+      box.addEventListener('wheel', e => { e.preventDefault(); setZ(z * (e.deltaY < 0 ? 1.1 : 0.9)); }, { passive: false });
+      zr.oninput = () => setZ(+zr.value);
+      let result = null;
+      d.querySelector('[data-x]').onclick = () => d.close();
+      d.querySelector('[data-ok]').onclick = () => {
+        const c = document.createElement('canvas'); c.width = c.height = out;
+        const k = 1 / (base * z);   // píxeles de la foto por píxel de pantalla
+        const sx = (W() - V) / 2 - x, sy = (H() - V) / 2 - y;
+        c.getContext('2d').drawImage(img, sx * k, sy * k, V * k, V * k, 0, 0, out, out);
+        result = c.toDataURL('image/jpeg', 0.85); d.close();
+      };
+      d.addEventListener('close', () => { d.remove(); res(result); });
+      paint(); d.showModal();
+    };
+    img.onerror = () => res(null);
+    img.src = src;
+  });
+}
 function bindPhoto(form, state, max, emoji) {
   const prev = form.querySelector('.ph-prev'), input = form.querySelector('.ph-input'), clear = form.querySelector('.ph-clear');
   const opts = form.querySelector('.ph-opts'), menu = form.querySelector('.ph-menu');
-  const show = () => { prev.innerHTML = state.photo ? `<img src="${state.photo}" alt="">` : `<div class="ph">${emoji}</div>`; clear.hidden = !state.photo; menu.textContent = '📷 ' + (state.photo ? 'Cambiar foto' : 'Añadir foto'); };
+  const show = () => { prev.innerHTML = state.photo ? `<img src="${state.photo}" alt="">` : `<div class="ph">${emoji}</div>`; clear.hidden = !state.photo; menu.textContent = '📷 ' + (state.photo ? 'Cambiar foto' : 'Añadir foto'); const cb = form.querySelector('.ph-crop'); if (cb) cb.hidden = !state.photo; };
+  // Recortar al elegir una foto (versión 104): círculo para personas, cuadrado para regalos y deseos
+  const round = emoji === '🙂';
+  const pick = async src => { const c = await cropPhoto(src, round, Math.min(max, 800)); state.photo = c || src; show(); };
+  opts.insertAdjacentHTML('beforeend', '<button type="button" class="btn small secondary ph-crop" hidden>✂️ Recortar la foto</button>');
+  opts.querySelector('.ph-crop').onclick = async () => { if (!state.photo) return; const c = await cropPhoto(state.photo, round, Math.min(max, 800)); if (c) { state.photo = c; show(); } };
   // Un solo botón (o tocar la foto) despliega las opciones; al elegir una, se recogen
   menu.onclick = prev.onclick = () => { opts.hidden = !opts.hidden; };
   opts.addEventListener('click', e => { if (e.target.closest('button')) setTimeout(() => opts.hidden = true); });
   form.querySelector('.ph-pick').onclick = () => { expectReturn(); input.click(); };
-  input.onchange = async () => { const f = input.files[0]; if (!f) return; state.photo = await toDataURL(f, max); show(); };
+  input.onchange = async () => { const f = input.files[0]; if (!f) return; await pick(await toDataURL(f, 1600)); input.value = ''; };
   // 📷 Cámara: abre directamente la cámara del móvil
   const cam = form.querySelector('.ph-cam-input');
   if (cam) {
     form.querySelector('.ph-cam').onclick = () => { expectReturn(); cam.click(); };
-    cam.onchange = async () => { const f = cam.files[0]; if (!f) return; state.photo = await toDataURL(f, max); show(); cam.value = ''; };
+    cam.onchange = async () => { const f = cam.files[0]; if (!f) return; await pick(await toDataURL(f, 1600)); cam.value = ''; };
   }
   clear.onclick = () => { state.photo = null; show(); };
   // 📋 Pegar: la imagen copiada (por ejemplo, de Google Imágenes: mantener pulsada → Copiar imagen)
-  const useBlob = async b => { state.photo = await toDataURL(b, max); show(); form.querySelector('.ph-pastebox')?.remove(); toast('Foto pegada'); };
+  const useBlob = async b => { form.querySelector('.ph-pastebox')?.remove(); await pick(await toDataURL(b, 1600)); };
   const useUrl = async u => {
     if (/^data:image\//.test(u)) return useBlob(await (await fetch(u)).blob());
     if (!CAN_READ) return toast('Esa imagen no se puede coger desde aquí. Guárdala y usa «Añadir foto».', 4500);
     toast('Cogiendo la imagen…', 2000);
     const ph = await imageFromUrl(u).catch(() => null);
     if (!ph) return toast('No he podido coger esa imagen. Guárdala y usa «Añadir foto».', 4500);
-    state.photo = ph; show(); form.querySelector('.ph-pastebox')?.remove(); toast('Foto pegada');
+    form.querySelector('.ph-pastebox')?.remove(); await pick(ph);
   };
   // Si el móvil no deja leer el portapapeles directamente: un recuadro donde pegar a mano
   const pasteBox = () => {

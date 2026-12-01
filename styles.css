@@ -263,3 +263,10 @@ dialog.bday-party::backdrop { background: rgba(20, 35, 28, .55); }
 .ev-tabs button { flex: 1; border: 0; background: transparent; border-radius: 11px; padding: 10px 6px; font-size: .95rem; color: var(--green); cursor: pointer; font-weight: 600; }
 .ev-tabs button.on { background: #fff; box-shadow: 0 1px 4px rgba(0,0,0,.12); }
 .ev-dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: var(--red); vertical-align: middle; }
+
+/* ✂️ Recortar fotos (versión 104) */
+.crop-box { position: relative; overflow: hidden; margin: 6px auto 10px; border-radius: 14px; background: #222; touch-action: none; cursor: grab; user-select: none; }
+.crop-box img { position: absolute; max-width: none; pointer-events: none; }
+.crop-mask { position: absolute; inset: 0; pointer-events: none; box-shadow: inset 0 0 0 3px rgba(255,255,255,.9); border-radius: 14px; }
+.crop-mask.round { border-radius: 50%; box-shadow: 0 0 0 999px rgba(0,0,0,.5), inset 0 0 0 3px rgba(255,255,255,.9); }
+.crop-zoom { width: 100%; }
