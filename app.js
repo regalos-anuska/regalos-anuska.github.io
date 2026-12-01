@@ -338,7 +338,7 @@ function welcomeSheet() {
 
 // ---------- 🎂 Cumpleaños (versión 90) ----------
 // person.bday = { d, m, y? } (y opcional: para decir cuántos cumple). Aviso en la campanita X días antes
-// (localStorage.bdayLead, por defecto 21; 0 = no avisar) si esa persona no tiene ya un evento cerca de esa fecha.
+// (localStorage.bdayLead, por defecto 21; 0 = no avisar) si esa persona no tiene ya su evento de cumpleaños ese día.
 const MESES = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
 const bdayLead = () => localStorage.bdayLead === undefined ? 21 : +localStorage.bdayLead;
 const isoOf = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
@@ -355,8 +355,10 @@ function nextBday(p) {
 }
 const bdayTxt = p => p?.bday?.d && p?.bday?.m ? `${p.bday.d} ${MESES[p.bday.m - 1].slice(0, 3)}` : '';
 const whenTxt = n => n === 0 ? '¡hoy!' : n === 1 ? 'mañana' : n < 14 ? `dentro de ${n} días` : `dentro de ${Math.round(n / 7)} semanas`;
-// ¿Tiene ya un evento esa persona cerca de esa fecha (±10 días)?
-const bdayEvent = (p, iso) => events().find(e => inEvent(e, p.id) && e.date && Math.abs((Date.parse(e.date) - Date.parse(iso)) / 864e5) <= 10);
+// ¿Tiene ya su evento de cumpleaños? Solo cuenta un evento de cumpleaños (dibujo 🎂 o «cumple» en el nombre) con esa persona
+// y en ese mismo día: otro evento el mismo día (p. ej. Navidad) es aparte (versión 91).
+const isBdayEv = e => e.icon === '🎂' || /cumple/i.test(e.name || '');
+const bdayEvent = (p, iso) => events().find(e => inEvent(e, p.id) && e.date === iso && isBdayEv(e));
 const upcomingBdays = days => people().map(p => [p, nextBday(p)]).filter(([, n]) => n && n.days <= days).sort((a, b) => a[1].days - b[1].days);
 function bdayEventForm(p) {
   const n = nextBday(p); if (!n) return;
@@ -2826,7 +2828,7 @@ function viewAjustes() {
   </div>`}
   <label class="check" style="margin:18px 4px 6px"><input type="checkbox" data-act="toggle-log" ${localStorage.showLog ? 'checked' : ''}> <span class="small">🔧 Mostrar el registro (para buscar fallos)</span></label>
   ${localStorage.showLog ? `<div class="card small" style="white-space:pre-wrap;word-break:break-word;font-family:monospace">${esc(JSON.parse(localStorage.diag || '[]').join('\n')) || 'Vacío'}</div>` : ''}
-  <p class="muted small" style="text-align:center;margin-top:20px">Mi Regalario · versión 90</p>`;
+  <p class="muted small" style="text-align:center;margin-top:20px">Mi Regalario · versión 91</p>`;
 }
 
 // ---------- Hoja (formularios) ----------
