@@ -1197,12 +1197,21 @@ async function handleAuthReturn() {
   if (q.get('type') === 'recovery') whenUnlocked(() => newPasswordForm(true));
   else toast('¡Dentro! ✔', 3000);
 }
+// Casilla de contraseña con 👁 para ver lo escrito (versión 108)
+const pwField = (label, name, auto) => `<label class="field"><span>${label}</span><span class="pw-wrap"><input name="${name}" type="password" autocomplete="${auto}"><button type="button" class="pw-eye" aria-label="Ver la contraseña" title="Ver la contraseña">👁</button></span></label>`;
+document.addEventListener('click', e => {
+  const b = e.target.closest('.pw-eye'); if (!b) return;
+  e.preventDefault();
+  const box = b.closest('form, .card') || document, show = b.textContent === '👁';
+  box.querySelectorAll('.pw-wrap input').forEach(i => { i.type = show ? 'text' : 'password'; });
+  box.querySelectorAll('.pw-eye').forEach(x => { x.textContent = show ? '🙈' : '👁'; x.title = show ? 'Ocultar la contraseña' : 'Ver la contraseña'; });
+});
 function newPasswordForm(fromEmail) {
   openSheet({
     title: '🔑 ' + (fromEmail ? 'Contraseña nueva' : 'Cambiar contraseña'), saveLabel: 'Guardar',
     body: `${fromEmail ? '<p style="margin-top:0">Ya has entrado con el enlace del correo. Pon ahora tu contraseña nueva.</p>' : ''}
-      <label class="field"><span>Contraseña nueva (mínimo 8 caracteres)</span><input name="p1" type="password" autocomplete="new-password"></label>
-      <label class="field"><span>Repítela</span><input name="p2" type="password" autocomplete="new-password"></label>
+      ${pwField('Contraseña nueva (mínimo 8 caracteres)', 'p1', 'new-password')}
+      ${pwField('Repítela', 'p2', 'new-password')}
       <p class="muted small">Mejor una que no uses en otras webs. Si entras con Google, no la necesitas, pero así también podrás entrar con tu correo.</p>`,
     onSave: async fd => {
       const p1 = fd.get('p1'), p2 = fd.get('p2');
@@ -2986,7 +2995,8 @@ function viewAjustes() {
           <label class="field"><span>Clave pública (publishable / anon key)</span><input name="key" value="${esc(c.key)}" autocomplete="off"></label>
         </details>
         <label class="field"><span>Correo</span><input name="email" type="email" autocomplete="username"></label>
-        <label class="field"><span>Contraseña (para cuentas nuevas, mínimo 8 caracteres)</span><input name="password" type="password" autocomplete="current-password"></label>
+        ${pwField('Contraseña (para cuentas nuevas, mínimo 8 caracteres)', 'password', 'current-password')}
+        <div id="pw2Row" hidden>${pwField('Repite la contraseña (para crear la cuenta)', 'password2', 'new-password')}</div>
         <div class="btn-row"><button class="btn" data-act="login">Entrar</button><button class="btn secondary" data-act="signup">Crear cuenta</button></div>
         <div style="text-align:center"><button type="button" class="link" data-act="forgot-pw">¿Has olvidado la contraseña?</button></div>
         <div class="muted small" style="text-align:center;margin:10px 0 6px">— o, sin contraseña —</div>
@@ -3057,7 +3067,7 @@ function viewAjustes() {
   </div>`}
   <label class="check" style="margin:18px 4px 6px"><input type="checkbox" data-act="toggle-log" ${localStorage.showLog ? 'checked' : ''}> <span class="small">🔧 Mostrar el registro (para buscar fallos)</span></label>
   ${localStorage.showLog ? `<div class="card small" style="white-space:pre-wrap;word-break:break-word;font-family:monospace">${esc(JSON.parse(localStorage.diag || '[]').join('\n')) || 'Vacío'}</div>` : ''}
-  <p class="muted small" style="text-align:center;margin-top:20px">Mi Regalario · versión 107</p>`;
+  <p class="muted small" style="text-align:center;margin-top:20px">Mi Regalario · versión 108</p>`;
 }
 
 // ---------- Hoja (formularios) ----------
@@ -5060,6 +5070,9 @@ document.addEventListener('click', async e => {
       el.disabled = true;
       try {
         if (a === 'signup' && f.password.value.length < 8) throw new Error('Para una cuenta nueva, la contraseña debe tener al menos 8 caracteres (mejor si no es la misma que usas en otras webs).');
+        // Crear cuenta (versión 108): se pide la contraseña dos veces para no escribirla mal
+        if (a === 'signup' && $('#pw2Row').hidden) { $('#pw2Row').hidden = false; f.password2.focus(); el.disabled = false; toast('Repite la contraseña y vuelve a pulsar «Crear cuenta»', 4000); break; }
+        if (a === 'signup' && f.password.value !== f.password2.value) throw new Error('Las dos contraseñas no coinciden. Pulsa 👁 para verlas.');
         await (a === 'login' ? db.login : db.signup)(f.email.value.trim(), f.password.value);
         await migrateToEvents();
         await refreshGroups();

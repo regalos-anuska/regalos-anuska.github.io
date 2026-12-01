@@ -278,3 +278,8 @@ dialog.bday-party::backdrop { background: rgba(20, 35, 28, .55); }
 #brand { width: 30px; height: 30px; border-radius: 8px; flex: none; box-shadow: 0 1px 3px rgba(0,0,0,.25); }
 .brand-card { text-align: center; padding: 14px; }
 .brand-card img { width: min(220px, 60vw); border-radius: 22px; display: block; margin: 0 auto 6px; }
+
+/* Contraseña con 👁 (versión 108) */
+.pw-wrap { position: relative; display: block; }
+.pw-wrap input { padding-right: 44px; }
+.pw-eye { position: absolute; right: 4px; top: 50%; transform: translateY(-50%); background: none; border: 0; font-size: 1.15rem; padding: 6px 8px; cursor: pointer; }
