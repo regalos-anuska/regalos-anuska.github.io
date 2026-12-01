@@ -135,8 +135,10 @@ function toast(msg, ms = 2200) {
 
 const hueOf = s => { let h = 0; for (const c of s) h = (h * 31 + c.charCodeAt(0)) % 360; return h; };
 function color(s) { return `hsl(${hueOf(s)} 42% 42%)`; }
-// Tonos suaves de cada persona (versión 98): fondo de su cabecera, borde y línea de sus regalos en la ficha del evento
-const pastel = s => { const h = hueOf(s || '?'); return `--pc-bg:hsl(${h} 50% 93%);--pc-bd:hsl(${h} 38% 82%);--pc-ln:hsl(${h} 40% 72%)`; };
+// Tonos suaves en la ficha del evento (versión 98; desde la 99 por orden, no por el nombre: con el nombre salían tonos parecidos).
+// 8 tonos bien distintos, ordenados para que dos seguidos no se parezcan: fondo de la cabecera, borde y línea de sus regalos
+const PASTEL_HUES = [210, 25, 140, 330, 50, 180, 270, 95];
+const pastel = i => { const h = PASTEL_HUES[i % PASTEL_HUES.length]; return `--pc-bg:hsl(${h} 55% 93%);--pc-bd:hsl(${h} 40% 82%);--pc-ln:hsl(${h} 45% 70%)`; };
 function avatar(p, cls = '') {
   if (p?.photo) return `<img class="avatar ${cls}" src="${p.photo}" alt="">`;
   const name = p?.name || '?';
@@ -847,10 +849,10 @@ function viewEvento(ev) {
     <div class="btn-row"><button class="btn secondary small" data-act="edit-event" data-id="${ev.id}">✏️ Editar evento</button><button class="btn secondary small" data-act="repeat-event" data-id="${ev.id}">🔁 Repetir el año que viene</button></div>
   </div>
   ${ps.length > 1 ? `<div class="btn-row" style="margin:0 0 8px"><button class="btn small secondary" data-act="ev-fold-all" data-id="${ev.id}" data-v="0">▾ Desplegar todos</button><button class="btn small secondary" data-act="ev-fold-all" data-id="${ev.id}" data-v="1">▸ Plegar todos</button></div>` : ''}
-  ${ps.length ? ps.map(p => {
+  ${ps.length ? ps.map((p, i) => {
     const st = personStats(p.id, ev.id), shut = evFolded(ev, p.id, ps.length);
     // Cada persona es un bloque (versión 98): cabecera de color (al tocarla se pliegan/despliegan sus regalos) y sus regalos debajo
-    return `<div class="ev-block" style="${pastel(p.name)}">
+    return `<div class="ev-block" style="${pastel(i)}">
       <div class="ev-head" data-act="ev-fold" data-id="${p.id}" data-ev="${ev.id}">
         <div class="row">${avatar(p)}
           <div class="grow"><div class="title">${esc(p.name)} <span class="muted small">· ${st.gs.length} regalo${st.gs.length === 1 ? '' : 's'}</span></div>
@@ -2953,7 +2955,7 @@ function viewAjustes() {
   </div>`}
   <label class="check" style="margin:18px 4px 6px"><input type="checkbox" data-act="toggle-log" ${localStorage.showLog ? 'checked' : ''}> <span class="small">🔧 Mostrar el registro (para buscar fallos)</span></label>
   ${localStorage.showLog ? `<div class="card small" style="white-space:pre-wrap;word-break:break-word;font-family:monospace">${esc(JSON.parse(localStorage.diag || '[]').join('\n')) || 'Vacío'}</div>` : ''}
-  <p class="muted small" style="text-align:center;margin-top:20px">Mi Regalario · versión 98</p>`;
+  <p class="muted small" style="text-align:center;margin-top:20px">Mi Regalario · versión 99</p>`;
 }
 
 // ---------- Hoja (formularios) ----------
