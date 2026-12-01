@@ -406,9 +406,12 @@ function viewPersonas() {
   if (mode === 'event') stats.sort((a, b) => nextEv(a[0]).localeCompare(nextEv(b[0])) || a[0].name.localeCompare(b[0].name, 'es'));
   if (mode === 'bday') stats.sort((a, b) => nextBd(a[0]) - nextBd(b[0]) || a[0].name.localeCompare(b[0].name, 'es'));
   const sortBtn = (k, t) => `<button class="chip ${mode === k ? 'on' : ''}" data-act="people-sort" data-v="${k}">${t}</button>`;
-  const tools = ps.length > 3 ? `<div style="margin:0 0 10px">
-    ${ps.length > 6 ? `<input id="pSearch" type="search" placeholder="🔍 Buscar persona…" value="${esc(ui.pSearch || '')}" autocomplete="off" style="width:100%;padding:10px 12px;border:1px solid var(--line);border-radius:12px;font-size:1rem;background:#fff;margin-bottom:8px">` : ''}
-    <div class="chips" style="flex-wrap:wrap"><span class="muted small" style="align-self:center">↕ Ordenar:</span>${sortBtn('az', 'A-Z')}${sortBtn('event', '📅 Próximo evento')}${sortBtn('bday', '🎂 Próximo cumpleaños')}</div></div>` : '';
+  // Arriba: buscar (más de 6) y «📇 Contactos» en la misma línea (versión 94), y los botones de ordenar (más de 3)
+  const tools = `<div style="margin:0 0 10px">
+    <div style="display:flex;gap:8px;align-items:center;margin-bottom:8px">
+      ${ps.length > 6 ? `<input id="pSearch" type="search" placeholder="🔍 Buscar persona…" value="${esc(ui.pSearch || '')}" autocomplete="off" style="flex:1;min-width:0;padding:10px 12px;border:1px solid var(--line);border-radius:12px;font-size:1rem;background:#fff">` : '<span style="flex:1"></span>'}
+      <button class="btn secondary small" data-act="import-contacts" style="flex:none">📇 Contactos</button></div>
+    ${ps.length > 3 ? `<div class="chips" style="flex-wrap:wrap"><span class="muted small" style="align-self:center">↕ Ordenar:</span>${sortBtn('az', 'A-Z')}${sortBtn('event', '📅 Próximo evento')}${sortBtn('bday', '🎂 Próximo cumpleaños')}</div>` : ''}</div>`;
   const q = normText(ui.pSearch || '');
   return `
   <div class="stats" style="margin-bottom:4px">
@@ -1082,8 +1085,9 @@ function newPasswordForm(fromEmail) {
 
 // 🎁 Novedades: se enseñan una vez al abrir cuando hay algo nuevo desde la última vez (localStorage.newsSeen).
 // Al cambiar la app con algo que se note, añadir una entrada arriba con el número de versión nuevo.
-const WEB_V = 93;
+const WEB_V = 94;
 const NEWS = [
+  [94, ['📇 El botón «Contactos» está ahora arriba en Personas, junto a buscar. En el ordenador explica cómo sacar tus contactos de Google y te deja marcar solo a quienes quieres añadir (con su foto y su cumpleaños, si los tienen).']],
   [93, ['👪 En Personas puedes buscar por nombre (si tienes más de 6) y ordenar: A-Z, por el evento más próximo o por el próximo cumpleaños.']],
   [90, ['🎂 Cumpleaños: ponlo en la ficha de cada persona (al cogerla de los contactos del móvil se rellena solo, si lo tiene). Unas semanas antes te avisa la campanita para crear su evento, y en Eventos salen los próximos cumpleaños. El plazo del aviso se cambia en Ajustes.', '📄 Nueva guía en una sola hoja, con lo básico en 5 pasos, y la guía completa actualizada: las dos en Ajustes → «Guía y app». Al invitar a alguien se manda la de una hoja.']],
   [89, ['💬 Cada apartado tiene una pequeña ayuda arriba que explica para qué sirve (se quita con la ✕). Y en Ajustes, «👋 Primeros pasos» para ver la presentación de la app.']],
@@ -2846,7 +2850,7 @@ function viewAjustes() {
   </div>`}
   <label class="check" style="margin:18px 4px 6px"><input type="checkbox" data-act="toggle-log" ${localStorage.showLog ? 'checked' : ''}> <span class="small">🔧 Mostrar el registro (para buscar fallos)</span></label>
   ${localStorage.showLog ? `<div class="card small" style="white-space:pre-wrap;word-break:break-word;font-family:monospace">${esc(JSON.parse(localStorage.diag || '[]').join('\n')) || 'Vacío'}</div>` : ''}
-  <p class="muted small" style="text-align:center;margin-top:20px">Mi Regalario · versión 93</p>`;
+  <p class="muted small" style="text-align:center;margin-top:20px">Mi Regalario · versión 94</p>`;
 }
 
 // ---------- Hoja (formularios) ----------
@@ -3953,11 +3957,13 @@ function parseVCards(text) {
     const i = l.indexOf(':'); if (i < 0) continue;
     const key = l.slice(0, i).toUpperCase(), v = l.slice(i + 1);
     const prop = key.split(';')[0].replace(/^ITEM\d+\./, '');
-    if (prop === 'BEGIN' && /VCARD/i.test(v)) cur = { name: '', n: '', photo: null };
+    if (prop === 'BEGIN' && /VCARD/i.test(v)) cur = { name: '', n: '', photo: null, bday: null };
     else if (prop === 'END') { if (cur) cards.push(cur); cur = null; }
     else if (!cur) continue;
     else if (prop === 'FN') cur.name = val(key, v);
     else if (prop === 'N') { const p = val(key, v).split(';'); cur.n = [p[3], p[1], p[2], p[0]].filter(Boolean).join(' ').trim(); }
+    else if (prop === 'BDAY') { const m = v.trim().match(/^(\d{4}|--)-?(\d{2})-?(\d{2})/); if (m && +m[2] >= 1 && +m[2] <= 12 && +m[3] >= 1 && +m[3] <= 31) cur.bday = { d: +m[3], m: +m[2], ...(m[1] !== '--' && +m[1] > 1900 ? { y: +m[1] } : {}) }; }
+    else if (prop === 'PHOTO' && /^https:\/\//i.test(v.trim())) cur.photo = v.trim();
     else if (prop === 'PHOTO' && v) {
       if (/^data:/i.test(v)) cur.photo = v;
       else if (/ENCODING=(B|BASE64)|BASE64/i.test(key)) {
@@ -3966,7 +3972,7 @@ function parseVCards(text) {
       }
     }
   }
-  return cards.map(c => ({ name: c.name || c.n, photo: c.photo })).filter(c => c.name);
+  return cards.map(c => ({ name: c.name || c.n, photo: c.photo, bday: c.bday })).filter(c => c.name);
 }
 // App Android: selector de contactos del propio móvil
 async function nativePickContact() {
@@ -3995,7 +4001,25 @@ async function nativePickContact() {
   }
 }
 
-// Abre el selector de archivos del móvil pidiendo tarjetas de contacto (.vcf)
+// En el navegador no se pueden abrir los contactos: se explica cómo sacar el archivo .vcf (versión 94)
+function vcfHelp() {
+  const d = document.createElement('dialog');
+  d.className = 'mini-dialog';
+  d.innerHTML = `<p style="margin-top:0"><b>📇 Añadir desde tus contactos</b></p>
+    <p class="small">El navegador no puede abrir tus contactos, pero sí un archivo de contactos (<b>.vcf</b>):</p>
+    ${TOUCH ? `<ol class="small" style="padding-left:20px;margin:0 0 8px"><li>En la app <b>Contactos</b> del móvil, abre el contacto → <b>Compartir</b> → como archivo (.vcf) → guárdalo.</li><li>Vuelve aquí y pulsa <b>Elegir archivo</b>.</li></ol>`
+      : `<ol class="small" style="padding-left:20px;margin:0 0 8px"><li>Abre <b>contacts.google.com</b> (con tu cuenta de Google).</li><li>Arriba, <b>Exportar</b> → <b>vCard (para iOS Contactos)</b> → <b>Exportar</b>. Se descarga un archivo .vcf.</li><li>Vuelve aquí, pulsa <b>Elegir archivo</b> y elige ese archivo.</li></ol>`}
+    <p class="muted small">Después podrás marcar solo a quienes quieras añadir (también coge su foto y su cumpleaños, si los tiene). En la app de Android esto es directo.</p>
+    <div class="btn-row">${TOUCH ? '' : '<button type="button" class="btn secondary" data-g>Abrir Google Contactos</button>'}<button type="button" class="btn" data-f>📂 Elegir archivo</button></div>
+    <div class="btn-row"><button type="button" class="btn secondary" data-x>Cancelar</button></div>`;
+  document.body.append(d);
+  d.querySelector('[data-g]')?.addEventListener('click', () => window.open('https://contacts.google.com/', '_blank', 'noopener'));
+  d.querySelector('[data-f]').onclick = () => { d.close(); pickVcfFile(); };
+  d.querySelector('[data-x]').onclick = () => d.close();
+  d.addEventListener('close', () => d.remove());
+  d.showModal();
+}
+// Abre el selector de archivos pidiendo tarjetas de contacto (.vcf)
 function pickVcfFile() {
   diag('Contactos: abriendo selector de archivos');
   const inp = document.createElement('input');
@@ -4015,22 +4039,51 @@ function pickVcfFile() {
 
 async function importVCards(text) {
   const cards = parseVCards(text);
-  diag(`Tarjetas de contacto: ${cards.length} · ${cards.map(c => c.name + (c.photo ? ' (con foto)' : '')).join(', ')}`);
+  diag(`Tarjetas de contacto: ${cards.length} · ${cards.map(c => c.name + (c.photo ? ' (con foto)' : '')).join(', ').slice(0, 500)}`);
+  if (!cards.length) return toast('No he podido leer ningún contacto en ese archivo.', 4000);
+  const existing = new Set(people().map(p => p.name.toLowerCase()));
+  if (cards.length === 1) return addVCards(cards);
+  // Varios (p. ej. todos los de Google): se eligen con casillas (versión 94)
+  const nuevos = cards.filter(c => !existing.has(c.name.toLowerCase()));
+  openSheet({
+    title: '📇 ¿A quién añades?', saveLabel: 'Añadir',
+    body: `<p class="muted small" style="margin-top:0">Hay ${cards.length} contactos en el archivo. Marca solo a las personas a las que les haces regalos.</p>
+      ${cards.length > 8 ? '<input id="vcQ" type="search" placeholder="🔍 Buscar…" autocomplete="off" style="width:100%;padding:10px 12px;border:1px solid var(--line);border-radius:12px;font-size:1rem;margin-bottom:8px">' : ''}
+      <div class="btn-row" style="margin:0 0 8px"><button type="button" class="btn small secondary" id="vcAll">Marcar todos</button><button type="button" class="btn small secondary" id="vcNone">Ninguno</button></div>
+      <div id="vcList">${cards.map((c, i) => {
+        const ya = existing.has(c.name.toLowerCase());
+        return `<label class="check" data-n="${esc(normText(c.name))}" style="margin-bottom:6px;${ya ? 'opacity:.5' : ''}"><input type="checkbox" name="vc" value="${i}" ${ya ? 'disabled' : ''}>
+          ${c.photo ? `<img src="${esc(c.photo)}" alt="" style="width:30px;height:30px;border-radius:50%;object-fit:cover;vertical-align:middle">` : ''} ${esc(c.name)}${c.bday ? ` <span class="muted small">🎂 ${c.bday.d} ${MESES[c.bday.m - 1].slice(0, 3)}</span>` : ''}${ya ? ' <span class="muted small">(ya está)</span>' : ''}</label>`;
+      }).join('')}</div>
+      ${!nuevos.length ? '<p class="muted small">Todos ya estaban en tu lista.</p>' : ''}`,
+    onOpen: f => {
+      const vis = () => [...f.querySelectorAll('#vcList label')].filter(l => !l.hidden).map(l => l.querySelector('input')).filter(x => !x.disabled);
+      f.querySelector('#vcAll').onclick = () => vis().forEach(x => { x.checked = true; });
+      f.querySelector('#vcNone').onclick = () => f.querySelectorAll('[name=vc]').forEach(x => { x.checked = false; });
+      f.querySelector('#vcQ')?.addEventListener('input', e => { const q = normText(e.target.value); f.querySelectorAll('#vcList label').forEach(l => { l.hidden = !!q && !l.dataset.n.includes(q); }); });
+    },
+    onSave: async fd => {
+      const sel = fd.getAll('vc').map(i => cards[+i]);
+      if (!sel.length) throw new Error('Marca al menos a una persona.');
+      closeSheet(); await addVCards(sel); return false;
+    },
+  });
+}
+async function addVCards(cards) {
   const existing = new Set(people().map(p => p.name.toLowerCase()));
   let n = 0, last = null;
   for (const c of cards) {
     if (existing.has(c.name.toLowerCase())) continue;
-    last = await db.save({ kind: 'person', name: c.name, budget: null, evMigrated: true, notes: '', photo: null });
+    last = await db.save({ kind: 'person', name: c.name, budget: null, evMigrated: true, notes: '', photo: null, bday: c.bday || null });
     existing.add(c.name.toLowerCase()); n++;
     if (c.photo) {
       let photo = null;
       try { photo = await withTimeout(fetch(c.photo).then(r => r.blob()).then(b => toDataURL(b, 300, 0.8)), 4000); } catch { }
-      if (!photo && c.photo.length < 200000) photo = c.photo;
+      if (!photo && c.photo.startsWith('data:') && c.photo.length < 200000) photo = c.photo;
       if (photo) await db.save({ ...db.items.get(last.id), photo });
     }
   }
-  if (!cards.length) toast('No he podido leer el contacto.', 4000);
-  else if (!n) toast('Ese contacto ya estaba en la lista.', 3500);
+  if (!n) toast(cards.length === 1 ? 'Ese contacto ya estaba en la lista.' : 'Esos contactos ya estaban en la lista.', 3500);
   else {
     toast(`${n} persona${n === 1 ? '' : 's'} añadida${n === 1 ? '' : 's'}.`, 3000);
     if (n === 1) go('persona', last.id); else go('personas');
@@ -4609,7 +4662,7 @@ document.addEventListener('click', async e => {
     case 'open-person': go('persona', id); break;
     case 'new-person': personForm(); break;
     case 'edit-person': personForm(db.items.get(id)); break;
-    case 'import-contacts': NATIVE ? nativePickContact() : pickVcfFile(); break;
+    case 'import-contacts': NATIVE ? nativePickContact() : vcfHelp(); break;
     case 'edit-gift': giftForm(viewGift(db.items.get(id))); break;
     case 'cycle': {
       const g = db.items.get(id);
