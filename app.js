@@ -133,7 +133,10 @@ function toast(msg, ms = 2200) {
   clearTimeout(toast.t); toast.t = setTimeout(() => t.hidden = true, ms);
 }
 
-function color(s) { let h = 0; for (const c of s) h = (h * 31 + c.charCodeAt(0)) % 360; return `hsl(${h} 42% 42%)`; }
+const hueOf = s => { let h = 0; for (const c of s) h = (h * 31 + c.charCodeAt(0)) % 360; return h; };
+function color(s) { return `hsl(${hueOf(s)} 42% 42%)`; }
+// Tonos suaves de cada persona (versión 98): fondo de su cabecera, borde y línea de sus regalos en la ficha del evento
+const pastel = s => { const h = hueOf(s || '?'); return `--pc-bg:hsl(${h} 50% 93%);--pc-bd:hsl(${h} 38% 82%);--pc-ln:hsl(${h} 40% 72%)`; };
 function avatar(p, cls = '') {
   if (p?.photo) return `<img class="avatar ${cls}" src="${p.photo}" alt="">`;
   const name = p?.name || '?';
@@ -234,7 +237,7 @@ function render() {
   const v = $('#view');
   if (ui.view === 'personas') v.innerHTML = movedCard() + noAccountCard() + (people().length ? tipCard('personas') : '') + viewPersonas();
   else if (ui.view === 'persona') v.innerHTML = tipCard('persona') + viewPersona(p);
-  else if (ui.view === 'eventos') { v.innerHTML = tipCard('eventos') + viewEventos() + amigoSection(); setTimeout(() => refreshAmigo(), 0); }
+  else if (ui.view === 'eventos') { v.innerHTML = tipCard('eventos') + evTabs() + (localStorage.evTab === 'amigo' ? amigoSection() : viewEventos()); setTimeout(() => refreshAmigo(), 0); }
   else if (ui.view === 'amigo') { v.innerHTML = viewAmigo(ss); setTimeout(() => refreshAmigo(), 0); }
   else if (ui.view === 'evento') v.innerHTML = viewEvento(ev);
   else if (ui.view === 'regalos') { v.innerHTML = tipCard('regalos') + viewRegalos(); renderGiftList(); }
@@ -825,6 +828,9 @@ async function removeEvent(ev) {
   await db.remove(ev.id);
 }
 
+// Plegado de cada persona en la ficha del evento (versión 98): por defecto desplegadas si son 4 o menos; se recuerda en esta sesión
+const evFold = {};
+const evFolded = (ev, pid, n) => (evFold[ev.id] && pid in evFold[ev.id]) ? evFold[ev.id][pid] : n > 4;
 function viewEvento(ev) {
   const s = eventStats(ev);
   const ps = (ev.people || []).map(person).filter(Boolean).sort((a, b) => a.name.localeCompare(b.name, 'es'));
@@ -840,20 +846,26 @@ function viewEvento(ev) {
     ${s.ideas ? `<div class="muted small" style="margin-top:6px">💡 Ideas sin comprar: ${eur(s.ideas)}</div>` : ''}
     <div class="btn-row"><button class="btn secondary small" data-act="edit-event" data-id="${ev.id}">✏️ Editar evento</button><button class="btn secondary small" data-act="repeat-event" data-id="${ev.id}">🔁 Repetir el año que viene</button></div>
   </div>
+  ${ps.length > 1 ? `<div class="btn-row" style="margin:0 0 8px"><button class="btn small secondary" data-act="ev-fold-all" data-id="${ev.id}" data-v="0">▾ Desplegar todos</button><button class="btn small secondary" data-act="ev-fold-all" data-id="${ev.id}" data-v="1">▸ Plegar todos</button></div>` : ''}
   ${ps.length ? ps.map(p => {
-    const st = personStats(p.id, ev.id);
-    return `<div class="card">
-      <div class="row clickable" data-act="open-person" data-id="${p.id}">${avatar(p)}
-        <div class="grow"><div class="title">${esc(p.name)}</div>
-          <div class="muted small">${eur(st.spent)}${st.budget ? ` de ${eur(st.budget)}` : ' (sin presupuesto)'}${st.family ? ` · 💶 ${eur(st.family)} de la familia${st.famLeft ? ` (te quedan ${eur(st.famLeft)})` : ''}` : ''}${st.ideas ? ` · 💡 ${eur(st.ideas)} en ideas` : ''}</div>
-          ${budgetBar(st.spent, st.budget, st.ideas)}</div></div>
-      <div class="chips" style="padding:8px 0 0">
-        <button class="chip" data-act="new-gift" data-person="${p.id}" data-event="${ev.id}">＋ Regalo</button>
-        <button class="chip" data-act="edit-budget" data-person="${p.id}" data-event="${ev.id}">€ Presupuesto</button>
-        ${shareChip(p.id, ev.id)}
+    const st = personStats(p.id, ev.id), shut = evFolded(ev, p.id, ps.length);
+    // Cada persona es un bloque (versión 98): cabecera de color (al tocarla se pliegan/despliegan sus regalos) y sus regalos debajo
+    return `<div class="ev-block" style="${pastel(p.name)}">
+      <div class="ev-head" data-act="ev-fold" data-id="${p.id}" data-ev="${ev.id}">
+        <div class="row">${avatar(p)}
+          <div class="grow"><div class="title">${esc(p.name)} <span class="muted small">· ${st.gs.length} regalo${st.gs.length === 1 ? '' : 's'}</span></div>
+            <div class="muted small">${eur(st.spent)}${st.budget ? ` de ${eur(st.budget)}` : ' (sin presupuesto)'}${st.family ? ` · 💶 ${eur(st.family)} de la familia${st.famLeft ? ` (te quedan ${eur(st.famLeft)})` : ''}` : ''}${st.ideas ? ` · 💡 ${eur(st.ideas)} en ideas` : ''}</div>
+            ${budgetBar(st.spent, st.budget, st.ideas)}</div>
+          <span class="ev-chev">${shut ? '▸' : '▾'}</span></div>
+        <div class="chips" style="padding:8px 0 0;flex-wrap:wrap">
+          <button class="chip" data-act="new-gift" data-person="${p.id}" data-event="${ev.id}">＋ Regalo</button>
+          <button class="chip" data-act="edit-budget" data-person="${p.id}" data-event="${ev.id}">€ Presupuesto</button>
+          ${shareChip(p.id, ev.id)}
+          <button class="chip" data-act="open-person" data-id="${p.id}">👤 Su ficha</button>
+        </div>
       </div>
-    </div>
-    ${st.gs.length ? `<div style="margin:-4px 0 14px 18px">${st.gs.map(g => giftRow(g, false, false)).join('')}</div>` : ''}`;
+      <div class="ev-gifts" ${shut ? 'hidden' : ''}>${st.gs.length ? st.gs.map(g => giftRow(g, false, false)).join('') : '<div class="muted small" style="padding:6px 4px">Aún no tiene regalos en este evento.</div>'}</div>
+    </div>`;
   }).join('')
     : `<div class="empty">Todavía no hay nadie en este evento.<div class="btn-row" style="justify-content:center"><button class="btn" data-act="edit-event" data-id="${ev.id}">Elegir personas</button></div></div>`}
   ${loose.length ? `<h2>Otros regalos de este evento</h2>${loose.map(g => giftRow(g, true, false)).join('')}` : ''}`;
@@ -1133,8 +1145,9 @@ function newPasswordForm(fromEmail) {
 
 // 🎁 Novedades: se enseñan una vez al abrir cuando hay algo nuevo desde la última vez (localStorage.newsSeen).
 // Al cambiar la app con algo que se note, añadir una entrada arriba con el número de versión nuevo.
-const WEB_V = 97;
+const WEB_V = 98;
 const NEWS = [
+  [98, ['🎅 El amigo invisible tiene su propio botón arriba en Eventos.', '👪 Dentro de un evento, cada persona tiene una cabecera de color; tócala para plegar o desplegar sus regalos.']],
   [97, ['🕰 Un evento pasa a «Pasados» (en gris, al final) al día siguiente de su fecha y deja de contar en el presupuesto de los próximos. En Cuentas, abajo, ves lo gastado cada año.']],
   [96, ['🎉 El día del cumpleaños de alguien de tu lista, al abrir la app te sale una tarjeta con su foto y confeti.']],
   [95, ['📇 En la app de Android, «Contactos» enseña todos tus contactos para marcar varios a la vez (en Personas y en el amigo invisible). La primera vez pide permiso para verlos.', '🎅 Al añadir participantes al amigo invisible puedes marcar «Añadir también a mis Personas».']],
@@ -1958,6 +1971,11 @@ async function askRemoveGoneAmigo(e) {
   toast('Evento borrado');
 }
 
+// Arriba de la pestaña Eventos: elegir entre los eventos y el amigo invisible (versión 98)
+function evTabs() {
+  const n = ssInfo.list?.length || 0, notes = (ssInfo.list || []).some(s => ssNotes(s.id).length), on = localStorage.evTab === 'amigo';
+  return `<div class="ev-tabs"><button class="${on ? '' : 'on'}" data-act="ev-tab" data-v="ev">📅 Eventos</button><button class="${on ? 'on' : ''}" data-act="ev-tab" data-v="amigo">🎅 Amigo invisible${n ? ` (${n})` : ''}${notes ? ' <span class="ev-dot"></span>' : ''}</button></div>`;
+}
 function amigoSection() {
   let body;
   if (!db.getSession()) body = '<div class="card muted small">Para organizar un amigo invisible hay que entrar con tu cuenta (⚙️ Ajustes).</div>';
@@ -2935,7 +2953,7 @@ function viewAjustes() {
   </div>`}
   <label class="check" style="margin:18px 4px 6px"><input type="checkbox" data-act="toggle-log" ${localStorage.showLog ? 'checked' : ''}> <span class="small">🔧 Mostrar el registro (para buscar fallos)</span></label>
   ${localStorage.showLog ? `<div class="card small" style="white-space:pre-wrap;word-break:break-word;font-family:monospace">${esc(JSON.parse(localStorage.diag || '[]').join('\n')) || 'Vacío'}</div>` : ''}
-  <p class="muted small" style="text-align:center;margin-top:20px">Mi Regalario · versión 97</p>`;
+  <p class="muted small" style="text-align:center;margin-top:20px">Mi Regalario · versión 98</p>`;
 }
 
 // ---------- Hoja (formularios) ----------
@@ -4891,6 +4909,15 @@ document.addEventListener('click', async e => {
     case 'photo-search': searchByPhoto(el); break;
     case 'welcome': welcomeSheet(); break;
     case 'intro': introSheet(); break;
+    case 'ev-tab': localStorage.evTab = el.dataset.v; render(); break;
+    case 'ev-fold': {
+      const ev = eventOf(el.dataset.ev); if (!ev) break;
+      const n = (ev.people || []).length, now = !evFolded(ev, id, n);
+      (evFold[ev.id] ||= {})[id] = now;
+      const blk = el.closest('.ev-block'); blk.querySelector('.ev-gifts').hidden = now; blk.querySelector('.ev-chev').textContent = now ? '▸' : '▾';
+      break;
+    }
+    case 'ev-fold-all': { const ev = eventOf(id); if (!ev) break; evFold[id] = Object.fromEntries((ev.people || []).map(pid => [pid, el.dataset.v === '1'])); render(); break; }
     case 'people-sort': localStorage.peopleSort = el.dataset.v; render(); break;
     case 'bday-event': bdayEventForm(person(id)); break;
     case 'tip-close': localStorage.tipsDone = JSON.stringify([...new Set([...tipsDone(), id])]); render(); break;

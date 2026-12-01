@@ -245,3 +245,14 @@ dialog.bday-party::backdrop { background: rgba(20, 35, 28, .55); }
 .bp-name { font-size: 1.6rem; font-weight: 700; color: var(--green); margin-top: 12px; }
 .bp-date { color: #777; margin-top: 2px; }
 @keyframes bpIn { from { transform: scale(.6); opacity: 0; } to { transform: scale(1); opacity: 1; } }
+
+/* Ficha del evento por bloques y selector Eventos / Amigo invisible (versión 98) */
+.ev-block { margin: 0 0 16px; }
+.ev-head { background: var(--pc-bg, #e4efe8); border: 1px solid var(--pc-bd, #cfe1d6); border-radius: 16px; padding: 10px 12px; cursor: pointer; }
+.ev-head .chip { background: #fff; }
+.ev-chev { font-size: 1.3rem; color: var(--green); padding: 0 4px; align-self: center; }
+.ev-gifts { border-left: 3px solid var(--pc-ln, #cfe1d6); margin: 6px 0 0 14px; padding: 6px 0 0 10px; }
+.ev-tabs { display: flex; background: #e9e4d8; border-radius: 14px; padding: 4px; gap: 4px; margin: 0 0 12px; }
+.ev-tabs button { flex: 1; border: 0; background: transparent; border-radius: 11px; padding: 10px 6px; font-size: .95rem; color: var(--green); cursor: pointer; font-weight: 600; }
+.ev-tabs button.on { background: #fff; box-shadow: 0 1px 4px rgba(0,0,0,.12); }
+.ev-dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: var(--red); vertical-align: middle; }
