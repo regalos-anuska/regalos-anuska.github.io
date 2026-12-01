@@ -1990,7 +1990,7 @@ function amigoSection() {
         <div class="muted small">${[s.date ? fmtDate(s.date) : '', `${ps.length} participante${ps.length === 1 ? '' : 's'}`, s.budget ? eur(s.budget) : ''].filter(Boolean).join(' · ')}</div>
         <div class="small">${s.drawn_at ? `✅ Sorteado · lo han visto ${seen} de ${ps.length}` : '⏳ Sin sortear'}</div>
         ${ssNotes(s.id).length ? `<div class="small" style="color:var(--red);font-weight:600;margin-top:2px">📨 ${ssNotes(s.id).length} aviso${ssNotes(s.id).length === 1 ? '' : 's'} sin leer</div>` : ''}</div></div></div>`;
-  }).join('') + `<div class="btn-row"><button class="btn secondary" data-act="new-amigo">🎅 Organizar un amigo invisible</button></div>`;
+  }).join('') || `<div class="empty"><b>🎅</b>Aún no tienes ningún amigo invisible.<br>Pulsa <b style="display:inline;font-size:1rem">＋</b> para organizar uno.</div>`;
   return `<h2>🎅 Amigo invisible</h2>${body}`;
 }
 
@@ -2955,7 +2955,7 @@ function viewAjustes() {
   </div>`}
   <label class="check" style="margin:18px 4px 6px"><input type="checkbox" data-act="toggle-log" ${localStorage.showLog ? 'checked' : ''}> <span class="small">🔧 Mostrar el registro (para buscar fallos)</span></label>
   ${localStorage.showLog ? `<div class="card small" style="white-space:pre-wrap;word-break:break-word;font-family:monospace">${esc(JSON.parse(localStorage.diag || '[]').join('\n')) || 'Vacío'}</div>` : ''}
-  <p class="muted small" style="text-align:center;margin-top:20px">Mi Regalario · versión 99</p>`;
+  <p class="muted small" style="text-align:center;margin-top:20px">Mi Regalario · versión 100</p>`;
 }
 
 // ---------- Hoja (formularios) ----------
@@ -5005,6 +5005,8 @@ $('#bell').onclick = () => noticeSheet();
 $('#fab').onclick = () => {
   if (ui.view === 'personas') personForm();
   else if (ui.view === 'persona') giftForm({}, { personId: ui.personId });
+  // En «🎅 Amigo invisible», el + organiza un sorteo nuevo (versión 100)
+  else if (ui.view === 'eventos' && localStorage.evTab === 'amigo') { if (!db.getSession()) toast('Para organizar un amigo invisible hay que entrar con tu cuenta (⚙️ Ajustes).', 4000); else amigoForm(); }
   else if (ui.view === 'eventos') eventForm();
   else if (ui.view === 'evento') giftForm({}, { eventId: ui.personId });
   else if (ui.view === 'listas' || ui.view === 'lista') myWishForm();
