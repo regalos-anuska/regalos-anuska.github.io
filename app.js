@@ -399,6 +399,17 @@ function viewPersonas() {
   const totalIdeas = sum(stats.map(([, st]) => st.ideas));
   const totalFamily = sum(stats.map(([, st]) => st.family));
   const act = activeEvents();
+  // Ordenar y buscar (versión 93): A-Z, por el evento más próximo o por el próximo cumpleaños (localStorage.peopleSort)
+  const mode = localStorage.peopleSort || 'az', today = todayISO();
+  const nextEv = p => act.filter(e => inEvent(e, p.id) && e.date && e.date >= today).map(e => e.date).sort()[0] || '9999';
+  const nextBd = p => nextBday(p)?.days ?? 1e6;
+  if (mode === 'event') stats.sort((a, b) => nextEv(a[0]).localeCompare(nextEv(b[0])) || a[0].name.localeCompare(b[0].name, 'es'));
+  if (mode === 'bday') stats.sort((a, b) => nextBd(a[0]) - nextBd(b[0]) || a[0].name.localeCompare(b[0].name, 'es'));
+  const sortBtn = (k, t) => `<button class="chip ${mode === k ? 'on' : ''}" data-act="people-sort" data-v="${k}">${t}</button>`;
+  const tools = ps.length > 3 ? `<div style="margin:0 0 10px">
+    ${ps.length > 6 ? `<input id="pSearch" type="search" placeholder="🔍 Buscar persona…" value="${esc(ui.pSearch || '')}" autocomplete="off" style="width:100%;padding:10px 12px;border:1px solid var(--line);border-radius:12px;font-size:1rem;background:#fff;margin-bottom:8px">` : ''}
+    <div class="chips" style="flex-wrap:wrap"><span class="muted small" style="align-self:center">↕ Ordenar:</span>${sortBtn('az', 'A-Z')}${sortBtn('event', '📅 Próximo evento')}${sortBtn('bday', '🎂 Próximo cumpleaños')}</div></div>` : '';
+  const q = normText(ui.pSearch || '');
   return `
   <div class="stats" style="margin-bottom:4px">
     <div class="stat"><span class="muted">Presupuesto</span><b>${eur(totalBudget)}</b></div>
@@ -406,16 +417,18 @@ function viewPersonas() {
       ${totalIdeas ? `<span class="muted small">+ ${eur(totalIdeas)} en ideas</span>` : ''}</div>
   </div>
   <p class="muted small" style="margin:0 4px 10px">${soonEvents().length ? 'Cuentan los próximos eventos: ' + soonEvents().map(e => esc(evName(e))).join(', ') + '.' : 'No hay eventos en los próximos meses.'}</p>
+  ${tools}
+  <div class="card muted small" id="pNone" ${q && !ps.some(p => normText(p.name).includes(q)) ? '' : 'hidden'}>Nadie se llama así en tu lista.</div>
   ${stats.map(([p, st]) => {
     const { gs, spent, ideas, family, budget } = st;
     const evs = act.filter(e => inEvent(e, p.id));
     const pend = gs.filter(g => g.status !== 'envuelto' && g.status !== 'entregado').length;
-    return `<div class="card row clickable" data-act="open-person" data-id="${p.id}">
+    return `<div class="card row clickable" data-act="open-person" data-id="${p.id}" data-name="${esc(normText(p.name))}" ${q && !normText(p.name).includes(q) ? 'hidden' : ''}>
       ${avatar(p)}
       <div class="grow">
         <div class="title">${esc(p.name)}${bdayTxt(p) ? ` <span class="chip" style="font-size:.72rem;padding:1px 7px;vertical-align:middle">🎂 ${bdayTxt(p)}</span>` : ''}</div>
         <div class="muted small">${gs.length} regalo${gs.length === 1 ? '' : 's'}${evs.length ? ' · ' + evs.map(e => `${e.icon || '📅'}${gs.filter(g => g.eventId === e.id).length}`).join(' ') : ''}${pend ? ` · ${pend} sin envolver` : ''}</div>
-        <div class="muted small">${eur(spent)}${budget ? ` de ${eur(budget)}` : ''}${family ? ` · 💶 ${eur(family)} de la familia${st.famLeft ? ` (te quedan ${eur(st.famLeft)})` : ''}` : ''}${ideas ? ` · 💡 ${eur(ideas)} en ideas` : ''}${(() => { const k = wishesOf(p.id).filter(w => w.status === 'pending').length; return k ? ` · ⭐ ${k} deseo${k === 1 ? '' : 's'} por revisar` : ''; })()}</div>
+        <div class="muted small">${eur(spent)}${budget ? ` de ${eur(budget)}` : ''}${family ? ` · 💶 ${eur(family)} de la familia${st.famLeft ? ` (te quedan ${eur(st.famLeft)})` : ''}` : ''}${ideas ? ` · 💡 ${eur(ideas)} en ideas` : ''}${(() => { const k = wishesOf(p.id).filter(w => w.status === 'pending').length; return k ? ` · 🕵️ ${k} pista${k === 1 ? '' : 's'} por revisar` : ''; })()}</div>
         ${budgetBar(spent, budget, ideas)}
       </div>
     </div>`;
@@ -1069,8 +1082,9 @@ function newPasswordForm(fromEmail) {
 
 // 🎁 Novedades: se enseñan una vez al abrir cuando hay algo nuevo desde la última vez (localStorage.newsSeen).
 // Al cambiar la app con algo que se note, añadir una entrada arriba con el número de versión nuevo.
-const WEB_V = 90;
+const WEB_V = 93;
 const NEWS = [
+  [93, ['👪 En Personas puedes buscar por nombre (si tienes más de 6) y ordenar: A-Z, por el evento más próximo o por el próximo cumpleaños.']],
   [90, ['🎂 Cumpleaños: ponlo en la ficha de cada persona (al cogerla de los contactos del móvil se rellena solo, si lo tiene). Unas semanas antes te avisa la campanita para crear su evento, y en Eventos salen los próximos cumpleaños. El plazo del aviso se cambia en Ajustes.', '📄 Nueva guía en una sola hoja, con lo básico en 5 pasos, y la guía completa actualizada: las dos en Ajustes → «Guía y app». Al invitar a alguien se manda la de una hoja.']],
   [89, ['💬 Cada apartado tiene una pequeña ayuda arriba que explica para qué sirve (se quita con la ✕). Y en Ajustes, «👋 Primeros pasos» para ver la presentación de la app.']],
   [88, ['🔔 Regalos compartidos: la campanita te avisa cuando otra persona del grupo añade un regalo, lo pasa a comprado (y quién lo pagó), cambia el precio o lo quita.']],
@@ -2832,7 +2846,7 @@ function viewAjustes() {
   </div>`}
   <label class="check" style="margin:18px 4px 6px"><input type="checkbox" data-act="toggle-log" ${localStorage.showLog ? 'checked' : ''}> <span class="small">🔧 Mostrar el registro (para buscar fallos)</span></label>
   ${localStorage.showLog ? `<div class="card small" style="white-space:pre-wrap;word-break:break-word;font-family:monospace">${esc(JSON.parse(localStorage.diag || '[]').join('\n')) || 'Vacío'}</div>` : ''}
-  <p class="muted small" style="text-align:center;margin-top:20px">Mi Regalario · versión 92</p>`;
+  <p class="muted small" style="text-align:center;margin-top:20px">Mi Regalario · versión 93</p>`;
 }
 
 // ---------- Hoja (formularios) ----------
@@ -4699,6 +4713,7 @@ document.addEventListener('click', async e => {
     case 'photo-search': searchByPhoto(el); break;
     case 'welcome': welcomeSheet(); break;
     case 'intro': introSheet(); break;
+    case 'people-sort': localStorage.peopleSort = el.dataset.v; render(); break;
     case 'bday-event': bdayEventForm(person(id)); break;
     case 'tip-close': localStorage.tipsDone = JSON.stringify([...new Set([...tipsDone(), id])]); render(); break;
     case 'tips-reset': localStorage.removeItem('tipsDone'); toast('Las ayudas volverán a salir en cada apartado', 3000); break;
@@ -4804,6 +4819,14 @@ document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible') { db.scheduleSync(200); setTimeout(() => enrichWishes(), 3000); }
 });
 window.addEventListener('online', () => db.scheduleSync(200));
+// Buscar persona: filtra la lista mientras se escribe, sin volver a dibujar (para no perder el teclado)
+document.addEventListener('input', e => {
+  if (e.target.id !== 'pSearch') return;
+  ui.pSearch = e.target.value; const q = normText(e.target.value);
+  let n = 0;
+  document.querySelectorAll('[data-act="open-person"][data-name]').forEach(c => { const on = !q || c.dataset.name.includes(q); c.hidden = !on; if (on) n++; });
+  const none = document.getElementById('pNone'); if (none) none.hidden = !!n;
+});
 // Plazo del aviso de cumpleaños (Ajustes)
 document.addEventListener('change', e => {
   if (e.target.id !== 'bdayLead') return;
