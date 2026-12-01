@@ -106,6 +106,11 @@ function inScope(x, evId) {
   return !e || isSoon(e);
 }
 
+// Regalo para varias personas (versión 105): personId = la primera; alsoFor = las demás. El precio se reparte a partes iguales.
+const forPids = g => [...new Set([g.personId, ...(g.groupId ? [] : (g.alsoFor || []))].filter(Boolean))];
+const isFor = (g, pid) => forPids(g).includes(pid);
+const shareN = g => Math.max(1, forPids(g).length);
+const forNames = g => { const ns = forPids(g).map(id => person(id)?.name).filter(Boolean); return ns.length > 1 ? ns.slice(0, -1).join(', ') + ' y ' + ns.at(-1) : ns[0] || ''; };
 const isMine = g => { const x = (g.giver || '').trim().toLowerCase(); return !x || x === 'yo'; };
 const giverName = g => isMine(g) ? 'Yo' : g.giver.trim();
 const people = () => db.list('person').sort((a, b) => a.name.localeCompare(b.name, 'es'));
@@ -175,30 +180,48 @@ const isReceived = m => m.received !== null && m.received !== undefined && m.rec
 const moneyAmount = m => isReceived(m) ? num(m.received) : num(m.expected);
 
 function personStats(pid, evId = null) {
-  const gs = gifts().filter(g => g.personId === pid && inScope(g, evId));
-  const boughtSum = sum(gs.filter(g => isMine(g) && bought(g)).map(myCost));
-  const ideas = sum(gs.filter(g => isMine(g) && isIdea(g)).map(myCost));
-  const others = sum(gs.filter(g => !isMine(g) && bought(g)).map(g => num(g.price)));
+  const gs = gifts().filter(g => isFor(g, pid) && inScope(g, evId));
+  const part = g => myCost(g) / shareN(g);   // regalo para varias: a cada una le toca su parte
+  const boughtSum = sum(gs.filter(g => isMine(g) && bought(g)).map(part));
+  const ideas = sum(gs.filter(g => isMine(g) && isIdea(g)).map(part));
+  const others = sum(gs.filter(g => !isMine(g) && bought(g)).map(g => num(g.price) / shareN(g)));
   const ms = moneyOf(pid).filter(m => inScope(m, evId));
   const family = sum(ms.map(moneyAmount));
   const evs = evId ? [eventOf(evId)].filter(Boolean) : soonEvents();
   const budget = sum(evs.map(e => num(e.budgets?.[pid])));
+  // Rango (versión 105): budgets = máximo, budgetsMin = mínimo (opcional)
+  const budgetMin = sum(evs.map(e => num(e.budgetsMin?.[pid])));
   // spent = lo que sale de tu bolsillo: lo comprado menos lo que pone la familia (nunca menos de 0).
   // Si la familia pone más de lo comprado, lo que sobra (famLeft) queda para sus próximos regalos.
   const famUsed = Math.min(family, boughtSum);
-  return { gs, spent: boughtSum - famUsed, bought: boughtSum, family, famUsed, famLeft: family - famUsed, ms, ideas, others, budget };
+  return { gs, spent: boughtSum - famUsed, bought: boughtSum, family, famUsed, famLeft: family - famUsed, ms, ideas, others, budget, budgetMin };
 }
 const famLeftNote = st => st.famLeft ? `💶 te quedan ${eur(st.famLeft)} de la familia para sus regalos` : '';
 const familyNote = st => st.family ? `<div class="muted small" style="margin-top:4px">${st.famUsed ? `🛍 Comprado ${eur(st.bought)} − 💶 familia ${eur(st.famUsed)}${st.ms.some(m => !isReceived(m)) ? ' (previsto)' : ''} = <b>tu parte ${eur(st.spent)}</b>` : ''}${st.famUsed && st.famLeft ? '<br>' : ''}${famLeftNote(st)}</div>` : '';
 
 // Barra de presupuesto: verde = gastado; rayado claro = lo que sumarían las ideas
-function budgetBar(spent, budget, ideas = 0) {
+function budgetBar(spent, budget, ideas = 0, min = 0) {
   if (!budget) return '';
   spent = Math.max(0, spent);
   const pct = Math.min(100, spent / budget * 100);
   const pctI = Math.min(100 - pct, ideas / budget * 100);
-  return `<div class="bar ${spent > budget ? 'over' : ''}"><i style="width:${pct}%"></i><i class="ideas" style="width:${pctI}%"></i></div>`;
+  return `<div class="bar ${spent > budget ? 'over' : ''}"><i style="width:${pct}%"></i><i class="ideas" style="width:${pctI}%"></i>${min && min < budget ? `<b class="minmark" style="left:${min / budget * 100}%"></b>` : ''}</div>`;
 }
+// Presupuesto con rango (versión 105): «30–40 €» o «40 €»; y el estado: te pasas / te faltan para el mínimo / quedan
+const bTxt = (min, max) => min && min < max ? `${eur(min).replace(/\s*€$/, '')}–${eur(max)}` : eur(max);
+const bState = (spent, min, max) => spent > max ? `<b style="color:var(--red)">te pasas ${eur(spent - max)}</b>`
+  : min && spent < min ? `te faltan ${eur(min - spent)} para llegar a ${eur(min)}` : `quedan ${eur(max - spent)}`;
+// «30-40» → { min: 30, max: 40 }; «40» → { min: 0, max: 40 }; vacío → null
+function rangeIn(a, b) {
+  a = num(String(a || '').replace(',', '.')); b = num(String(b || '').replace(',', '.'));
+  if (!a && !b) return null;
+  if (a && b) return { min: Math.min(a, b), max: Math.max(a, b) };
+  return { min: 0, max: a || b };
+}
+const rangeField = (label, min, max, names = ['bmin', 'bmax']) => `<div class="field"><span>${label}</span><div class="range" style="display:flex;gap:8px;align-items:center">
+  <span class="muted small">Desde</span><input name="${names[0]}" inputmode="decimal" value="${min ? esc(min) : ''}" placeholder="—" style="flex:1;min-width:0">
+  <span class="muted small">hasta</span><input name="${names[1]}" inputmode="decimal" value="${max ? esc(max) : ''}" placeholder="€" style="flex:1;min-width:0"></div>
+  <span class="muted small">Pon solo «hasta» si es un máximo.</span></div>`;
 
 // ---------- Estado de la pantalla ----------
 // personId: en la vista 'persona' es la persona; en la vista 'evento', el evento
@@ -452,8 +475,9 @@ function viewPersonas() {
   if (!ps.length) return `<div class="empty"><b>🎁</b>¿A quién vas a regalar?<br>Apunta a las personas a las que les haces regalos: por su cumpleaños, en Navidad o cuando sea.<br><span class="small">(No hace falta que tengan la app: es solo tu lista.)</span>
     <div class="btn-row" style="justify-content:center"><button class="btn" data-act="new-person">Añadir persona</button>${contactsBtn}</div></div>`;
   const stats = ps.map(p => [p, personStats(p.id)]);
-  const totalBudget = sum(stats.map(([, st]) => st.budget));
-  const totalSpent = sum(stats.map(([, st]) => st.spent));
+  const evSt = soonEvents().map(eventStats);
+  const totalBudget = sum(evSt.map(e => e.budget));
+  const totalSpent = sum(stats.map(([, st]) => st.spent)) + sum(evSt.map(e => e.looseSpent));
   const totalIdeas = sum(stats.map(([, st]) => st.ideas));
   const totalFamily = sum(stats.map(([, st]) => st.family));
   const act = activeEvents();
@@ -489,7 +513,7 @@ function viewPersonas() {
       <div class="grow">
         <div class="title">${esc(p.name)}${bdayTxt(p) ? ` <span class="chip" style="font-size:.72rem;padding:1px 7px;vertical-align:middle">🎂 ${bdayTxt(p)}</span>` : ''}</div>
         <div class="muted small">${gs.length} regalo${gs.length === 1 ? '' : 's'}${evs.length ? ' · ' + evs.map(e => `${e.icon || '📅'}${gs.filter(g => g.eventId === e.id).length}`).join(' ') : ''}${pend ? ` · ${pend} sin envolver` : ''}</div>
-        <div class="muted small">${eur(spent)}${budget ? ` de ${eur(budget)}` : ''}${family ? ` · 💶 ${eur(family)} de la familia${st.famLeft ? ` (te quedan ${eur(st.famLeft)})` : ''}` : ''}${ideas ? ` · 💡 ${eur(ideas)} en ideas` : ''}${(() => { const k = wishesOf(p.id).filter(w => w.status === 'pending').length; return k ? ` · 🕵️ ${k} pista${k === 1 ? '' : 's'} por revisar` : ''; })()}</div>
+        <div class="muted small">${eur(spent)}${budget ? ` de ${bTxt(st.budgetMin, budget)}` : ''}${family ? ` · 💶 ${eur(family)} de la familia${st.famLeft ? ` (te quedan ${eur(st.famLeft)})` : ''}` : ''}${ideas ? ` · 💡 ${eur(ideas)} en ideas` : ''}${(() => { const k = wishesOf(p.id).filter(w => w.status === 'pending').length; return k ? ` · 🕵️ ${k} pista${k === 1 ? '' : 's'} por revisar` : ''; })()}</div>
         ${budgetBar(spent, budget, ideas)}
       </div>
     </div>`;
@@ -503,7 +527,7 @@ function giftRow(g, showPerson = true, showEvent = true) {
   const st = statusOf(g.status);
   const p = person(g.personId);
   const bits = [];
-  if (showPerson) bits.push(p ? esc(p.name) : '<i>sin persona</i>');
+  if (showPerson) bits.push(p ? esc(forNames(g)) : '<i>sin persona</i>');
   if (showEvent) bits.push(esc(evName(eventOf(g.eventId))));
   if (hasPrice(g)) bits.push(priceTxt(g) + (g.groupId && nMembers(g.groupId) > 1 ? ` (tu parte ${eur(myCost(g))})` : ''));
   return `<div class="card row clickable" data-act="edit-gift" data-id="${g.id}">
@@ -516,6 +540,7 @@ function giftRow(g, showPerson = true, showEvent = true) {
         ${g.groupId ? `<span class="chip giver">🤝 ${bought(g) && g.payer ? 'pagó ' + esc(memberName(g.groupId, g.payer)) : 'compartido'}</span>` : isMine(g) ? '' : `<span class="chip giver">de ${esc(giverName(g))}${g.reimbursed ? ' ✔' : ''}</span>`}
         ${hasShop(g) ? `<button type="button" class="chip" data-act="map" data-id="${g.id}" title="Ver en Google Maps">${shopTxt(g)}${(g.shop || '').trim() ? ' ' + mapTag : ''}</button>` : ''}
         ${g.links?.length ? `<span class="chip">🔗 ${g.links.length}</span>` : ''}
+        ${shareN(g) > 1 && !showPerson ? `<span class="chip" title="Regalo para varias personas: el precio se reparte">👫 Para ${esc(forNames(g))}</span>` : ''}
         ${g.fromWish?.gone ? '<span class="chip" title="Ya no está en la lista de deseos de donde lo sacaste">⚠️ ya no está en su lista</span>' : ''}
         ${g.fromWish && !g.fromWish.gone ? `<span class="chip" title="Está en su lista de deseos${wishHearts(g) ? ' (cuánto lo desea)' : ''}">⭐ De su lista${wishHearts(g) ? ` <span class="hearts">${wishHearts(g)}</span>` : ''}</span>` : ''}
       </div>
@@ -733,7 +758,7 @@ async function retryMissingWishPhotos(pid) {
 function viewPersona(p) {
   const st = personStats(p.id);
   const { spent, ideas, others, budget } = st;
-  const allP = gifts().filter(g => g.personId === p.id);
+  const allP = gifts().filter(g => isFor(g, p.id));
   if (ui.pStatus?.pid !== p.id) ui.pStatus = { pid: p.id, v: '' };
   const fv = ui.pStatus.v;
   const all = allP.filter(g => !fv || (g.status || 'idea') === fv);
@@ -756,8 +781,8 @@ function viewPersona(p) {
   return `
   <div class="card" style="text-align:center">
     <div style="display:flex;justify-content:center;margin-bottom:8px">${avatar(p, 'big')}</div>
-    <div class="muted">${budget ? `${st.family ? 'Tu parte' : 'Gastado'} ${eur(spent)} de ${eur(budget)} · ${spent > budget ? `<b style="color:var(--red)">te pasas ${eur(spent - budget)}</b>` : `quedan ${eur(budget - spent)}`}` : `Gastado ${eur(spent)} (sin presupuesto)`}</div>
-    ${budgetBar(spent, budget, ideas)}
+    <div class="muted">${budget ? `${st.family ? 'Tu parte' : 'Gastado'} ${eur(spent)} de ${bTxt(st.budgetMin, budget)} · ${bState(spent, st.budgetMin, budget)}` : `Gastado ${eur(spent)} (sin presupuesto)`}</div>
+    ${budgetBar(spent, budget, ideas, st.budgetMin)}
     ${familyNote(st)}
     ${ideas ? `<div class="muted small" style="margin-top:6px">💡 Ideas sin comprar: ${eur(ideas)}${budget ? ` · si las compras todas: ${eur(spent + ideas)} de ${eur(budget)}${spent + ideas > budget ? ' <b style="color:var(--red)">(te pasarías)</b>' : ''}` : ''}</div>` : ''}
     ${others ? `<div class="muted small" style="margin-top:6px">Además, encargos de otros: ${eur(others)}</div>` : ''}
@@ -782,7 +807,7 @@ function viewPersona(p) {
     const s = personStats(p.id, e.id);
     return `<h2><span class="clickable" data-act="open-event" data-id="${e.id}">${esc(evName(e))}</span> (${l.length})${isPast(e) ? ' <span class="muted small">· pasado</span>' : ''}</h2>
       <div class="muted small" style="margin:-4px 4px 8px;display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-        ${s.budget || s.bought ? `<span>${eur(s.spent)}${s.budget ? ` de ${eur(s.budget)}` : ''}${s.family ? ` (💶 ${eur(s.family)} de la familia)` : ''}</span>` : ''}
+        ${s.budget || s.bought ? `<span>${eur(s.spent)}${s.budget ? ` de ${bTxt(s.budgetMin, s.budget)}` : ''}${s.family ? ` (💶 ${eur(s.family)} de la familia)` : ''}</span>` : ''}
         ${isPast(e) ? '' : `<button class="chip" data-act="edit-budget" data-person="${p.id}" data-event="${e.id}">€ ${s.budget ? 'Presupuesto' : 'Poner presupuesto'}</button>${shareChip(p.id, e.id)}`}
       </div>
       ${l.map(g => giftRow(g, false, false)).join('') || '<div class="muted small" style="margin:0 4px 10px">Sin regalos todavía.</div>'}`;
@@ -794,11 +819,17 @@ function viewPersona(p) {
 }
 
 // ---------- Eventos ----------
+// Presupuesto general del evento (versión 105): ev.budget (máximo) y ev.budgetMin. Si lo tiene, es el tope y manda en los totales;
+// los de cada persona son un reparto dentro de él. También cuentan los regalos del evento sin persona del evento («Sin decidir»).
 function eventStats(ev) {
   const st = (ev.people || []).filter(person).map(pid => personStats(pid, ev.id));
+  const loose = gifts().filter(g => g.eventId === ev.id && !forPids(g).some(pid => inEvent(ev, pid) && person(pid)));
+  const looseSpent = sum(loose.filter(g => isMine(g) && bought(g)).map(myCost)), looseIdeas = sum(loose.filter(g => isMine(g) && isIdea(g)).map(myCost));
+  const persons = sum(st.map(s => s.budget)), personsMin = sum(st.map(s => s.budgetMin)), own = num(ev.budget);
   return {
-    n: st.length, gifts: sum(st.map(s => s.gs.length)),
-    spent: sum(st.map(s => s.spent)), budget: sum(st.map(s => s.budget)), ideas: sum(st.map(s => s.ideas)),
+    n: st.length, gifts: new Set([...st.flatMap(s => s.gs.map(g => g.id)), ...loose.map(g => g.id)]).size,   // un regalo para varios cuenta una vez
+    spent: sum(st.map(s => s.spent)) + looseSpent, ideas: sum(st.map(s => s.ideas)) + looseIdeas, looseSpent,
+    budget: own || persons, budgetMin: own ? num(ev.budgetMin) : personsMin, own, persons,
   };
 }
 function daysTo(ev) {
@@ -814,8 +845,8 @@ function eventCard(ev) {
     <div class="grow">
       <div class="title">${esc(ev.name)}</div>
       <div class="muted small">${when}</div>
-      <div class="muted small">${s.n} persona${s.n === 1 ? '' : 's'} · ${s.gifts} regalo${s.gifts === 1 ? '' : 's'} · ${eur(s.spent)}${s.budget ? ` de ${eur(s.budget)}` : ''}${s.ideas ? ` · 💡 ${eur(s.ideas)}` : ''}</div>
-      ${budgetBar(s.spent, s.budget, s.ideas)}
+      <div class="muted small">${s.n} persona${s.n === 1 ? '' : 's'} · ${s.gifts} regalo${s.gifts === 1 ? '' : 's'} · ${eur(s.spent)}${s.budget ? ` de ${bTxt(s.budgetMin, s.budget)}` : ''}${s.ideas ? ` · 💡 ${eur(s.ideas)}` : ''}</div>
+      ${budgetBar(s.spent, s.budget, s.ideas, s.budgetMin)}
     </div>
   </div>`;
 }
@@ -848,8 +879,10 @@ function viewEvento(ev) {
   <div class="card" style="text-align:center">
     <div style="font-size:2.6rem;line-height:1.2">${ev.icon || '📅'}</div>
     <div class="muted">${[ev.date ? fmtDate(ev.date) : 'Sin fecha', daysTo(ev)].filter(Boolean).join(' · ')}</div>
-    <div class="muted" style="margin-top:6px">${s.budget ? `Tu parte ${eur(s.spent)} de ${eur(s.budget)} · ${s.spent > s.budget ? `<b style="color:var(--red)">te pasas ${eur(s.spent - s.budget)}</b>` : `quedan ${eur(s.budget - s.spent)}`}` : `Gastado ${eur(s.spent)}`}</div>
-    ${budgetBar(s.spent, s.budget, s.ideas)}
+    <div class="muted" style="margin-top:6px">${s.budget ? `Tu parte ${eur(s.spent)} de ${bTxt(s.budgetMin, s.budget)}${s.own ? ' (presupuesto del evento)' : ''} · ${bState(s.spent, s.budgetMin, s.budget)}` : `Gastado ${eur(s.spent)}`}</div>
+    ${budgetBar(s.spent, s.budget, s.ideas, s.budgetMin)}
+    ${s.own && s.persons ? (s.persons > s.own ? `<div class="small" style="margin-top:6px;color:var(--red)">⚠️ Los presupuestos de cada persona suman ${eur(s.persons)}, más que los ${eur(s.own)} del evento.</div>`
+      : `<div class="muted small" style="margin-top:6px">Repartido entre personas: ${eur(s.persons)} de ${eur(s.own)}${s.own - s.persons ? ` (${eur(s.own - s.persons)} sin asignar)` : ''}</div>`) : ''}
     ${s.ideas ? `<div class="muted small" style="margin-top:6px">💡 Ideas sin comprar: ${eur(s.ideas)}</div>` : ''}
     <div class="btn-row"><button class="btn secondary small" data-act="edit-event" data-id="${ev.id}">✏️ Editar evento</button><button class="btn secondary small" data-act="repeat-event" data-id="${ev.id}">🔁 Repetir el año que viene</button></div>
   </div>
@@ -861,8 +894,8 @@ function viewEvento(ev) {
       <div class="ev-head" data-act="ev-fold" data-id="${p.id}" data-ev="${ev.id}">
         <div class="row">${avatar(p)}
           <div class="grow"><div class="title">${esc(p.name)} <span class="muted small">· ${st.gs.length} regalo${st.gs.length === 1 ? '' : 's'}</span></div>
-            <div class="muted small">${eur(st.spent)}${st.budget ? ` de ${eur(st.budget)}` : ' (sin presupuesto)'}${st.family ? ` · 💶 ${eur(st.family)} de la familia${st.famLeft ? ` (te quedan ${eur(st.famLeft)})` : ''}` : ''}${st.ideas ? ` · 💡 ${eur(st.ideas)} en ideas` : ''}</div>
-            ${budgetBar(st.spent, st.budget, st.ideas)}</div>
+            <div class="muted small">${eur(st.spent)}${st.budget ? ` de ${bTxt(st.budgetMin, st.budget)}` : ' (sin presupuesto)'}${st.family ? ` · 💶 ${eur(st.family)} de la familia${st.famLeft ? ` (te quedan ${eur(st.famLeft)})` : ''}` : ''}${st.ideas ? ` · 💡 ${eur(st.ideas)} en ideas` : ''}</div>
+            ${budgetBar(st.spent, st.budget, st.ideas, st.budgetMin)}</div>
           <span class="ev-chev">${shut ? '▸' : '▾'}</span></div>
         <div class="chips" style="padding:8px 0 0;flex-wrap:wrap">
           <button class="chip" data-act="new-gift" data-person="${p.id}" data-event="${ev.id}">＋ Regalo</button>
@@ -887,6 +920,7 @@ function eventForm(ev = {}) {
       <label class="field"><span>Nombre</span><input name="name" value="${esc(ev.name)}" placeholder="Ej: Cumpleaños de Katy" required></label>
       <label class="field"><span>Fecha</span><input type="date" name="date" value="${esc(ev.date)}"></label>
       <div class="field"><span>Dibujo</span><div class="seg">${EV_ICONS.map(i => `<label style="flex:0 0 auto"><input type="radio" name="icon" value="${i}" ${i === icon0 ? 'checked' : ''}><span style="font-size:1.4rem;padding:6px 10px">${i}</span></label>`).join('')}</div></div>
+      ${rangeField('💶 Presupuesto del evento entero (opcional: si cada uno compra un regalo sin saber para quién, o para poner un tope)', ev.budgetMin, ev.budget, ['evMin', 'evMax'])}
       <div class="field"><span>¿A quién regalas? Marca a cada persona y, si quieres, ponle presupuesto</span>
         ${ps.length ? ps.map(p => `<div class="row ev-person" style="gap:10px;margin:8px 0">
           <input type="checkbox" name="pp" value="${p.id}" ${inEvent(ev, p.id) ? 'checked' : ''} style="width:22px;height:22px;flex:none">
@@ -916,7 +950,9 @@ function eventForm(ev = {}) {
       for (const pid of withGifts) for (const g of gifts().filter(g => g.personId === pid && g.eventId === ev.id)) await db.save({ ...g, eventId: '' });
       const budgets = {};
       sel.forEach(pid => { const v = (fd.get('b_' + pid) || '').trim(); if (v) budgets[pid] = num(v); });
-      const saved = await db.save({ ...ev, kind: 'event', name, date: fd.get('date') || '', icon: fd.get('icon') || '📅', people: sel, budgets });
+      const evR = rangeIn(fd.get('evMin'), fd.get('evMax'));
+      const budgetsMin = Object.fromEntries(Object.entries(ev.budgetsMin || {}).filter(([k]) => budgets[k]));
+      const saved = await db.save({ ...ev, kind: 'event', name, date: fd.get('date') || '', icon: fd.get('icon') || '📅', people: sel, budgets, budgetsMin, budget: evR?.max || null, budgetMin: evR?.min || null });
       toast('Guardado');
       if (!ev.id) go('evento', saved.id);
     },
@@ -929,13 +965,15 @@ function budgetForm(evId, pid) {
   openSheet({
     title: 'Presupuesto',
     body: `<p><b>${esc(p.name)}</b> · ${esc(evName(ev))}</p>
-      <label class="field"><span>Presupuesto para este evento (€)</span><input name="budget" inputmode="decimal" value="${esc(ev.budgets?.[pid] ?? '')}" placeholder="Sin presupuesto"></label>`,
-    onOpen: f => f.budget.focus(),
+      ${rangeField('Presupuesto para este evento (€)', ev.budgetsMin?.[pid], ev.budgets?.[pid])}
+      ${num(ev.budget) ? (() => { const others = sum((ev.people || []).filter(x => x !== pid).map(x => num(ev.budgets?.[x]))); const left = num(ev.budget) - others;
+        return `<p class="muted small">El evento tiene un presupuesto de ${eur(num(ev.budget))}: ${left > 0 ? `quedan ${eur(left)} sin repartir` : `<b style="color:var(--red)">ya está repartido${left < 0 ? ` (te pasas ${eur(-left)})` : ''}</b>`}.</p>`; })() : ''}`,
+    onOpen: f => f.bmax.focus(),
     onSave: async fd => {
-      const v = fd.get('budget').trim();
-      const budgets = { ...(ev.budgets || {}) };
-      if (v) budgets[pid] = num(v); else delete budgets[pid];
-      await db.save({ ...ev, budgets, people: inEvent(ev, pid) ? ev.people : [...(ev.people || []), pid] });
+      const r = rangeIn(fd.get('bmin'), fd.get('bmax'));
+      const budgets = { ...(ev.budgets || {}) }, budgetsMin = { ...(ev.budgetsMin || {}) };
+      if (r) { budgets[pid] = r.max; if (r.min) budgetsMin[pid] = r.min; else delete budgetsMin[pid]; } else { delete budgets[pid]; delete budgetsMin[pid]; }
+      await db.save({ ...ev, budgets, budgetsMin, people: inEvent(ev, pid) ? ev.people : [...(ev.people || []), pid] });
       toast('Guardado');
     },
   });
@@ -965,14 +1003,19 @@ const members = gid => [...(groupInfo[gid]?.members || []),
 const nMembers = gid => Math.max(1, members(gid).length);
 const memberName = (gid, uid) => uid === db.userId() ? 'yo' : (members(gid).find(m => m.user_id === uid)?.name || 'otra persona');
 // Lo que me toca pagar de un regalo: si es compartido, a partes iguales
-const myCost = g => g.groupId ? num(g.price) / nMembers(g.groupId) : num(g.price);
+// Parte de cada uno en un regalo compartido: a partes iguales o, si el regalo tiene reparto (split, en %), según él (versión 105)
+const splitOf = (g, uid) => g.split && g.split[uid] != null ? num(g.split[uid]) / 100 : 1 / nMembers(g.groupId);
+const myCost = g => g.groupId ? num(g.price) * splitOf(g, db.userId()) : num(g.price);
+// Lo que me deben (+) o debo (−) en un grupo: lo que pagué menos mi parte de lo comprado
+const groupBalance = (gid, u = db.userId()) => { const bg = gifts().filter(g => g.groupId === gid && bought(g));
+  return sum(bg.filter(g => g.payer === u).map(g => num(g.price))) - sum(bg.map(g => num(g.price) * splitOf(g, u))); };
 const normName = s => (s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').trim().toLowerCase();
 
 async function refreshGroups() {
   if (!db.getSession()) return;
   try {
     const [gs, ms, guests] = await Promise.all([
-      db.api('groups?select=id,code,person_name,event_name,event_date'),
+      db.api('groups?select=id,code,person_name,event_name,event_date,owner'),
       db.api('group_members?select=group_id,user_id,name&order=joined_at.asc'),
       // Participantes sin app (si aún no se ha ejecutado compartir-sin-app.sql, no hay)
       db.api('group_guests?select=id,group_id,name&order=created_at.asc').catch(() => []),
@@ -1043,9 +1086,10 @@ function showGroup(gid) {
   const gs = gifts().filter(g => g.groupId === gid);
   const boughtGs = gs.filter(bought);
   const total = sum(boughtGs.map(g => num(g.price)));
-  const ms = members(gid), n = nMembers(gid), share = total / n;
+  const ms = members(gid), n = nMembers(gid), share = total / n, uneven = boughtGs.some(g => g.split);
   const paidBy = u => sum(boughtGs.filter(g => g.payer === u).map(g => num(g.price)));
-  const balance = u => paidBy(u) - share;
+  const balance = u => groupBalance(gid, u);
+  const owner = info.owner === uid;
   const l = glinkOf(gid);
   const msg = `Te invito a compartir los regalos de ${info.person_name} (${info.event_name}) en la app Mi Regalario 🎁\n👉 Pulsa aquí para unirte: ${codeLink('unirse', info.code)}\n\nO a mano, código: ${info.code}\n(En la app: Eventos → 🤝 Unirme con un código.)`;
   openSheet({
@@ -1059,7 +1103,7 @@ function showGroup(gid) {
         <div class="btn-row"><button type="button" class="btn" id="sendCode">📤 Enviar por WhatsApp</button><button type="button" class="btn secondary" id="copyCode">Copiar</button></div>
       </div>
       <h2>Quiénes participan (${ms.length})</h2>
-      <div class="card">${ms.map(m => `<div class="money-line"><span>${m.guest ? `<button type="button" class="chip" data-guest="${m.guestId}" title="Quitar" style="padding:0 7px">✕</button> ` : ''}${esc(m.name || '¿?')}${m.user_id === uid ? ' <span class="muted small">(tú)</span>' : m.guest ? ' <span class="muted small">(sin app)</span>' : ''}</span>
+      <div class="card">${ms.map(m => `<div class="money-line"><span>${m.guest ? `<button type="button" class="chip" data-guest="${m.guestId}" title="Quitar" style="padding:0 7px">✕</button> ` : owner && m.user_id !== uid ? `<button type="button" class="chip" data-kick="${m.user_id}" title="Quitar del grupo" style="padding:0 7px">✕</button> ` : ''}${esc(m.name || '¿?')}${m.user_id === uid ? ' <span class="muted small">(tú)</span>' : m.guest ? ' <span class="muted small">(sin app)</span>' : ''}</span>
         <span class="small">${total ? `pagado ${eur(paidBy(m.user_id))} · ${Math.abs(balance(m.user_id)) < 0.01 ? 'al día ✔' : balance(m.user_id) > 0 ? `<b style="color:var(--green-2)">le deben ${eur(balance(m.user_id))}</b>` : `<b style="color:var(--red)">debe ${eur(-balance(m.user_id))}</b>`}` : ''}</span></div>`).join('')}
         ${ms.length < 2 ? '<p class="muted small" style="margin-bottom:0">Aún no se ha unido nadie más. Mándales el código.</p>' : ''}
         <div class="row" style="gap:8px;margin-top:10px"><input id="guestName" placeholder="Alguien sin la app (nombre)" maxlength="40" style="flex:1;min-width:0;padding:9px 10px;border-radius:10px;border:1px solid var(--line);background:#fff"><button type="button" class="btn small secondary" id="addGuest">＋ Añadir</button></div>
@@ -1067,11 +1111,12 @@ function showGroup(gid) {
       <h2>Cuentas</h2>
       <div class="card">
         <div class="money-line"><span>Comprado entre todos</span><b>${eur(total)}</b></div>
-        <div class="money-line"><span>A cada uno (${n})</span><b>${eur(share)}</b></div>
+        <div class="money-line"><span>A cada uno (${n})</span><b>${uneven ? 'según el reparto de cada regalo' : eur(share)}</b></div>
         ${gs.filter(isIdea).length ? `<div class="money-line muted"><span>💡 Ideas sin comprar</span><span>${eur(sum(gs.filter(isIdea).map(g => num(g.price))))}</span></div>` : ''}
       </div>
       <p class="muted small">Los regalos compartidos llevan 🤝. Al abrir uno, en «Lo pagó» se elige quién lo pagó. En tus cuentas solo cuenta tu parte.</p>
-      ${l && eventOf(l.eventId) ? `<div class="btn-row"><button type="button" class="btn secondary" id="goEvent">Ver los regalos</button></div>` : ''}`,
+      ${l && eventOf(l.eventId) ? `<div class="btn-row"><button type="button" class="btn secondary" id="goEvent">Ver los regalos</button></div>` : ''}
+      <div class="btn-row"><button type="button" class="btn danger small" id="leaveGroup">🚪 Salir de este grupo</button></div>`,
     onOpen: f => {
       f.querySelector('#sendCode').onclick = () => {
         const url = 'https://wa.me/?text=' + encodeURIComponent(msg);
@@ -1081,6 +1126,24 @@ function showGroup(gid) {
         try { await navigator.clipboard.writeText(msg); toast('Copiado. Pégalo en WhatsApp.'); } catch { toast('Código: ' + info.code, 5000); }
       };
       f.querySelector('#linkIt')?.addEventListener('click', () => linkGroupForm(gid));
+      // Salir del grupo (versión 105): los regalos compartidos dejan de verse en este aparato; los demás siguen con ellos
+      f.querySelector('#leaveGroup').onclick = async () => {
+        const mine = balance(uid);
+        if (!confirm(`¿Salir del grupo de ${info.person_name}?${Math.abs(mine) > 0.01 ? `\n\nOjo: ${mine > 0 ? `te deben ${eur(mine)}` : `debes ${eur(-mine)}`}. Arregladlo antes.` : ''}\n\nDejarás de ver sus regalos compartidos; los demás seguirán con ellos.`)) return;
+        try { await db.api(`group_members?group_id=eq.${gid}&user_id=eq.${uid}`, { method: 'DELETE', headers: { Prefer: 'return=minimal' } }); }
+        catch (e) { return toast('No se ha podido salir: ' + e.message, 5000); }
+        const l2 = glinkOf(gid); if (l2) await db.remove(l2.id);
+        await db.forget(db.list('gift').filter(g => g.groupId === gid).map(g => g.id));
+        closeSheet(); await refreshGroups(); render(); toast('Has salido del grupo');
+      };
+      // Quien creó el grupo puede quitar a alguien (requiere compartir-quitar.sql)
+      f.querySelectorAll('[data-kick]').forEach(b => b.onclick = async () => {
+        const m = ms.find(x => x.user_id === b.dataset.kick), owes = balance(m.user_id);
+        if (!confirm(`¿Quitar a ${m.name} del grupo?${Math.abs(owes) > 0.01 ? `\n\nOjo: ${owes > 0 ? `le deben ${eur(owes)}` : `debe ${eur(-owes)}`}.` : ''}`)) return;
+        try { await db.api(`group_members?group_id=eq.${gid}&user_id=eq.${m.user_id}`, { method: 'DELETE', headers: { Prefer: 'return=minimal' } }); }
+        catch (e) { return toast('No se ha podido quitar. ¿Has ejecutado compartir-quitar.sql en Supabase? (' + e.message + ')', 6000); }
+        toast(`${m.name} ya no está en el grupo`); reload();
+      });
       const reload = async () => { await refreshGroups(); render(); showGroup(gid); };
       f.querySelector('#addGuest').onclick = async () => {
         const name = f.querySelector('#guestName').value.trim();
@@ -1109,8 +1172,8 @@ const DL = `${location.origin}/descargas/`;
 // El .apk se descarga de GitHub: el plan gratis de Firebase no deja alojar archivos «ejecutables»
 const APK_URL = 'https://regalos-anuska.github.io/descargas/Regalos.apk';
 // Fecha de la guía: va en su enlace para que los móviles no enseñen una copia antigua. Cambiarla al rehacer la guía.
-const GUIDE = DL + 'guia.pdf?v=20261201';
-const GUIDE_SHORT = DL + 'guia-corta.pdf?v=20261201';   // guía de una hoja (versión 90)
+const GUIDE = DL + 'guia.pdf?v=20261201c';
+const GUIDE_SHORT = DL + 'guia-corta.pdf?v=20261201c';   // guía de una hoja (versión 90)
 async function openExternal(url) {
   if (!NATIVE) return window.open(url, '_blank');
   try { await nativeCall('ShareIn', 'openExternal', { url }); }
@@ -1152,8 +1215,9 @@ function newPasswordForm(fromEmail) {
 
 // 🎁 Novedades: se enseñan una vez al abrir cuando hay algo nuevo desde la última vez (localStorage.newsSeen).
 // Al cambiar la app con algo que se note, añadir una entrada arriba con el número de versión nuevo.
-const WEB_V = 104;
+const WEB_V = 105;
 const NEWS = [
+  [105, ['👫 Un regalo puede ser para varias personas (por ejemplo, papá y mamá): marca «Es para más personas» y el precio se reparte.', '💶 Presupuestos con rango («entre 30 y 40 €») para cada persona, para el evento entero y para el amigo invisible. El evento puede tener su propio presupuesto (útil si cada uno compra un regalo sin saber para quién).', '🤝 Regalos a medias: salir de un grupo, repartos que no sean a partes iguales y, en Cuentas, cuánto te deben o debes en total.', '📆 En Cuentas, lo gastado en Navidad (Nochebuena y Reyes juntos), en cumpleaños y en otros eventos.', '🎁 Logo nuevo.']],
   [104, ['✂️ Al elegir una foto (de una persona o de un regalo) puedes recortarla: arrástrala y acércala para que se vea lo que quieres. También con «✂️ Recortar la foto» en las opciones de la foto.']],
   [103, ['➕ Al bajar por una lista, el botón de añadir se hace pequeño para no tapar nada, y al final de cada pantalla queda un hueco para que se vea lo último.']],
   [102, ['➕ El botón de añadir dice qué añade en cada pantalla: Persona, Regalo, Evento, Sorteo, Deseo o Dinero.']],
@@ -1224,7 +1288,7 @@ async function apkUpdate() {
   toast('Descargando la versión nueva…', 4000);
   try {
     const r = await nativeCall('ShareIn', 'installApk', { url: APK_URL });
-    if (r?.needsPermission) alert('Android pide permiso para que Regalos pueda instalar su actualización.\n\nActiva «Permitir de esta fuente» en la pantalla que se ha abierto, vuelve aquí y pulsa otra vez «Actualizar».');
+    if (r?.needsPermission) alert('Android pide permiso para que Mi Regalario pueda instalar su actualización.\n\nActiva «Permitir de esta fuente» en la pantalla que se ha abierto, vuelve aquí y pulsa otra vez «Actualizar».');
   } catch (e) {
     // .apk anterior al 1.9 (sin instalador propio) o fallo: se descarga con el navegador
     if (!/not implemented|no implementado|is not implemented/i.test(e?.message || '')) toast(e?.message || 'No se ha podido descargar', 4000);
@@ -1253,14 +1317,14 @@ async function inviteApp() {
     } catch { textOnly(); }   // .apk anterior al 2.5: solo el texto
     return;
   }
-  const file = blob && new File([blob], 'Regalos.jpg', { type: 'image/jpeg' });
+  const file = blob && new File([blob], 'MiRegalario.jpg', { type: 'image/jpeg' });
   if (file && navigator.canShare?.({ files: [file], text: msg })) {
     try { await navigator.share({ files: [file], text: msg }); } catch { }
     return;
   }
   if (!file) { if (navigator.share) navigator.share({ text: msg }).catch(() => { }); else textOnly(); return; }
   // Ordenador: descargar la imagen y copiar el texto
-  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'Regalos.jpg'; a.click();
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'MiRegalario.jpg'; a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 60000);
   let copied = true; try { await navigator.clipboard.writeText(msg); } catch { copied = false; }
   const d = document.createElement('dialog');
@@ -1942,9 +2006,9 @@ async function syncAmigoEvents() {
       pid = p.id;
     }
     const name = (/amigo/i.test(r.ss_name || '') ? r.ss_name : 'Amigo invisible ' + (r.ss_name || '')).trim();
-    const b = num(r.budget);
+    const b = num(r.budget), bm = num(r.budget_min);
     if (!ev) {
-      await db.save({ id: evId, kind: 'event', name, date: r.ss_date || '', icon: '🎅', people: [pid], budgets: b ? { [pid]: b } : {}, amigoTag: tag, amigoPerson: pid, amigoSs: r.ss_id || null });
+      await db.save({ id: evId, kind: 'event', name, date: r.ss_date || '', icon: '🎅', people: [pid], budgets: b ? { [pid]: b } : {}, budgetsMin: bm ? { [pid]: bm } : {}, amigoTag: tag, amigoPerson: pid, amigoSs: r.ss_id || null });
       toast(`🎅 ${name}: añadido a tus eventos`, 4000);
     } else {
       // Se repitió el sorteo: se quita a la persona de antes y se pone la nueva (si ya ha vuelto a entrar)
@@ -1995,7 +2059,7 @@ function amigoSection() {
     return `<div class="card clickable" data-act="open-amigo" data-id="${s.id}"><div class="row">
       <div style="font-size:2rem">🎅</div>
       <div class="grow"><div class="title">${esc(s.name || 'Sin nombre')}</div>
-        <div class="muted small">${[s.date ? fmtDate(s.date) : '', `${ps.length} participante${ps.length === 1 ? '' : 's'}`, s.budget ? eur(s.budget) : ''].filter(Boolean).join(' · ')}</div>
+        <div class="muted small">${[s.date ? fmtDate(s.date) : '', `${ps.length} participante${ps.length === 1 ? '' : 's'}`, s.budget ? bTxt(s.budget_min, s.budget) : ''].filter(Boolean).join(' · ')}</div>
         <div class="small">${s.drawn_at ? `✅ Sorteado · lo han visto ${seen} de ${ps.length}` : '⏳ Sin sortear'}</div>
         ${ssNotes(s.id).length ? `<div class="small" style="color:var(--red);font-weight:600;margin-top:2px">📨 ${ssNotes(s.id).length} aviso${ssNotes(s.id).length === 1 ? '' : 's'} sin leer</div>` : ''}</div></div></div>`;
   }).join('') || `<div class="empty"><b>🎅</b>Aún no tienes ningún amigo invisible.<br>Pulsa <b style="display:inline;font-size:1rem">＋</b> para organizar uno.</div>`;
@@ -2026,7 +2090,7 @@ function viewAmigo(s) {
     <p class="muted small" style="margin:8px 0 0">Liberar un nombre no desvela nada: esa persona vuelve a entrar con el enlace y le sale la misma persona de antes.</p></div>` : '';
   return `${notesCard}
   <div class="card">
-    <div class="muted small">${[s.date ? '📅 ' + fmtDate(s.date) : 'Sin fecha', s.budget ? '💶 ' + eur(s.budget) : 'Sin presupuesto'].join(' · ')}</div>
+    <div class="muted small">${[s.date ? '📅 ' + fmtDate(s.date) : 'Sin fecha', s.budget ? '💶 ' + bTxt(s.budget_min, s.budget) : 'Sin presupuesto'].join(' · ')}</div>
     ${s.description ? `<div class="small" style="white-space:pre-wrap;margin-top:6px">${esc(s.description)}</div>` : ''}
     <div class="btn-row"><button class="btn secondary small" data-act="edit-amigo" data-id="${s.id}">✏️ Editar</button></div>
   </div>
@@ -2070,16 +2134,21 @@ function amigoForm(s = {}) {
     body: `
       <label class="field"><span>Nombre</span><input name="name" value="${esc(s.name || '')}" placeholder="Amigo invisible primos" required></label>
       <label class="field"><span>Fecha del intercambio</span><input type="date" name="date" value="${esc(s.date || '')}"></label>
-      <label class="field"><span>Presupuesto por persona (€)</span><input name="budget" inputmode="decimal" value="${esc(s.budget ?? '')}" placeholder="Sin presupuesto"></label>
+      ${rangeField('Presupuesto por persona (€)', s.budget_min, s.budget)}
       <label class="field"><span>Descripción (lugar, normas…)</span><textarea name="description" placeholder="Comida en casa de la abuela. Nada de calcetines 😄">${esc(s.description || '')}</textarea></label>
       <label class="field"><span>Tu nombre (lo verán los participantes, para saber a quién avisar)</span><input name="owner_name" value="${esc(s.owner_name ?? localStorage.myName ?? '')}" placeholder="Ej: Ana"></label>`,
     onSave: async fd => {
       const name = fd.get('name').trim();
       if (!name) throw new Error('Escribe un nombre.');
-      const body = { name, date: fd.get('date') || null, budget: num(fd.get('budget')) || null, description: fd.get('description').trim(), owner_name: fd.get('owner_name').trim() };
+      const br = rangeIn(fd.get('bmin'), fd.get('bmax'));
+      const body = { name, date: fd.get('date') || null, budget: br?.max || null, ...(br?.min || s.budget_min ? { budget_min: br?.min || null } : {}), description: fd.get('description').trim(), owner_name: fd.get('owner_name').trim() };
       if (body.owner_name) localStorage.myName = localStorage.myName || body.owner_name;
       // Sin el amigo.sql de la versión 53 no existe la columna owner_name: se guarda sin ella
-      const send = async (path, opts) => { try { return await db.api(path, { ...opts, body: JSON.stringify(body) }); } catch (e) { if (!/owner_name/.test(e.message)) throw e; delete body.owner_name; return db.api(path, { ...opts, body: JSON.stringify(body) }); } };
+      // Sin amigo-rango.sql (versión 105) no existe budget_min: se guarda sin el mínimo y se avisa
+      const send = async (path, opts) => { for (let i = 0; i < 3; i++) { try { return await db.api(path, { ...opts, body: JSON.stringify(body) }); } catch (e) {
+        if (/owner_name/.test(e.message) && 'owner_name' in body) { delete body.owner_name; continue; }
+        if (/budget_min/.test(e.message) && 'budget_min' in body) { delete body.budget_min; toast('El mínimo del presupuesto no se ha guardado: falta ejecutar amigo-rango.sql en Supabase.', 6000); continue; }
+        throw e; } } };
       if (s.id) await send(`ss?id=eq.${s.id}`, { method: 'PATCH', headers: { Prefer: 'return=minimal' } });
       else {
         const [row] = await send('ss', { method: 'POST', headers: { Prefer: 'return=representation' } });
@@ -2236,7 +2305,7 @@ function amigoPrevForm(s) {
 
 function amigoShare(s) {
   const again = s.round > 1 ? '⚠️ SE HA REPETIDO EL SORTEO: lo que os salió antes ya NO vale. Volved a entrar y elegid vuestro nombre.\n\n' : '';
-  const msg = again + `🎅 ${/amigo/i.test(s.name) ? s.name : 'Amigo invisible: ' + s.name}${s.date ? `\n📅 ${fmtDate(s.date)}` : ''}${s.budget ? `\n💶 Presupuesto: ${eur(s.budget)}` : ''}\n\nEntra aquí, elige tu nombre y descubre a quién le regalas 🤫\n${amigoUrl(s)}`;
+  const msg = again + `🎅 ${/amigo/i.test(s.name) ? s.name : 'Amigo invisible: ' + s.name}${s.date ? `\n📅 ${fmtDate(s.date)}` : ''}${s.budget ? `\n💶 Presupuesto: ${s.budget_min ? 'entre ' + bTxt(s.budget_min, s.budget) : eur(s.budget)}` : ''}\n\nEntra aquí, elige tu nombre y descubre a quién le regalas 🤫\n${amigoUrl(s)}`;
   openSheet({
     title: '📤 Enviar el enlace', cancelLabel: 'Cerrar',
     body: `<div class="card small" style="white-space:pre-wrap;word-break:break-word">${esc(msg)}</div>
@@ -2663,7 +2732,7 @@ async function migrateToEvents() {
     if (!anyEvent) { await getEv('nochebuena'); await getEv('reyes'); }
     // Personas: entran en los eventos donde tienen regalos (si no tienen, en los dos); su presupuesto va a uno
     for (const p of oldPeople) {
-      const gs = gifts().filter(g => g.personId === p.id);
+      const gs = gifts().filter(g => isFor(g, p.id));
       const occs = [...new Set(gs.map(g => g.occasion).filter(o => defs[o]))];
       const targets = occs.length ? occs : ['nochebuena', 'reyes'];
       for (const o of targets) { const e = await getEv(o); if (e && !e.people.includes(p.id)) e.people.push(p.id); }
@@ -2724,7 +2793,7 @@ function renderGiftList() {
   const list = gifts().filter(g =>
     (!ui.fStatus || (g.status || 'idea') === ui.fStatus) &&
     evFilter(g) &&
-    (!ui.fPerson || g.personId === ui.fPerson) &&
+    (!ui.fPerson || isFor(g, ui.fPerson)) &&
     (!q || (g.title + ' ' + (g.notes || '') + ' ' + (g.giver || '') + ' ' + (person(g.personId)?.name || '')).toLowerCase().includes(q))
   ).sort((a, b) => (sortByStatus() ? statusIdx(a) - statusIdx(b) : 0) || (person(a.personId)?.name || '~').localeCompare(person(b.personId)?.name || '~', 'es') || a.title.localeCompare(b.title, 'es'));
   box.innerHTML = list.length ? list.map(g => giftRow(g)).join('')
@@ -2736,7 +2805,7 @@ function viewCuentas() {
   const evId = ui.cEvent || null;
   const all = gifts().filter(g => inScope(g, evId));
   const ps = people();
-  const totalBudget = sum(ps.map(p => personStats(p.id, evId).budget));
+  const totalBudget = evId ? eventStats(eventOf(evId)).budget : sum(soonEvents().map(e => eventStats(e).budget));
   const boughtAll = sum(all.filter(g => isMine(g) && bought(g)).map(myCost));
   const ms = moneys().filter(m => person(m.personId) && inScope(m, evId));
   const famTotal = sum(ms.map(moneyAmount));
@@ -2792,20 +2861,36 @@ function viewCuentas() {
       ${tot - paid ? `<div class="muted small" style="margin-top:6px">Marca la casilla cuando te paguen cada regalo.</div>` : ''}
     </div>`;
   }).join('') : `<div class="card muted">Cuando un regalo lo «regale» otra persona (por ejemplo, los abuelos), escríbelo en el campo <b>Lo regala</b> del regalo y aparecerá aquí con lo que te debe.</div>`}
+  ${groupsSummary()}
   ${yearSummary()}`;
 }
-// Lo gastado por año (versión 97): regalos comprados, tu parte; el año es el de la fecha del evento (o el de cuando se apuntó)
+// Lo gastado por tipo de evento (versión 105, antes por año): 🎄 Navidad (Nochebuena y Reyes de la misma temporada juntos:
+// la de diciembre de 2026 y enero de 2027 es «Navidad 2026-27»), 🎂 cumpleaños y 🎉 otros (amigos invisibles y demás). Tu parte de lo comprado.
+const evKind = e => !e ? 'otros' : (e.bdayOf || isBdayEv(e)) ? 'cumple' : (e.icon === '🎄' || e.icon === '👑' || /navidad|nochebuena|reyes|nochevieja|christmas/i.test(e.name || '')) && !e.amigoSs ? 'navidad' : 'otros';
 function yearSummary() {
   const by = {};
   for (const g of gifts().filter(g => isMine(g) && bought(g))) {
-    const y = (eventOf(g.eventId)?.date || g.created_at || '').slice(0, 4); if (!y) continue;
-    (by[y] ||= { total: 0, n: 0 }); by[y].total += myCost(g); by[y].n++;
+    const e = eventOf(g.eventId), d = e?.date || (g.created_at || '').slice(0, 10); if (!d) continue;
+    const k = evKind(e), y = +d.slice(0, 4), m = +d.slice(5, 7);
+    const key = k === 'navidad' ? `🎄 Navidad ${m >= 7 ? y : y - 1}-${String((m >= 7 ? y + 1 : y) % 100).padStart(2, '0')}` : k === 'cumple' ? `🎂 Cumpleaños ${y}` : `🎉 Otros ${y}`;
+    const ord = (k === 'navidad' ? (m >= 7 ? y : y - 1) + 0.9 : y) + (k === 'cumple' ? 0.5 : k === 'otros' ? 0.1 : 0);
+    (by[key] ||= { total: 0, n: 0, ord }); by[key].total += myCost(g); by[key].n++;
   }
-  const ys = Object.keys(by).sort().reverse();
-  if (!ys.length) return '';
-  return `<h2>📆 Lo gastado cada año</h2>
-  <div class="card">${ys.map(y => `<div class="money-line"><span class="grow"><b>${y}</b> <span class="muted small">· ${by[y].n} regalo${by[y].n === 1 ? '' : 's'}</span></span><b>${eur(by[y].total)}</b></div>`).join('')}
-    <div class="muted small" style="margin-top:6px">Tu parte de los regalos comprados, contando todos los eventos de ese año (también los que ya pasaron).</div></div>`;
+  const ks = Object.keys(by).sort((a, b) => by[b].ord - by[a].ord);
+  if (!ks.length) return '';
+  return `<h2>📆 Lo gastado</h2>
+  <div class="card">${ks.map(k => `<div class="money-line"><span class="grow"><b>${k}</b> <span class="muted small">· ${by[k].n} regalo${by[k].n === 1 ? '' : 's'}</span></span><b>${eur(by[k].total)}</b></div>`).join('')}
+    <div class="muted small" style="margin-top:6px">Tu parte de los regalos comprados. Navidad junta Nochebuena y Reyes de la misma temporada; «Otros», el amigo invisible y los demás eventos.</div></div>`;
+}
+// Saldos de los regalos a medias, sumando todos los grupos
+function groupsSummary() {
+  const gs = Object.keys(groupInfo).filter(gid => members(gid).length > 1 && gifts().some(g => g.groupId === gid && bought(g)));
+  if (!gs.length) return '';
+  const rows = gs.map(gid => [gid, groupBalance(gid)]), tot = sum(rows.map(r => r[1]));
+  const txt = v => Math.abs(v) < 0.01 ? 'al día ✔' : v > 0 ? `<b style="color:var(--green-2)">te deben ${eur(v)}</b>` : `<b style="color:var(--red)">debes ${eur(-v)}</b>`;
+  return `<h2>🤝 Regalos a medias</h2>
+  <div class="card">${rows.map(([gid, v]) => `<div class="money-line clickable" data-act="open-group" data-id="${gid}"><span class="grow">${esc(groupInfo[gid].person_name || '¿?')} <span class="muted small">· ${esc(groupInfo[gid].event_name || '')}</span></span><span class="small">${txt(v)}</span></div>`).join('')}
+    ${rows.length > 1 ? `<div class="money-line" style="border-top:1px solid var(--line);margin-top:4px;padding-top:6px"><b class="grow">En total</b><span>${txt(tot)}</span></div>` : ''}</div>`;
 }
 
 function moneySection(ps, famPending, evId = null) {
@@ -2967,7 +3052,7 @@ function viewAjustes() {
   </div>`}
   <label class="check" style="margin:18px 4px 6px"><input type="checkbox" data-act="toggle-log" ${localStorage.showLog ? 'checked' : ''}> <span class="small">🔧 Mostrar el registro (para buscar fallos)</span></label>
   ${localStorage.showLog ? `<div class="card small" style="white-space:pre-wrap;word-break:break-word;font-family:monospace">${esc(JSON.parse(localStorage.diag || '[]').join('\n')) || 'Vacío'}</div>` : ''}
-  <p class="muted small" style="text-align:center;margin-top:20px">Mi Regalario · versión 104</p>`;
+  <p class="muted small" style="text-align:center;margin-top:20px">Mi Regalario · versión 105</p>`;
 }
 
 // ---------- Hoja (formularios) ----------
@@ -3369,7 +3454,10 @@ async function mergePeople(keepId, dropId) {
       const ppl = [...new Set((it.people || []).map(x => x === dropId ? keepId : x))];
       const budgets = { ...b }; if (!num(budgets[keepId]) && num(b[dropId])) budgets[keepId] = b[dropId]; delete budgets[dropId];
       await db.save({ ...it, people: ppl, budgets, ...(it.amigoPerson === dropId ? { amigoPerson: keepId } : {}) });
-    } else if (it.personId === dropId) await db.save({ ...it, personId: keepId });
+    } else if (it.personId === dropId || it.alsoFor?.includes(dropId)) {
+      const pid = it.personId === dropId ? keepId : it.personId;
+      await db.save({ ...it, personId: pid, ...(it.alsoFor ? { alsoFor: [...new Set(it.alsoFor.map(x => x === dropId ? keepId : x))].filter(x => x !== pid) } : {}) });
+    }
   }
   const notes = [...new Set([keep.notes, drop.notes].map(x => (x || '').trim()).filter(Boolean))];
   await db.save({ ...db.items.get(keepId), photo: keep.photo || drop.photo || null, notes: notes.join('\n') });
@@ -3861,6 +3949,15 @@ function findDuplicate({ id, personId, title, links = [] }) {
     (similarTitles(o.title, title) || (o.links || []).some(l => myLinks.has(normLink(l)))));
 }
 
+// Reparto del formulario: null si es a partes iguales; si no, { user_id: % } (tiene que sumar 100)
+function splitIn(fd, gid) {
+  const ms = members(gid); if (ms.length < 2) return null;
+  const v = Object.fromEntries(ms.map(m => [m.user_id, num(String(fd.get('sp_' + m.user_id) ?? '').replace(',', '.'))]));
+  const tot = sum(Object.values(v)), eq = 100 / ms.length;
+  if (Object.values(v).every(x => Math.abs(x - eq) < 0.6)) return null;
+  if (Math.abs(tot - 100) > 0.6) throw new Error(`El reparto suma ${tot.toLocaleString('es-ES')} %: tiene que sumar 100 %.`);
+  return v;
+}
 function giftForm(g = {}, defaults = {}, opts = {}) {
   g = { status: 'idea', giver: 'Yo', links: [], ...defaults, ...g };
   if (!g.id && !g.eventId) g.eventId = defaultEvent(g.personId)?.id || '';
@@ -3878,6 +3975,9 @@ function giftForm(g = {}, defaults = {}, opts = {}) {
           ${people().map(p => `<option value="${p.id}" ${p.id === g.personId ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select></label>
         ${priceField(g, 'Precio (€)')}
       </div>
+      ${g.groupId ? '' : `<details class="field also-for" ${(g.alsoFor || []).length ? 'open' : ''}><summary class="small" style="cursor:pointer;color:var(--green)">👫 Es para más personas (un regalo para varios)</summary>
+        <div class="muted small" style="margin:6px 0">El precio se reparte a partes iguales en el presupuesto de cada una.</div>
+        ${people().map(p => `<label class="check" style="margin-bottom:4px"><input type="checkbox" name="alsoFor" value="${p.id}" ${(g.alsoFor || []).includes(p.id) ? 'checked' : ''}> ${esc(p.name)}</label>`).join('')}</details>`}
       <div class="field"><span>Estado</span><div class="seg">
         ${STATUS.map(s => `<label><input type="radio" name="status" value="${s[0]}" ${g.status === s[0] ? 'checked' : ''}><span>${s[2]}<br>${s[1]}</span></label>`).join('')}
       </div></div>
@@ -3885,6 +3985,8 @@ function giftForm(g = {}, defaults = {}, opts = {}) {
       ${g.groupId ? `<p class="muted small" style="margin:-6px 0 12px">🤝 Regalo compartido: la persona y el evento no se pueden cambiar.</p>` : ''}
       <label class="check" id="shareRow" hidden><input type="checkbox" name="shared" ${g.id ? '' : 'checked'}> <span id="shareTxt">🤝 Compartirlo con el grupo</span></label>
       <label class="field" id="payerRow" hidden><span>Lo pagó</span><select name="payer"></select></label>
+      <details class="field" id="splitRow" hidden ${g.split ? 'open' : ''}><summary class="small" style="cursor:pointer;color:var(--green)">⚖️ Reparto: <span id="splitTxt">${g.split ? 'personalizado' : 'a partes iguales'}</span></summary>
+        <div class="muted small" style="margin:6px 0">Qué parte pone cada uno, en %. Déjalo igual para todos si es a partes iguales.</div><div id="splitBox"></div></details>
       <label class="field" id="giverRow"><span>Lo regala (si lo compras de parte de otra persona, pon su nombre)</span>
         <input name="giver" list="giversList" value="${esc(g.giver)}"><datalist id="giversList">${givers.map(x => `<option value="${esc(x)}">`).join('')}</datalist></label>
       <label class="check" id="reimbRow"><input type="checkbox" name="reimbursed" ${g.reimbursed ? 'checked' : ''}> Ya me ha pagado este regalo</label>
@@ -3941,6 +4043,9 @@ ${shopField(g)}
         // Quién lo pagó: solo cuando ya está comprado (en una idea aún no ha pagado nadie; versión 87)
         const idea = (form.querySelector('[name="status"]:checked')?.value || 'idea') === 'idea';
         payerRow.hidden = !gid || idea; giverRow.hidden = !!gid;
+        const spRow = form.querySelector('#splitRow'); spRow.hidden = !gid || members(gid).length < 2;
+        if (gid && !spRow.dataset.gid) { spRow.dataset.gid = gid; const ms2 = members(gid), eq = Math.round(10000 / ms2.length) / 100;
+          form.querySelector('#splitBox').innerHTML = ms2.map(m => `<div class="row" style="gap:8px;margin-bottom:4px"><span class="grow">${esc(m.user_id === db.userId() ? m.name + ' (yo)' : m.name)}</span><input name="sp_${esc(m.user_id)}" inputmode="decimal" value="${g.split?.[m.user_id] ?? eq}" style="width:70px"> %</div>`).join(''); }
         if (gid) {
           reimbRow0.hidden = true;
           const cur = form.payer.value || g.payer || db.userId();
@@ -4011,10 +4116,11 @@ ${shopField(g)}
       const saved = await db.save({
         ...g, kind: 'gift', title,
         personId,
+        alsoFor: groupId ? [] : fd.getAll('alsoFor').filter(x => x && x !== personId),
         ...pr,
         status,
         eventId,
-        ...(groupId ? { groupId, payer: status === 'idea' ? null : (fd.get('payer') || g.payer || db.userId()), _map: ['personId', 'eventId'] } : {}),
+        ...(groupId ? { groupId, payer: status === 'idea' ? null : (fd.get('payer') || g.payer || db.userId()), split: splitIn(fd, groupId), _map: ['personId', 'eventId'] } : {}),
         giver: giverVal,
         reimbursed: !isMine({ giver: giverVal }) && fd.get('reimbursed') === 'on',
         links: fd.getAll('link').map(s => s.trim()).filter(Boolean),
@@ -4027,7 +4133,7 @@ ${shopField(g)}
       });
       // Si la persona aún no estaba en ese evento, se añade
       const ev = eventOf(eventId);
-      if (ev && personId && !inEvent(ev, personId)) await db.save({ ...ev, people: [...(ev.people || []), personId] });
+      for (const pid of forPids(saved)) { const e2 = eventOf(eventId); if (e2 && pid && !inEvent(e2, pid)) await db.save({ ...e2, people: [...(e2.people || []), pid] }); }
       await opts.onSaved?.(saved);
       setTimeout(() => offerUnmark(db.items.get(saved.id)), 300);
       if (!CAN_READ && !saved.photo && saved.links.length) toast('Guardado. La foto se completará sola al abrir la app en el móvil.', 4000);
@@ -4658,7 +4764,7 @@ const randomBytes = n => crypto.getRandomValues(new Uint8Array(n));
 async function helloRegister() {
   const cred = await navigator.credentials.create({ publicKey: {
     challenge: randomBytes(32),
-    rp: { name: 'Regalos' },
+    rp: { name: 'Mi Regalario' },
     user: { id: randomBytes(16), name: 'regalos', displayName: 'Regalos' },
     pubKeyCredParams: [{ type: 'public-key', alg: -7 }, { type: 'public-key', alg: -257 }],
     authenticatorSelection: { authenticatorAttachment: 'platform', userVerification: 'required', residentKey: 'discouraged' },

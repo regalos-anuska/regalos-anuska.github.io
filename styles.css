@@ -83,7 +83,7 @@ h2 { font-size: 1rem; margin: 18px 4px 8px; color: var(--green); }
 .avatar.big { width: 84px; height: 84px; font-size: 1.8rem; }
 .thumb { width: 56px; height: 56px; border-radius: 10px; object-fit: cover; flex: none; background: #efe9df; display: grid; place-items: center; font-size: 1.6rem; }
 
-.bar { height: 8px; background: #ece6dc; border-radius: 4px; overflow: hidden; margin-top: 6px; }
+.bar { height: 8px; background: #ece6dc; border-radius: 4px; overflow: hidden; margin-top: 6px; position: relative; }
 .bar { display: flex; }
 .bar > i { display: block; height: 100%; background: var(--green-2); }
 .bar > i.ideas { background: repeating-linear-gradient(45deg, #c9d8cf 0 4px, #e6eee9 4px 8px); }
@@ -270,3 +270,6 @@ dialog.bday-party::backdrop { background: rgba(20, 35, 28, .55); }
 .crop-mask { position: absolute; inset: 0; pointer-events: none; box-shadow: inset 0 0 0 3px rgba(255,255,255,.9); border-radius: 14px; }
 .crop-mask.round { border-radius: 50%; box-shadow: 0 0 0 999px rgba(0,0,0,.5), inset 0 0 0 3px rgba(255,255,255,.9); }
 .crop-zoom { width: 100%; }
+
+/* Mínimo del presupuesto con rango (versión 105) */
+.bar .minmark { position: absolute; top: 0; bottom: 0; width: 2px; background: #1f4d3a; opacity: .7; }
