@@ -385,15 +385,16 @@ async function checkBirthdays() {
   if (added && !upcomingBdays(lead).every(([, n]) => n.days === 0)) { toast(`🎂 ${added === 1 ? 'Se acerca un cumpleaños' : 'Se acercan ' + added + ' cumpleaños'}: míralo en los avisos 🔔`, 4500); }
   if (added) renderBell();
 }
-// 🎉 Hoy es su cumpleaños (versión 96): al abrir la app, una tarjeta grande con confeti, una vez al día por aparato
-// (localStorage.bdayParty = fecha de hoy). Espera a que no haya otra ventana abierta (novedades, bienvenida…).
+// 🎉 Hoy es su cumpleaños (versión 96): al abrir la app, una tarjeta grande con confeti, una vez al día por persona y aparato
+// (desde la 101, localStorage.bdayParty = «fecha:id,id» de quién ya salió hoy; si se añade otra persona que cumple hoy, sale la suya).
+// Espera a que no haya otra ventana abierta (novedades, bienvenida…).
 function bdayParty(tries = 0) {
-  const today = todayISO();
-  if (localStorage.bdayParty === today) return;
-  const hoy = people().filter(p => nextBday(p)?.days === 0);
+  const today = todayISO(), [day, ids = ''] = (localStorage.bdayParty || '').split(':');
+  const seen = day === today ? ids.split(',') : [];
+  const hoy = people().filter(p => nextBday(p)?.days === 0 && !seen.includes(p.id));
   if (!hoy.length) return;
   if ((sheet.open || document.querySelector('dialog[open]')) && tries < 40) return setTimeout(() => bdayParty(tries + 1), 1500);
-  localStorage.bdayParty = today;
+  localStorage.bdayParty = today + ':' + [...seen, ...hoy.map(p => p.id)].join(',');
   const d = new Date(), fecha = `${d.getDate()} de ${MESES[d.getMonth()]}`;
   const dlg = document.createElement('dialog');
   dlg.className = 'bday-party';
@@ -2955,7 +2956,7 @@ function viewAjustes() {
   </div>`}
   <label class="check" style="margin:18px 4px 6px"><input type="checkbox" data-act="toggle-log" ${localStorage.showLog ? 'checked' : ''}> <span class="small">🔧 Mostrar el registro (para buscar fallos)</span></label>
   ${localStorage.showLog ? `<div class="card small" style="white-space:pre-wrap;word-break:break-word;font-family:monospace">${esc(JSON.parse(localStorage.diag || '[]').join('\n')) || 'Vacío'}</div>` : ''}
-  <p class="muted small" style="text-align:center;margin-top:20px">Mi Regalario · versión 100</p>`;
+  <p class="muted small" style="text-align:center;margin-top:20px">Mi Regalario · versión 101</p>`;
 }
 
 // ---------- Hoja (formularios) ----------
