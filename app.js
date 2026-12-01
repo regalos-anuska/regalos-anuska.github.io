@@ -89,7 +89,8 @@ const events = () => db.list('event').sort((a, b) => (a.date || '9999').localeCo
 const eventOf = id => { const e = id ? db.items.get(id) : null; return e && !e.deleted && e.kind === 'event' ? e : null; };
 const todayISO = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
 // Un evento pasa a «pasado» un mes después de su fecha
-const isPast = ev => !!ev?.date && ev.date < new Date(Date.now() - 30 * 864e5).toISOString().slice(0, 10);
+// Pasado desde el día siguiente a su fecha (versión 97; antes, 30 días después): baja a «🕰 Pasados» y no cuenta en los totales
+const isPast = ev => !!ev?.date && ev.date < todayISO();
 const activeEvents = () => events().filter(e => !isPast(e));
 // Los totales generales cuentan solo los eventos cercanos (pasados no, y los de dentro de más de 4 meses tampoco)
 const isSoon = ev => !isPast(ev) && (!ev.date || ev.date <= new Date(Date.now() + 120 * 864e5).toISOString().slice(0, 10));
@@ -798,7 +799,7 @@ function daysTo(ev) {
 function eventCard(ev) {
   const s = eventStats(ev);
   const when = [ev.date ? fmtDate(ev.date) : 'Sin fecha', daysTo(ev)].filter(Boolean).join(' · ');
-  return `<div class="card row clickable" data-act="open-event" data-id="${ev.id}"${isPast(ev) ? ' style="opacity:.7"' : ''}>
+  return `<div class="card row clickable" data-act="open-event" data-id="${ev.id}"${isPast(ev) ? ' style="opacity:.55;filter:grayscale(.6)"' : ''}>
     <div class="thumb" style="font-size:1.9rem">${ev.icon || '📅'}</div>
     <div class="grow">
       <div class="title">${esc(ev.name)}</div>
@@ -1132,8 +1133,9 @@ function newPasswordForm(fromEmail) {
 
 // 🎁 Novedades: se enseñan una vez al abrir cuando hay algo nuevo desde la última vez (localStorage.newsSeen).
 // Al cambiar la app con algo que se note, añadir una entrada arriba con el número de versión nuevo.
-const WEB_V = 96;
+const WEB_V = 97;
 const NEWS = [
+  [97, ['🕰 Un evento pasa a «Pasados» (en gris, al final) al día siguiente de su fecha y deja de contar en el presupuesto de los próximos. En Cuentas, abajo, ves lo gastado cada año.']],
   [96, ['🎉 El día del cumpleaños de alguien de tu lista, al abrir la app te sale una tarjeta con su foto y confeti.']],
   [95, ['📇 En la app de Android, «Contactos» enseña todos tus contactos para marcar varios a la vez (en Personas y en el amigo invisible). La primera vez pide permiso para verlos.', '🎅 Al añadir participantes al amigo invisible puedes marcar «Añadir también a mis Personas».']],
   [94, ['📇 El botón «Contactos» está ahora arriba en Personas, junto a buscar. En el ordenador explica cómo sacar tus contactos de Google y te deja marcar solo a quienes quieres añadir (con su foto y su cumpleaños, si los tienen).']],
@@ -2758,7 +2760,21 @@ function viewCuentas() {
       </div>
       ${tot - paid ? `<div class="muted small" style="margin-top:6px">Marca la casilla cuando te paguen cada regalo.</div>` : ''}
     </div>`;
-  }).join('') : `<div class="card muted">Cuando un regalo lo «regale» otra persona (por ejemplo, los abuelos), escríbelo en el campo <b>Lo regala</b> del regalo y aparecerá aquí con lo que te debe.</div>`}`;
+  }).join('') : `<div class="card muted">Cuando un regalo lo «regale» otra persona (por ejemplo, los abuelos), escríbelo en el campo <b>Lo regala</b> del regalo y aparecerá aquí con lo que te debe.</div>`}
+  ${yearSummary()}`;
+}
+// Lo gastado por año (versión 97): regalos comprados, tu parte; el año es el de la fecha del evento (o el de cuando se apuntó)
+function yearSummary() {
+  const by = {};
+  for (const g of gifts().filter(g => isMine(g) && bought(g))) {
+    const y = (eventOf(g.eventId)?.date || g.created_at || '').slice(0, 4); if (!y) continue;
+    (by[y] ||= { total: 0, n: 0 }); by[y].total += myCost(g); by[y].n++;
+  }
+  const ys = Object.keys(by).sort().reverse();
+  if (!ys.length) return '';
+  return `<h2>📆 Lo gastado cada año</h2>
+  <div class="card">${ys.map(y => `<div class="money-line"><span class="grow"><b>${y}</b> <span class="muted small">· ${by[y].n} regalo${by[y].n === 1 ? '' : 's'}</span></span><b>${eur(by[y].total)}</b></div>`).join('')}
+    <div class="muted small" style="margin-top:6px">Tu parte de los regalos comprados, contando todos los eventos de ese año (también los que ya pasaron).</div></div>`;
 }
 
 function moneySection(ps, famPending, evId = null) {
@@ -2919,7 +2935,7 @@ function viewAjustes() {
   </div>`}
   <label class="check" style="margin:18px 4px 6px"><input type="checkbox" data-act="toggle-log" ${localStorage.showLog ? 'checked' : ''}> <span class="small">🔧 Mostrar el registro (para buscar fallos)</span></label>
   ${localStorage.showLog ? `<div class="card small" style="white-space:pre-wrap;word-break:break-word;font-family:monospace">${esc(JSON.parse(localStorage.diag || '[]').join('\n')) || 'Vacío'}</div>` : ''}
-  <p class="muted small" style="text-align:center;margin-top:20px">Mi Regalario · versión 96</p>`;
+  <p class="muted small" style="text-align:center;margin-top:20px">Mi Regalario · versión 97</p>`;
 }
 
 // ---------- Hoja (formularios) ----------
