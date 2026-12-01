@@ -1085,8 +1085,9 @@ function newPasswordForm(fromEmail) {
 
 // 🎁 Novedades: se enseñan una vez al abrir cuando hay algo nuevo desde la última vez (localStorage.newsSeen).
 // Al cambiar la app con algo que se note, añadir una entrada arriba con el número de versión nuevo.
-const WEB_V = 94;
+const WEB_V = 95;
 const NEWS = [
+  [95, ['📇 En la app de Android, «Contactos» enseña todos tus contactos para marcar varios a la vez (en Personas y en el amigo invisible). La primera vez pide permiso para verlos.', '🎅 Al añadir participantes al amigo invisible puedes marcar «Añadir también a mis Personas».']],
   [94, ['📇 El botón «Contactos» está ahora arriba en Personas, junto a buscar. En el ordenador explica cómo sacar tus contactos de Google y te deja marcar solo a quienes quieres añadir (con su foto y su cumpleaños, si los tienen).']],
   [93, ['👪 En Personas puedes buscar por nombre (si tienes más de 6) y ordenar: A-Z, por el evento más próximo o por el próximo cumpleaños.']],
   [90, ['🎂 Cumpleaños: ponlo en la ficha de cada persona (al cogerla de los contactos del móvil se rellena solo, si lo tiene). Unas semanas antes te avisa la campanita para crear su evento, y en Eventos salen los próximos cumpleaños. El plazo del aviso se cambia en Ajustes.', '📄 Nueva guía en una sola hoja, con lo básico en 5 pasos, y la guía completa actualizada: las dos en Ajustes → «Guía y app». Al invitar a alguien se manda la de una hoja.']],
@@ -2016,6 +2017,16 @@ async function ssPhoto(src) {
   if (!src) return null;
   try { return await withTimeout(fetch(src).then(r => r.blob()).then(b => toDataURL(b, 160, 0.75)), 5000); } catch { return null; }
 }
+// Casilla «Añadir también a mis Personas» al añadir participantes nuevos (versión 95). Sin marcar la primera vez;
+// luego recuerda lo último elegido (localStorage.amigoAlsoPeople). Solo crea a los que no estén ya en Personas.
+const alsoPeopleBox = () => `<label class="check" style="margin-top:12px;padding-top:10px;border-top:1px solid var(--line)"><input type="checkbox" name="alsoPeople" ${localStorage.amigoAlsoPeople === '1' ? 'checked' : ''}> 👪 Añadir también a mis Personas <span class="muted small">(los que no estén ya)</span></label>`;
+async function alsoPeople(fd, cards) {
+  const on = fd.get('alsoPeople') === 'on';
+  localStorage.amigoAlsoPeople = on ? '1' : '0';
+  if (!on) return;
+  const n = await addVCards(cards, true);
+  if (n) toast(`También ${n === 1 ? 'está' : 'están'} ya en tus Personas (${n}).`, 3500);
+}
 async function addAmigoPeople(ssId, list) {
   const have = new Set(ssPeople(ssId).map(p => normText(p.name)));
   const rows = [], dup = [];
@@ -2055,6 +2066,15 @@ function amigoFromPeople(ssId) {
 async function amigoFromContacts(ssId) {
   try {
     if (NATIVE) {
+      const cards = await phoneContacts();
+      if (cards?.length) return contactChooser({ cards, have: new Set(ssPeople(ssId).map(p => normText(p.name))), title: '📇 ¿Quién participa?',
+        intro: 'Marca a quienes participan en el sorteo.', extra: alsoPeopleBox(),
+        onAdd: async (sel, fd) => {
+          const list = []; for (const c of sel) list.push({ name: c.name, photo: await cardPhoto(c) });
+          await addAmigoPeople(ssId, list);
+          await alsoPeople(fd, sel.map((c, k) => ({ ...c, photo: list[k].photo })));
+        } });
+      if (cards) return toast('No hay contactos en el móvil.', 3500);
       expectReturn();
       const r = await nativeCall('Contacts', 'pickContact', { projection: { name: true, image: true, birthday: true } });
       const c = r?.contact || {}, nm = c.name || {};
@@ -2076,7 +2096,7 @@ async function amigoFromContacts(ssId) {
 function amigoNameForm(ssId) {
   openSheet({
     title: 'Añadir participante', saveLabel: 'Añadir',
-    body: `<label class="field"><span>Nombre (como lo reconocerá en la lista)</span><input name="name" required></label>`,
+    body: `<label class="field"><span>Nombre (como lo reconocerá en la lista)</span><input name="name" required></label>${alsoPeopleBox()}`,
     onOpen: f => setTimeout(() => f.name.focus(), 100),
     onSave: async fd => {
       const n = fd.get('name').trim();
@@ -2084,6 +2104,7 @@ function amigoNameForm(ssId) {
       const p = people().find(x => normText(x.name) === normText(n));
       closeSheet();
       await addAmigoPeople(ssId, [{ name: n, photo: p?.photo }]);
+      await alsoPeople(fd, [{ name: n }]);
       return false;
     },
   });
@@ -2850,7 +2871,7 @@ function viewAjustes() {
   </div>`}
   <label class="check" style="margin:18px 4px 6px"><input type="checkbox" data-act="toggle-log" ${localStorage.showLog ? 'checked' : ''}> <span class="small">🔧 Mostrar el registro (para buscar fallos)</span></label>
   ${localStorage.showLog ? `<div class="card small" style="white-space:pre-wrap;word-break:break-word;font-family:monospace">${esc(JSON.parse(localStorage.diag || '[]').join('\n')) || 'Vacío'}</div>` : ''}
-  <p class="muted small" style="text-align:center;margin-top:20px">Mi Regalario · versión 94</p>`;
+  <p class="muted small" style="text-align:center;margin-top:20px">Mi Regalario · versión 95</p>`;
 }
 
 // ---------- Hoja (formularios) ----------
@@ -3098,7 +3119,7 @@ function personForm(p = {}) {
     title: p.id ? 'Editar persona' : 'Nueva persona',
     body: `
       ${photoField(st.photo, true, '🙂')}
-      ${canContacts() ? `<button type="button" class="btn small secondary" id="fromContact" style="margin:-4px 0 12px">📇 Coger nombre y foto de mis contactos</button>` : ''}
+      ${canContacts() ? `<button type="button" class="btn small secondary" id="fromContact" style="margin:-4px 0 12px">📇 Coger de mis contactos (nombre, foto y cumpleaños)</button>` : ''}
       <label class="field"><span>Nombre</span><input name="name" value="${esc(p.name)}" required></label>
       <div class="field"><span>🎂 Cumpleaños (el año, si lo sabes, para saber cuántos cumple)</span><div style="display:flex;gap:6px">
         <select name="bd" style="flex:0 0 72px"><option value="">Día</option>${Array.from({ length: 31 }, (_, i) => `<option ${p.bday?.d === i + 1 ? 'selected' : ''}>${i + 1}</option>`).join('')}</select>
@@ -3974,7 +3995,14 @@ function parseVCards(text) {
   }
   return cards.map(c => ({ name: c.name || c.n, photo: c.photo, bday: c.bday })).filter(c => c.name);
 }
-// App Android: selector de contactos del propio móvil
+// App Android: lista de todos los contactos para marcar varios (versión 95); si no hay permiso, el selector de uno en uno
+async function nativeContactsList() {
+  const cards = await phoneContacts();
+  if (!cards) return nativePickContact();
+  if (!cards.length) return toast('No hay contactos en el móvil.', 3500);
+  contactChooser({ cards, have: new Set(people().map(p => normText(p.name))), intro: 'Marca a las personas a las que les haces regalos.', onAdd: sel => addVCards(sel) });
+}
+// App Android: selector de contactos del propio móvil (uno)
 async function nativePickContact() {
   try {
     diag('Contactos (Android): abriendo selector');
@@ -4041,21 +4069,26 @@ async function importVCards(text) {
   const cards = parseVCards(text);
   diag(`Tarjetas de contacto: ${cards.length} · ${cards.map(c => c.name + (c.photo ? ' (con foto)' : '')).join(', ').slice(0, 500)}`);
   if (!cards.length) return toast('No he podido leer ningún contacto en ese archivo.', 4000);
-  const existing = new Set(people().map(p => p.name.toLowerCase()));
   if (cards.length === 1) return addVCards(cards);
-  // Varios (p. ej. todos los de Google): se eligen con casillas (versión 94)
-  const nuevos = cards.filter(c => !existing.has(c.name.toLowerCase()));
+  contactChooser({ cards, have: new Set(people().map(p => normText(p.name))), intro: `Hay ${cards.length} contactos en el archivo. Marca solo a las personas a las que les haces regalos.`,
+    onAdd: sel => addVCards(sel) });
+}
+// Lista de contactos con casillas (versión 94; desde la 95 también para los del móvil y el amigo invisible).
+// cards: [{ name, photo?, bday?, contactId? }]; have: nombres (normText) que ya están → salen en gris; extra: HTML al final del formulario.
+function contactChooser({ cards, have, intro, title = '📇 ¿A quién añades?', extra = '', onAdd }) {
+  cards = [...cards].sort((a, b) => a.name.localeCompare(b.name, 'es'));
+  const nuevos = cards.filter(c => !have.has(normText(c.name)));
   openSheet({
-    title: '📇 ¿A quién añades?', saveLabel: 'Añadir',
-    body: `<p class="muted small" style="margin-top:0">Hay ${cards.length} contactos en el archivo. Marca solo a las personas a las que les haces regalos.</p>
+    title, saveLabel: 'Añadir',
+    body: `<p class="muted small" style="margin-top:0">${intro}</p>
       ${cards.length > 8 ? '<input id="vcQ" type="search" placeholder="🔍 Buscar…" autocomplete="off" style="width:100%;padding:10px 12px;border:1px solid var(--line);border-radius:12px;font-size:1rem;margin-bottom:8px">' : ''}
       <div class="btn-row" style="margin:0 0 8px"><button type="button" class="btn small secondary" id="vcAll">Marcar todos</button><button type="button" class="btn small secondary" id="vcNone">Ninguno</button></div>
       <div id="vcList">${cards.map((c, i) => {
-        const ya = existing.has(c.name.toLowerCase());
+        const ya = have.has(normText(c.name));
         return `<label class="check" data-n="${esc(normText(c.name))}" style="margin-bottom:6px;${ya ? 'opacity:.5' : ''}"><input type="checkbox" name="vc" value="${i}" ${ya ? 'disabled' : ''}>
           ${c.photo ? `<img src="${esc(c.photo)}" alt="" style="width:30px;height:30px;border-radius:50%;object-fit:cover;vertical-align:middle">` : ''} ${esc(c.name)}${c.bday ? ` <span class="muted small">🎂 ${c.bday.d} ${MESES[c.bday.m - 1].slice(0, 3)}</span>` : ''}${ya ? ' <span class="muted small">(ya está)</span>' : ''}</label>`;
       }).join('')}</div>
-      ${!nuevos.length ? '<p class="muted small">Todos ya estaban en tu lista.</p>' : ''}`,
+      ${!nuevos.length ? '<p class="muted small">Todos ya estaban.</p>' : ''}${extra}`,
     onOpen: f => {
       const vis = () => [...f.querySelectorAll('#vcList label')].filter(l => !l.hidden).map(l => l.querySelector('input')).filter(x => !x.disabled);
       f.querySelector('#vcAll').onclick = () => vis().forEach(x => { x.checked = true; });
@@ -4065,24 +4098,52 @@ async function importVCards(text) {
     onSave: async fd => {
       const sel = fd.getAll('vc').map(i => cards[+i]);
       if (!sel.length) throw new Error('Marca al menos a una persona.');
-      closeSheet(); await addVCards(sel); return false;
+      closeSheet(); await onAdd(sel, fd); return false;
     },
   });
 }
-async function addVCards(cards) {
+// Contactos del móvil (app Android), todos de una vez para elegir varios (versión 95). Pide permiso la primera vez.
+async function phoneContacts() {
+  try {
+    const st = await nativeCall('Contacts', 'requestPermissions', {});
+    if (st?.contacts && st.contacts !== 'granted' && st.contacts !== 'limited') { toast('Hace falta dar permiso para ver los contactos (Ajustes del móvil → Aplicaciones → Mi Regalario → Permisos).', 6000); return null; }
+    const r = await nativeCall('Contacts', 'getContacts', { projection: { name: true, birthday: true } });
+    const seen = new Set();
+    return (r?.contacts || []).map(c => {
+      const nm = c.name || {};
+      return { name: (nm.display || [nm.given, nm.middle, nm.family].filter(Boolean).join(' ') || '').trim(), bday: contactBday(c), contactId: c.contactId };
+    }).filter(c => c.name && !seen.has(normText(c.name)) && seen.add(normText(c.name)));
+  } catch (e) {
+    diag('Contactos (lista): ' + (e?.message || e));
+    toast(/permission/i.test(e?.message || '') ? 'Hace falta dar permiso para ver los contactos.' : 'No se han podido leer los contactos: ' + (e?.message || e), 5000);
+    return null;
+  }
+}
+// Foto de un contacto elegido de la lista del móvil
+async function cardPhoto(c) {
+  if (c.photo || !c.contactId || !NATIVE) return c.photo || null;
+  try {
+    const r = await nativeCall('Contacts', 'getContact', { contactId: String(c.contactId), projection: { image: true } });
+    const b = r?.contact?.image?.base64String; if (!b) return null;
+    return b.startsWith('data:') ? b : 'data:image/png;base64,' + b;
+  } catch { return null; }
+}
+async function addVCards(cards, quiet = false) {
   const existing = new Set(people().map(p => p.name.toLowerCase()));
   let n = 0, last = null;
   for (const c of cards) {
     if (existing.has(c.name.toLowerCase())) continue;
     last = await db.save({ kind: 'person', name: c.name, budget: null, evMigrated: true, notes: '', photo: null, bday: c.bday || null });
     existing.add(c.name.toLowerCase()); n++;
-    if (c.photo) {
+    const src = await cardPhoto(c);
+    if (src) {
       let photo = null;
-      try { photo = await withTimeout(fetch(c.photo).then(r => r.blob()).then(b => toDataURL(b, 300, 0.8)), 4000); } catch { }
-      if (!photo && c.photo.startsWith('data:') && c.photo.length < 200000) photo = c.photo;
+      try { photo = await withTimeout(fetch(src).then(r => r.blob()).then(b => toDataURL(b, 300, 0.8)), 4000); } catch { }
+      if (!photo && src.startsWith('data:') && src.length < 200000) photo = src;
       if (photo) await db.save({ ...db.items.get(last.id), photo });
     }
   }
+  if (quiet) return n;
   if (!n) toast(cards.length === 1 ? 'Ese contacto ya estaba en la lista.' : 'Esos contactos ya estaban en la lista.', 3500);
   else {
     toast(`${n} persona${n === 1 ? '' : 's'} añadida${n === 1 ? '' : 's'}.`, 3000);
@@ -4662,7 +4723,7 @@ document.addEventListener('click', async e => {
     case 'open-person': go('persona', id); break;
     case 'new-person': personForm(); break;
     case 'edit-person': personForm(db.items.get(id)); break;
-    case 'import-contacts': NATIVE ? nativePickContact() : vcfHelp(); break;
+    case 'import-contacts': NATIVE ? nativeContactsList() : vcfHelp(); break;
     case 'edit-gift': giftForm(viewGift(db.items.get(id))); break;
     case 'cycle': {
       const g = db.items.get(id);
