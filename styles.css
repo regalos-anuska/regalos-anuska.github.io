@@ -273,3 +273,8 @@ dialog.bday-party::backdrop { background: rgba(20, 35, 28, .55); }
 
 /* Mínimo del presupuesto con rango (versión 105) */
 .bar .minmark { position: absolute; top: 0; bottom: 0; width: 2px; background: #1f4d3a; opacity: .7; }
+
+/* Logo en la barra y en Ajustes (versión 106) */
+#brand { width: 30px; height: 30px; border-radius: 8px; flex: none; box-shadow: 0 1px 3px rgba(0,0,0,.25); }
+.brand-card { text-align: center; padding: 14px; }
+.brand-card img { width: min(220px, 60vw); border-radius: 22px; display: block; margin: 0 auto 6px; }

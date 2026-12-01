@@ -256,6 +256,7 @@ function render() {
   if (ui.view === 'amigo' && !ss) ui.view = 'eventos';
   $('#title').textContent = p ? p.name : ev ? evName(ev) : lst === 'me' ? '⭐ Mis deseos' : lst ? 'Lista de ' + (lst.owner_name || '¿?') : ss ? '🎅 ' + ss.name : titles[ui.view];
   $('#back').hidden = !p && !ev && !lst && !ss;
+  $('#brand').hidden = !$('#back').hidden;   // logo pequeño en la barra (versión 106); en las fichas, la flecha de volver
   $('#fab').hidden = ui.view === 'ajustes' || !!(lst && lst !== 'me') || !!ss;
   // Botón ＋ con una palabra según la pantalla (versión 102)
   const fabTxt = { personas: 'Persona', persona: 'Regalo', evento: 'Regalo', regalos: 'Regalo', listas: 'Deseo', lista: 'Deseo', cuentas: 'Dinero' }[ui.view] || (ui.view === 'eventos' ? (localStorage.evTab === 'amigo' ? 'Sorteo' : 'Evento') : 'Regalo');
@@ -527,7 +528,7 @@ function giftRow(g, showPerson = true, showEvent = true) {
   const st = statusOf(g.status);
   const p = person(g.personId);
   const bits = [];
-  if (showPerson) bits.push(p ? esc(forNames(g)) : '<i>sin persona</i>');
+  if (showPerson) bits.push(forPids(g).some(person) ? esc(forNames(g)) : '<i>sin persona</i>');
   if (showEvent) bits.push(esc(evName(eventOf(g.eventId))));
   if (hasPrice(g)) bits.push(priceTxt(g) + (g.groupId && nMembers(g.groupId) > 1 ? ` (tu parte ${eur(myCost(g))})` : ''));
   return `<div class="card row clickable" data-act="edit-gift" data-id="${g.id}">
@@ -1215,8 +1216,9 @@ function newPasswordForm(fromEmail) {
 
 // 🎁 Novedades: se enseñan una vez al abrir cuando hay algo nuevo desde la última vez (localStorage.newsSeen).
 // Al cambiar la app con algo que se note, añadir una entrada arriba con el número de versión nuevo.
-const WEB_V = 105;
+const WEB_V = 106;
 const NEWS = [
+  [106, ['🎁 El logo de la app se ve arriba en la barra y en Ajustes.', '👫 En un regalo para varias personas, la persona elegida en «Para» ya sale marcada en la lista.']],
   [105, ['👫 Un regalo puede ser para varias personas (por ejemplo, papá y mamá): marca «Es para más personas» y el precio se reparte.', '💶 Presupuestos con rango («entre 30 y 40 €») para cada persona, para el evento entero y para el amigo invisible. El evento puede tener su propio presupuesto (útil si cada uno compra un regalo sin saber para quién).', '🤝 Regalos a medias: salir de un grupo, repartos que no sean a partes iguales y, en Cuentas, cuánto te deben o debes en total.', '📆 En Cuentas, lo gastado en Navidad (Nochebuena y Reyes juntos), en cumpleaños y en otros eventos.', '🎁 Logo nuevo.']],
   [104, ['✂️ Al elegir una foto (de una persona o de un regalo) puedes recortarla: arrástrala y acércala para que se vea lo que quieres. También con «✂️ Recortar la foto» en las opciones de la foto.']],
   [103, ['➕ Al bajar por una lista, el botón de añadir se hace pequeño para no tapar nada, y al final de cada pantalla queda un hueco para que se vea lo último.']],
@@ -2966,6 +2968,7 @@ function viewAjustes() {
   const st = db.syncState;
   const last = st.last ? new Date(st.last).toLocaleString('es-ES') : 'nunca';
   return `
+  <div class="card brand-card"><img src="icons/logo-texto.jpg" alt="Mi Regalario"><div class="muted small">Versión ${WEB_V} · <a class="link" href="privacidad.html" target="_blank" rel="noopener">Privacidad</a></div></div>
   <h2>☁️ Sincronización entre móvil y PC</h2>
   <div class="card">
     ${!db.isConfigured() ? `<p class="muted">Todavía no está conectada a la nube: los datos solo se guardan en este dispositivo. Sigue la <b>GUIA.md</b> (paso 1) y pega aquí los dos datos.</p>` : ''}
@@ -3052,7 +3055,7 @@ function viewAjustes() {
   </div>`}
   <label class="check" style="margin:18px 4px 6px"><input type="checkbox" data-act="toggle-log" ${localStorage.showLog ? 'checked' : ''}> <span class="small">🔧 Mostrar el registro (para buscar fallos)</span></label>
   ${localStorage.showLog ? `<div class="card small" style="white-space:pre-wrap;word-break:break-word;font-family:monospace">${esc(JSON.parse(localStorage.diag || '[]').join('\n')) || 'Vacío'}</div>` : ''}
-  <p class="muted small" style="text-align:center;margin-top:20px">Mi Regalario · versión 105</p>`;
+  <p class="muted small" style="text-align:center;margin-top:20px">Mi Regalario · versión 106</p>`;
 }
 
 // ---------- Hoja (formularios) ----------
@@ -3977,7 +3980,7 @@ function giftForm(g = {}, defaults = {}, opts = {}) {
       </div>
       ${g.groupId ? '' : `<details class="field also-for" ${(g.alsoFor || []).length ? 'open' : ''}><summary class="small" style="cursor:pointer;color:var(--green)">👫 Es para más personas (un regalo para varios)</summary>
         <div class="muted small" style="margin:6px 0">El precio se reparte a partes iguales en el presupuesto de cada una.</div>
-        ${people().map(p => `<label class="check" style="margin-bottom:4px"><input type="checkbox" name="alsoFor" value="${p.id}" ${(g.alsoFor || []).includes(p.id) ? 'checked' : ''}> ${esc(p.name)}</label>`).join('')}</details>`}
+        ${people().map(p => `<label class="check" style="margin-bottom:4px"><input type="checkbox" name="alsoFor" value="${p.id}" ${(g.alsoFor || []).includes(p.id) || p.id === g.personId ? 'checked' : ''}> ${esc(p.name)}</label>`).join('')}</details>`}
       <div class="field"><span>Estado</span><div class="seg">
         ${STATUS.map(s => `<label><input type="radio" name="status" value="${s[0]}" ${g.status === s[0] ? 'checked' : ''}><span>${s[2]}<br>${s[1]}</span></label>`).join('')}
       </div></div>
@@ -4002,6 +4005,19 @@ ${shopField(g)}
     onOpen: form => {
       const show = bindPhoto(form, st, 800, '🎁');
       bindPrice(form); bindShopLoc(form, st);
+      // «Es para más personas» (versión 106): la elegida en «Para» sale marcada; al cambiar «Para» se marca la nueva;
+      // desmarcarla en la lista es como dejar «Para» sin decidir (al guardar, la primera marcada pasa a ser la principal)
+      const af = form.querySelector('details.also-for');
+      if (af) {
+        let main = form.personId.value;
+        form.personId.addEventListener('change', () => {
+          const old = main && af.querySelector(`[name=alsoFor][value="${main}"]`); if (old) old.checked = false;
+          main = form.personId.value; const nb = main && af.querySelector(`[name=alsoFor][value="${main}"]`); if (nb) nb.checked = true;
+        });
+        af.addEventListener('change', e => {
+          if (e.target.name === 'alsoFor' && !e.target.checked && e.target.value === form.personId.value) { main = ''; form.personId.value = ''; form.personId.dispatchEvent(new Event('change')); }
+        });
+      }
       // ¿De qué deseo de su lista sale? (versión 85): se muestra si la persona tiene lista compartida
       const fwRow = form.querySelector('#fromWishRow'), pSel = form.querySelector('[name="personId"]');
       const showFw = () => {
@@ -4099,7 +4115,8 @@ ${shopField(g)}
       const shareLink = !g.groupId && fd.get('shared') === 'on' && glinkFor(fd.get('personId') || '', fd.get('eventId') || '');
       const groupId = g.groupId || shareLink?.groupId || null;
       const giverVal = groupId ? 'Yo' : (fd.get('giver').trim() || 'Yo');
-      const personId = g.groupId ? g.personId : (fd.get('personId') || '');
+      // Si «Para» se deja sin decidir pero se marcan personas en «Es para más personas», la primera pasa a ser la principal (versión 106)
+      const personId = g.groupId ? g.personId : (fd.get('personId') || fd.getAll('alsoFor').find(Boolean) || '');
       const eventId = g.groupId ? g.eventId : (fd.get('eventId') || '');
       const linksVal = fd.getAll('link').map(s => s.trim()).filter(Boolean);
       // ¿Ya tiene esa persona un regalo igual o muy parecido?
