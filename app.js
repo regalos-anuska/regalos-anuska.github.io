@@ -357,12 +357,16 @@ const bdayTxt = p => p?.bday?.d && p?.bday?.m ? `${p.bday.d} ${MESES[p.bday.m - 
 const whenTxt = n => n === 0 ? '¡hoy!' : n === 1 ? 'mañana' : n < 14 ? `dentro de ${n} días` : `dentro de ${Math.round(n / 7)} semanas`;
 // ¿Tiene ya su evento de cumpleaños? Solo cuenta un evento de cumpleaños (dibujo 🎂 o «cumple» en el nombre) con esa persona
 // y en ese mismo día: otro evento el mismo día (p. ej. Navidad) es aparte (versión 91).
+// Los creados con «Crear evento» llevan la marca bdayOf (versión 92): se reconocen aunque se cambie el nombre, el dibujo
+// o la fecha (si se mueve la celebración, hasta un mes).
 const isBdayEv = e => e.icon === '🎂' || /cumple/i.test(e.name || '');
-const bdayEvent = (p, iso) => events().find(e => inEvent(e, p.id) && e.date === iso && isBdayEv(e));
+const bdayEvent = (p, iso) => events().find(e => e.date && (e.bdayOf === p.id
+  ? Math.abs(Date.parse(e.date) - Date.parse(iso)) <= 30 * 864e5
+  : inEvent(e, p.id) && e.date === iso && isBdayEv(e)));
 const upcomingBdays = days => people().map(p => [p, nextBday(p)]).filter(([, n]) => n && n.days <= days).sort((a, b) => a[1].days - b[1].days);
 function bdayEventForm(p) {
   const n = nextBday(p); if (!n) return;
-  eventForm({ name: `Cumpleaños de ${p.name}`, date: n.iso, icon: '🎂', people: [p.id], budgets: {} });
+  eventForm({ name: `Cumpleaños de ${p.name}`, date: n.iso, icon: '🎂', people: [p.id], budgets: {}, bdayOf: p.id });
 }
 async function checkBirthdays() {
   const lead = bdayLead(); if (!lead) return;
@@ -2828,7 +2832,7 @@ function viewAjustes() {
   </div>`}
   <label class="check" style="margin:18px 4px 6px"><input type="checkbox" data-act="toggle-log" ${localStorage.showLog ? 'checked' : ''}> <span class="small">🔧 Mostrar el registro (para buscar fallos)</span></label>
   ${localStorage.showLog ? `<div class="card small" style="white-space:pre-wrap;word-break:break-word;font-family:monospace">${esc(JSON.parse(localStorage.diag || '[]').join('\n')) || 'Vacío'}</div>` : ''}
-  <p class="muted small" style="text-align:center;margin-top:20px">Mi Regalario · versión 91</p>`;
+  <p class="muted small" style="text-align:center;margin-top:20px">Mi Regalario · versión 92</p>`;
 }
 
 // ---------- Hoja (formularios) ----------
