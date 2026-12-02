@@ -283,3 +283,6 @@ dialog.bday-party::backdrop { background: rgba(20, 35, 28, .55); }
 .pw-wrap { position: relative; display: block; }
 .pw-wrap input { padding-right: 44px; }
 .pw-eye { position: absolute; right: 4px; top: 50%; transform: translateY(-50%); background: none; border: 0; font-size: 1.15rem; padding: 6px 8px; cursor: pointer; }
+
+/* Foto o iniciales en la lista de contactos (versión 109) */
+.cc-av { width: 34px; height: 34px; border-radius: 50%; object-fit: cover; vertical-align: middle; display: inline-flex; align-items: center; justify-content: center; color: #fff; font-size: .8rem; font-weight: 700; margin-right: 4px; }

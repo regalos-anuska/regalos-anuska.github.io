@@ -1225,8 +1225,9 @@ function newPasswordForm(fromEmail) {
 
 // 🎁 Novedades: se enseñan una vez al abrir cuando hay algo nuevo desde la última vez (localStorage.newsSeen).
 // Al cambiar la app con algo que se note, añadir una entrada arriba con el número de versión nuevo.
-const WEB_V = 107;
+const WEB_V = 109;
 const NEWS = [
+  [109, ['📇 Al elegir varios contactos, cada uno sale con su foto (o sus iniciales), y si tienes a alguien repetido con distinto teléfono salen los dos para que elijas.']],
   [107, ['🔔 Notificaciones en el móvil Android aunque la app esté cerrada: cambios en las listas que sigues y en los regalos compartidos (juntos cada 10 minutos), avisos del amigo invisible y cumpleaños. Actualiza la app y actívalas en Ajustes → 🔔 Notificaciones.']],
   [106, ['🎁 El logo de la app se ve arriba en la barra y en Ajustes.', '👫 En un regalo para varias personas, la persona elegida en «Para» ya sale marcada en la lista.']],
   [105, ['👫 Un regalo puede ser para varias personas (por ejemplo, papá y mamá): marca «Es para más personas» y el precio se reparte.', '💶 Presupuestos con rango («entre 30 y 40 €») para cada persona, para el evento entero y para el amigo invisible. El evento puede tener su propio presupuesto (útil si cada uno compra un regalo sin saber para quién).', '🤝 Regalos a medias: salir de un grupo, repartos que no sean a partes iguales y, en Cuentas, cuánto te deben o debes en total.', '📆 En Cuentas, lo gastado en Navidad (Nochebuena y Reyes juntos), en cumpleaños y en otros eventos.', '🎁 Logo nuevo.']],
@@ -3067,7 +3068,7 @@ function viewAjustes() {
   </div>`}
   <label class="check" style="margin:18px 4px 6px"><input type="checkbox" data-act="toggle-log" ${localStorage.showLog ? 'checked' : ''}> <span class="small">🔧 Mostrar el registro (para buscar fallos)</span></label>
   ${localStorage.showLog ? `<div class="card small" style="white-space:pre-wrap;word-break:break-word;font-family:monospace">${esc(JSON.parse(localStorage.diag || '[]').join('\n')) || 'Vacío'}</div>` : ''}
-  <p class="muted small" style="text-align:center;margin-top:20px">Mi Regalario · versión 108</p>`;
+  <p class="muted small" style="text-align:center;margin-top:20px">Mi Regalario · versión 109</p>`;
 }
 
 // ---------- Hoja (formularios) ----------
@@ -4263,7 +4264,8 @@ function parseVCards(text) {
     const i = l.indexOf(':'); if (i < 0) continue;
     const key = l.slice(0, i).toUpperCase(), v = l.slice(i + 1);
     const prop = key.split(';')[0].replace(/^ITEM\d+\./, '');
-    if (prop === 'BEGIN' && /VCARD/i.test(v)) cur = { name: '', n: '', photo: null, bday: null };
+    if (prop === 'BEGIN' && /VCARD/i.test(v)) cur = { name: '', n: '', photo: null, bday: null, tel: '' };
+    else if (prop === 'TEL' && cur && !cur.tel) cur.tel = v.replace(/[^0-9]/g, '');
     else if (prop === 'END') { if (cur) cards.push(cur); cur = null; }
     else if (!cur) continue;
     else if (prop === 'FN') cur.name = val(key, v);
@@ -4278,7 +4280,7 @@ function parseVCards(text) {
       }
     }
   }
-  return cards.map(c => ({ name: c.name || c.n, photo: c.photo, bday: c.bday })).filter(c => c.name);
+  return cards.map(c => ({ name: c.name || c.n, photo: c.photo, bday: c.bday, tel: c.tel })).filter(c => c.name);
 }
 // App Android: lista de todos los contactos para marcar varios (versión 95); si no hay permiso, el selector de uno en uno
 async function nativeContactsList() {
@@ -4362,6 +4364,9 @@ async function importVCards(text) {
 // cards: [{ name, photo?, bday?, contactId? }]; have: nombres (normText) que ya están → salen en gris; extra: HTML al final del formulario.
 function contactChooser({ cards, have, intro, title = '📇 ¿A quién añades?', extra = '', onAdd }) {
   cards = [...cards].sort((a, b) => a.name.localeCompare(b.name, 'es'));
+  // Nombres repetidos: las últimas cifras del teléfono para distinguirlos
+  const rep = {}; cards.forEach(c => { const k = normText(c.name); rep[k] = (rep[k] || 0) + 1; });
+  cards.forEach(c => { if (!c.hint && rep[normText(c.name)] > 1 && c.tel) c.hint = '··· ' + c.tel.slice(-4); });
   const nuevos = cards.filter(c => !have.has(normText(c.name)));
   openSheet({
     title, saveLabel: 'Añadir',
@@ -4371,7 +4376,7 @@ function contactChooser({ cards, have, intro, title = '📇 ¿A quién añades?'
       <div id="vcList">${cards.map((c, i) => {
         const ya = have.has(normText(c.name));
         return `<label class="check" data-n="${esc(normText(c.name))}" style="margin-bottom:6px;${ya ? 'opacity:.5' : ''}"><input type="checkbox" name="vc" value="${i}" ${ya ? 'disabled' : ''}>
-          ${c.photo ? `<img src="${esc(c.photo)}" alt="" style="width:30px;height:30px;border-radius:50%;object-fit:cover;vertical-align:middle">` : ''} ${esc(c.name)}${c.bday ? ` <span class="muted small">🎂 ${c.bday.d} ${MESES[c.bday.m - 1].slice(0, 3)}</span>` : ''}${ya ? ' <span class="muted small">(ya está)</span>' : ''}</label>`;
+          ${c.photo ? `<img src="${esc(c.photo)}" alt="" class="cc-av">` : `<span class="cc-av cc-ini" data-i="${i}" style="background:${color(c.name)}">${esc(c.name.split(/\s+/).filter(Boolean).map(w => w[0]).slice(0, 2).join('').toUpperCase())}</span>`} ${esc(c.name)}${c.hint ? ` <span class="muted small">${esc(c.hint)}</span>` : ''}${c.bday ? ` <span class="muted small">🎂 ${c.bday.d} ${MESES[c.bday.m - 1].slice(0, 3)}</span>` : ''}${ya ? ' <span class="muted small">(ya está)</span>' : ''}</label>`;
       }).join('')}</div>
       ${!nuevos.length ? '<p class="muted small">Todos ya estaban.</p>' : ''}${extra}`,
     onOpen: f => {
@@ -4379,6 +4384,16 @@ function contactChooser({ cards, have, intro, title = '📇 ¿A quién añades?'
       f.querySelector('#vcAll').onclick = () => vis().forEach(x => { x.checked = true; });
       f.querySelector('#vcNone').onclick = () => f.querySelectorAll('[name=vc]').forEach(x => { x.checked = false; });
       f.querySelector('#vcQ')?.addEventListener('input', e => { const q = normText(e.target.value); f.querySelectorAll('#vcList label').forEach(l => { l.hidden = !!q && !l.dataset.n.includes(q); }); });
+      // Fotos del móvil poco a poco, solo las que se ven (versión 109); se guardan para no pedirlas otra vez al añadir
+      if (NATIVE && 'IntersectionObserver' in window) {
+        const io = new IntersectionObserver(es => es.forEach(async en => {
+          if (!en.isIntersecting) return; const el = en.target; io.unobserve(el);
+          const c = cards[+el.dataset.i]; if (!c?.contactId) return;
+          const ph = await cardPhoto(c).catch(() => null); if (!ph) return;
+          c.photo = ph; const im = document.createElement('img'); im.className = 'cc-av'; im.alt = ''; im.src = ph; el.replaceWith(im);
+        }), { root: f.closest('dialog') || null, rootMargin: '200px' });
+        f.querySelectorAll('.cc-ini[data-i]').forEach(el => io.observe(el));
+      }
     },
     onSave: async fd => {
       const sel = fd.getAll('vc').map(i => cards[+i]);
@@ -4392,12 +4407,16 @@ async function phoneContacts() {
   try {
     const st = await nativeCall('Contacts', 'requestPermissions', {});
     if (st?.contacts && st.contacts !== 'granted' && st.contacts !== 'limited') { toast('Hace falta dar permiso para ver los contactos (Ajustes del móvil → Aplicaciones → Mi Regalario → Permisos).', 6000); return null; }
-    const r = await nativeCall('Contacts', 'getContacts', { projection: { name: true, birthday: true } });
-    const seen = new Set();
-    return (r?.contacts || []).map(c => {
-      const nm = c.name || {};
-      return { name: (nm.display || [nm.given, nm.middle, nm.family].filter(Boolean).join(' ') || '').trim(), bday: contactBday(c), contactId: c.contactId };
-    }).filter(c => c.name && !seen.has(normText(c.name)) && seen.add(normText(c.name)));
+    const r = await nativeCall('Contacts', 'getContacts', { projection: { name: true, birthday: true, phones: true } });
+    // Desde la versión 109 no se juntan los que se llaman igual (cada uno puede tener otra foto): si se repite el nombre,
+    // se enseñan las últimas cifras del teléfono para distinguirlos
+    const cs = (r?.contacts || []).map(c => {
+      const nm = c.name || {}, tel = (c.phones || []).map(p => (p.number || '').replace(/\D/g, '')).find(Boolean) || '';
+      return { name: (nm.display || [nm.given, nm.middle, nm.family].filter(Boolean).join(' ') || '').trim(), bday: contactBday(c), contactId: c.contactId, tel };
+    }).filter(c => c.name);
+    const n = {}; cs.forEach(c => { const k = normText(c.name); n[k] = (n[k] || 0) + 1; });
+    cs.forEach(c => { if (n[normText(c.name)] > 1 && c.tel) c.hint = '··· ' + c.tel.slice(-4); });
+    return cs;
   } catch (e) {
     diag('Contactos (lista): ' + (e?.message || e));
     toast(/permission/i.test(e?.message || '') ? 'Hace falta dar permiso para ver los contactos.' : 'No se han podido leer los contactos: ' + (e?.message || e), 5000);
