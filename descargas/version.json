@@ -1,7 +1,14 @@
 {
-  "versionCode": 20,
-  "versionName": "2.9",
+  "versionCode": 21,
+  "versionName": "3.0",
   "changes": [
+    {
+      "code": 21,
+      "name": "3.0",
+      "items": [
+        "🛒 Mantén pulsado un regalo comprado o pedido → Compartir → Cuentas en Familia, y se apunta como gasto"
+      ]
+    },
     {
       "code": 20,
       "name": "2.9",

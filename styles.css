@@ -286,3 +286,4 @@ dialog.bday-party::backdrop { background: rgba(20, 35, 28, .55); }
 
 /* Foto o iniciales en la lista de contactos (versión 109) */
 .cc-av { width: 34px; height: 34px; border-radius: 50%; object-fit: cover; vertical-align: middle; display: inline-flex; align-items: center; justify-content: center; color: #fff; font-size: .8rem; font-weight: 700; margin-right: 4px; }
+[data-share] { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
