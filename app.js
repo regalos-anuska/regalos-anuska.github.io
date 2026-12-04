@@ -1227,7 +1227,7 @@ function newPasswordForm(fromEmail) {
 // Al cambiar la app con algo que se note, añadir una entrada arriba con el número de versión nuevo.
 const WEB_V = 111;
 const NEWS = [
-  [111, ['🛒 Con la app Cuentas en Familia: mantén pulsado un regalo comprado o pedido → Compartir → Cuentas en Familia, y se apunta como gasto (lo revisas y guardas). Y al revés: un gasto que te mandan desde Cuentas en Familia se abre aquí como regalo nuevo.']],
+  [111, ['🛒 Con la app Mi Cuentario: mantén pulsado un regalo comprado o pedido → Compartir → Mi Cuentario, y se apunta como gasto (lo revisas y guardas). Y al revés: un gasto que te mandan desde Mi Cuentario se abre aquí como regalo nuevo.']],
   [109, ['📇 Al elegir varios contactos, cada uno sale con su foto (o sus iniciales), y si tienes a alguien repetido con distinto teléfono salen los dos para que elijas.']],
   [107, ['🔔 Notificaciones en el móvil Android aunque la app esté cerrada: cambios en las listas que sigues y en los regalos compartidos (juntos cada 10 minutos), avisos del amigo invisible y cumpleaños. Actualiza la app y actívalas en Ajustes → 🔔 Notificaciones.']],
   [106, ['🎁 El logo de la app se ve arriba en la barra y en Ajustes.', '👫 En un regalo para varias personas, la persona elegida en «Para» ya sale marcada en la lista.']],
@@ -4015,7 +4015,7 @@ ${shopField(g)}
         ${compareRow()}
       </div>
       <label class="field" style="margin-top:12px"><span>Notas (talla, color, nº de pedido…)</span><textarea name="notes">${esc(g.notes)}</textarea></label>
-      ${g.id && bought(g) ? `<button type="button" class="btn secondary" id="toCuentas" style="width:100%;margin-top:10px">🛒 Apuntarlo como gasto (Cuentas en Familia)</button>` : ''}
+      ${g.id && bought(g) ? `<button type="button" class="btn secondary" id="toCuentas" style="width:100%;margin-top:10px">🛒 Apuntarlo como gasto (Mi Cuentario)</button>` : ''}
       ${g.id ? `<button type="button" class="btn danger" id="delGift" style="width:100%;margin-top:10px">Borrar regalo</button>` : ''}`,
     onOpen: form => {
       form.querySelector('#toCuentas')?.addEventListener('click', () => shareGiftToCuentas(g));
@@ -4695,7 +4695,7 @@ async function chatSheet(raw, imageFiles, nameHint, opts = {}) {
 }
 
 async function processShared(sh) {
-  const rg = [sh.title, sh.text, sh.url].filter(Boolean).join(' ').match(/[?&]regalo=([\w-]+)/);   // un gasto de Cuentas en Familia
+  const rg = [sh.title, sh.text, sh.url].filter(Boolean).join(' ').match(/[?&]regalo=([\w-]+)/);   // un gasto de Mi Cuentario
   if (rg) { try { return regaloDesdeCuentas(cfDec(rg[1])); } catch { toast('No he entendido lo que me han mandado'); return; } }
   const am = [sh.title, sh.text, sh.url].filter(Boolean).join(' ').match(/amigo\.html\?c=([A-Za-z0-9]{6,12})/);
   if (am) { location.href = amigoUrl({ code: am[1].toUpperCase() }); return; }
@@ -5365,9 +5365,9 @@ async function saveOfflineCopy() {
   } else whenUnlocked(handleShared);
 })();
 
-// ---------- 🛒 Con Cuentas en Familia (versión 111): se pasan los regalos y los gastos compartiendo un texto ----------
-// Las dos apps son independientes. Mantener pulsado un regalo comprado o pedido → menú «Compartir» del móvil → Cuentas en Familia
-// (le llega https://cuentasenfamilia.web.app/?gasto=<datos>). Al revés, Cuentas en Familia manda https://miregalario.web.app/?regalo=<datos>.
+// ---------- 🛒 Con Mi Cuentario (versión 111): se pasan los regalos y los gastos compartiendo un texto ----------
+// Las dos apps son independientes. Mantener pulsado un regalo comprado o pedido → menú «Compartir» del móvil → Mi Cuentario
+// (le llega https://cuentasenfamilia.web.app/?gasto=<datos>). Al revés, Mi Cuentario manda https://miregalario.web.app/?regalo=<datos>.
 const cfEnc = o => btoa(unescape(encodeURIComponent(JSON.stringify(o)))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 const cfDec = s => JSON.parse(decodeURIComponent(escape(atob(s.replace(/-/g, '+').replace(/_/g, '/')))));
 const cfLimpio = s => (s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^\p{L}\p{N} ]/gu, '').replace(/\s+/g, ' ').trim().toLowerCase();
@@ -5383,17 +5383,17 @@ function shareGiftToCuentas(g) {
   const p = Math.round(myCost(g) * 100) / 100, para = forNames(g);
   const d = { id: 'mr:' + g.id, c: g.title || 'Regalo', p, f: todayISO(), para };
   shareText(`🎁 ${d.c}${para ? ' para ' + para : ''}${p ? ' · ' + eur(p) : ''}
-🛒 Apuntarlo como gasto en Cuentas en Familia: https://cuentasenfamilia.web.app/?gasto=${cfEnc(d)}`);
+🛒 Apuntarlo como gasto en Mi Cuentario: https://cuentasenfamilia.web.app/?gasto=${cfEnc(d)}`);
 }
 
-// Llega un gasto de Cuentas en Familia → «Nuevo regalo» relleno (ya comprado: «En casa»); se elige para quién y se guarda
+// Llega un gasto de Mi Cuentario → «Nuevo regalo» relleno (ya comprado: «En casa»); se elige para quién y se guarda
 function regaloDesdeCuentas(d) {
   const pid = d.para ? (people().find(p => cfLimpio(p.name) === cfLimpio(d.para))?.id || '') : '';
   const rec = JSON.parse(localStorage.cfRecibidos || '{}'), ya = d.id && rec[d.id];
   if (d.id) { rec[d.id] = todayISO(); localStorage.cfRecibidos = JSON.stringify(rec); }
   giftForm({}, { personId: pid, title: String(d.c || '').slice(0, 90), price: d.p > 0 ? d.p : null, status: 'casa',
-    notes: `Apuntado en Cuentas en Familia${d.f ? ' el ' + fmtDate(d.f) : ''}${d.p > 0 ? ' (' + eur(d.p) + ')' : ''}.` });
-  sheet.querySelector('form')?.insertAdjacentHTML('afterbegin', `<p class="card small" style="margin:0 0 12px">🛒 De Cuentas en Familia: <b>${esc(d.c || '')}</b>${d.p > 0 ? ' · ' + eur(d.p) : ''}<br>
+    notes: `Apuntado en Mi Cuentario${d.f ? ' el ' + fmtDate(d.f) : ''}${d.p > 0 ? ' (' + eur(d.p) + ')' : ''}.` });
+  sheet.querySelector('form')?.insertAdjacentHTML('afterbegin', `<p class="card small" style="margin:0 0 12px">🛒 De Mi Cuentario: <b>${esc(d.c || '')}</b>${d.p > 0 ? ' · ' + eur(d.p) : ''}<br>
     ${ya ? `⚠️ <b>Esto ya te llegó</b> el ${fmtDate(ya)}: mira si ya lo guardaste para que no salga repetido.<br>` : ''}${pid ? '' : '<b>Elige para quién es</b> y, si quieres, el evento. '}Revisa y pulsa Guardar.</p>`);
 }
 function handleRegaloLink() {
