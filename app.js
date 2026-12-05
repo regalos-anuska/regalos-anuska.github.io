@@ -1024,7 +1024,8 @@ async function refreshGroups() {
       db.api('group_guests?select=id,group_id,name&order=created_at.asc').catch(() => []),
     ]);
     const info = {};
-    gs.forEach(g => { info[g.id] = { ...g, members: ms.filter(m => m.group_id === g.id), guests: guests.filter(x => x.group_id === g.id) }; });
+    // Solo los grupos en los que sigo (quien creó un grupo lo seguía viendo después de salir)
+    gs.filter(g => ms.some(m => m.group_id === g.id && m.user_id === db.userId())).forEach(g => { info[g.id] = { ...g, members: ms.filter(m => m.group_id === g.id), guests: guests.filter(x => x.group_id === g.id) }; });
     const changed = JSON.stringify(info) !== JSON.stringify(groupInfo);
     groupInfo = info; localStorage.groupInfo = JSON.stringify(info);
     await dedupeLinks('glink', 'groupId');
@@ -1099,7 +1100,7 @@ function showGroup(gid) {
     title: '🤝 Compartido', cancelLabel: 'Cerrar',
     body: `
       <div class="card"><b>${esc(info.person_name)}</b> · ${esc(info.event_name)}${info.event_date ? ` · ${fmtDate(info.event_date)}` : ''}
-        ${l ? '' : `<div class="btn-row"><button type="button" class="btn small" id="linkIt">Elegir dónde verlo en mi lista</button></div>`}</div>
+        ${l ? `<div class="muted small">En tu lista: ${esc(person(l.personId)?.name || '¿?')} · ${esc(eventOf(l.eventId) ? evName(eventOf(l.eventId)) : '¿?')} <button type="button" class="link" id="linkIt">Cambiar</button></div>` : `<div class="btn-row"><button type="button" class="btn small" id="linkIt">Elegir dónde verlo en mi lista</button></div>`}</div>
       <div class="card" style="text-align:center">
         <div class="muted small">Código para invitar</div>
         <div style="font-size:1.9rem;font-weight:700;letter-spacing:4px;margin:4px 0">${esc(info.code)}</div>
@@ -1229,8 +1230,9 @@ function newPasswordForm(fromEmail) {
 
 // 🎁 Novedades: se enseñan una vez al abrir cuando hay algo nuevo desde la última vez (localStorage.newsSeen).
 // Al cambiar la app con algo que se note, añadir una entrada arriba con el número de versión nuevo.
-const WEB_V = 113;
+const WEB_V = 114;
 const NEWS = [
+  [114, ['🤝 Regalos compartidos: al salir de un grupo creado por ti, ya desaparece de la lista. Y dentro del grupo se puede cambiar con qué persona y evento de tu lista se ve («Cambiar»).']],
   [113, ['💸 Regalos a medias: ahora se puede apuntar cuándo alguien paga su parte (un Bizum, en mano…) y las cuentas se ponen al día.', '🛒 Con Mi Cuentario: en un regalo compartido, «Repartirlo también en Mi Cuentario» lo apunta en vuestro grupo de gastos sin escribirlo dos veces (y al revés). Si ya lo tenías apuntado en las dos, te pregunta «¿Es este?» y los une.']],
   [112, ['🗣 Alexa: apunta ideas de regalo hablando («Alexa, abre Mi Regalario» → «apunta un pañuelo para mi hermana») y pregúntale qué te falta por comprar, cuánto llevas gastado o cuál es el próximo cumpleaños. Se enlaza en ⚙️ Ajustes → 🗣 Alexa.']],
   [111, ['🛒 Con la app Mi Cuentario: mantén pulsado un regalo comprado o pedido → Compartir → Mi Cuentario, y se apunta como gasto (lo revisas y guardas). Y al revés: un gasto que te mandan desde Mi Cuentario se abre aquí como regalo nuevo.']],
