@@ -1009,7 +1009,9 @@ const splitOf = (g, uid) => g.split && g.split[uid] != null ? num(g.split[uid]) 
 const myCost = g => g.groupId ? num(g.price) * splitOf(g, db.userId()) : num(g.price);
 // Lo que me deben (+) o debo (−) en un grupo: lo que pagué menos mi parte de lo comprado
 const groupBalance = (gid, u = db.userId()) => { const bg = gifts().filter(g => g.groupId === gid && bought(g));
-  return sum(bg.filter(g => g.payer === u).map(g => num(g.price))) - sum(bg.map(g => num(g.price) * splitOf(g, u))); };
+  const pays = db.list('gpay').filter(p => p.groupId === gid);   // pagos entre miembros (versión 113): quien paga sube, quien recibe baja
+  return sum(bg.filter(g => g.payer === u).map(g => num(g.price))) - sum(bg.map(g => num(g.price) * splitOf(g, u)))
+    + sum(pays.filter(p => p.from === u).map(p => num(p.amount))) - sum(pays.filter(p => p.to === u).map(p => num(p.amount))); };
 const normName = s => (s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').trim().toLowerCase();
 
 async function refreshGroups() {
@@ -1115,10 +1117,12 @@ function showGroup(gid) {
         <div class="money-line"><span>A cada uno (${n})</span><b>${uneven ? 'según el reparto de cada regalo' : eur(share)}</b></div>
         ${gs.filter(isIdea).length ? `<div class="money-line muted"><span>💡 Ideas sin comprar</span><span>${eur(sum(gs.filter(isIdea).map(g => num(g.price))))}</span></div>` : ''}
       </div>
+      ${paysSection(gid)}
       <p class="muted small">Los regalos compartidos llevan 🤝. Al abrir uno, en «Lo pagó» se elige quién lo pagó. En tus cuentas solo cuenta tu parte.</p>
       ${l && eventOf(l.eventId) ? `<div class="btn-row"><button type="button" class="btn secondary" id="goEvent">Ver los regalos</button></div>` : ''}
       <div class="btn-row"><button type="button" class="btn danger small" id="leaveGroup">🚪 Salir de este grupo</button></div>`,
     onOpen: f => {
+      bindPays(f, gid);
       f.querySelector('#sendCode').onclick = () => {
         const url = 'https://wa.me/?text=' + encodeURIComponent(msg);
         if (!NATIVE && navigator.share) navigator.share({ text: msg }).catch(() => {}); else window.open(url, '_blank');
@@ -1225,8 +1229,9 @@ function newPasswordForm(fromEmail) {
 
 // 🎁 Novedades: se enseñan una vez al abrir cuando hay algo nuevo desde la última vez (localStorage.newsSeen).
 // Al cambiar la app con algo que se note, añadir una entrada arriba con el número de versión nuevo.
-const WEB_V = 112;
+const WEB_V = 113;
 const NEWS = [
+  [113, ['💸 Regalos a medias: ahora se puede apuntar cuándo alguien paga su parte (un Bizum, en mano…) y las cuentas se ponen al día.', '🛒 Con Mi Cuentario: en un regalo compartido, «Repartirlo también en Mi Cuentario» lo apunta en vuestro grupo de gastos sin escribirlo dos veces (y al revés). Si ya lo tenías apuntado en las dos, te pregunta «¿Es este?» y los une.']],
   [112, ['🗣 Alexa: apunta ideas de regalo hablando («Alexa, abre Mi Regalario» → «apunta un pañuelo para mi hermana») y pregúntale qué te falta por comprar, cuánto llevas gastado o cuál es el próximo cumpleaños. Se enlaza en ⚙️ Ajustes → 🗣 Alexa.']],
   [111, ['🛒 Con la app Mi Cuentario: mantén pulsado un regalo comprado o pedido → Compartir → Mi Cuentario, y se apunta como gasto (lo revisas y guardas). Y al revés: un gasto que te mandan desde Mi Cuentario se abre aquí como regalo nuevo.']],
   [109, ['📇 Al elegir varios contactos, cada uno sale con su foto (o sus iniciales), y si tienes a alguien repetido con distinto teléfono salen los dos para que elijas.']],
@@ -4017,10 +4022,11 @@ ${shopField(g)}
         ${compareRow()}
       </div>
       <label class="field" style="margin-top:12px"><span>Notas (talla, color, nº de pedido…)</span><textarea name="notes">${esc(g.notes)}</textarea></label>
-      ${g.id && bought(g) ? `<button type="button" class="btn secondary" id="toCuentas" style="width:100%;margin-top:10px">🛒 Apuntarlo como gasto (Mi Cuentario)</button>` : ''}
+      ${g.id && bought(g) && g.groupId ? cfGiftButton(g) : ''}${g.id && bought(g) && !g.groupId ? `<button type="button" class="btn secondary" id="toCuentas" style="width:100%;margin-top:10px">🛒 Apuntarlo como gasto (Mi Cuentario)</button>` : ''}
       ${g.id ? `<button type="button" class="btn danger" id="delGift" style="width:100%;margin-top:10px">Borrar regalo</button>` : ''}`,
     onOpen: form => {
       form.querySelector('#toCuentas')?.addEventListener('click', () => shareGiftToCuentas(g));
+      form.querySelector('#toCF')?.addEventListener('click', () => { closeSheet(); sendGiftToCF(g); });
       const show = bindPhoto(form, st, 800, '🎁');
       bindPrice(form); bindShopLoc(form, st);
       // «Es para más personas» (versión 106): la elegida en «Para» sale marcada; al cambiar «Para» se marca la nueva;
@@ -4698,6 +4704,8 @@ async function chatSheet(raw, imageFiles, nameHint, opts = {}) {
 
 async function processShared(sh) {
   const rg = [sh.title, sh.text, sh.url].filter(Boolean).join(' ').match(/[?&]regalo=([\w-]+)/);   // un gasto de Mi Cuentario
+  const cfm = [sh.title, sh.text, sh.url].filter(Boolean).join(' ').match(/[?&]cf=([w-]+)/);   // gasto o pago de un grupo de Mi Cuentario
+  if (cfm) { try { return recibirCF(cfDec(cfm[1])); } catch { toast('No he entendido lo que me han mandado'); return; } }
   if (rg) { try { return regaloDesdeCuentas(cfDec(rg[1])); } catch { toast('No he entendido lo que me han mandado'); return; } }
   const am = [sh.title, sh.text, sh.url].filter(Boolean).join(' ').match(/amigo\.html\?c=([A-Za-z0-9]{6,12})/);
   if (am) { location.href = amigoUrl({ code: am[1].toUpperCase() }); return; }
@@ -5360,7 +5368,7 @@ async function saveOfflineCopy() {
   setTimeout(checkApkUpdate, 4000);
   if (localStorage.welcomed || db.items.size || db.getSession()) checkNews(); else localStorage.newsSeen = WEB_V;
   whenUnlocked(() => setTimeout(bdayParty, 1800));
-  handleCodeLink(); handleRegaloLink();
+  handleCodeLink(); handleRegaloLink(); handleCfLink();
   if (NATIVE) {
     try { await CAP.Plugins.ShareIn.addListener('shareReceived', handleNativeShare); }
     catch (e) { diag('ShareIn: ' + (e?.message || e)); }
@@ -5563,3 +5571,168 @@ document.addEventListener('click', async e => {
     try { await db.rpc('alexa_desenlazar', {}); localStorage.removeItem('mr-alexa-res'); closeSheet(); toast('Alexa desenlazada'); } catch (err) { toast(err.message, 3500); }
   }
 });
+
+// ---------- 💸 Pagos en los regalos a medias + 🎁 puente con Mi Cuentario (versión 113) ----------
+// Pagos: { kind:'gpay', groupId, from, to, amount, date, note, origen?, enCF? } (from/to = user_id o 'guest:…'); se ven en todo el grupo y cuentan en los saldos.
+// Puente: las dos apps llevan sus cuentas completas; esto solo evita escribir lo mismo dos veces. Nada se guarda sin revisarlo.
+//   · Regalo compartido comprado o pago → «Repartirlo también en Mi Cuentario» → https://micuentario.web.app/?mr=<datos>
+//   · Mi Cuentario manda https://miregalario.web.app/?cf=<datos> (gasto de un grupo con categoría Regalos, o un pago)
+// Datos: { v:1, id:'mr:…'|'mrp:…'|'cfg:…', t:'gasto'|'pago', g, gn, c, p, f, pag:{n, yo?}, partes:[{n, yo?, pc}], de:{n, yo?}, a:{n, yo?} }
+// origen = id de Mi Cuentario (vino de allí o se unió con «Sí, es este»); enCF = fecha en que se pasó allí.
+const payName = (gid, u) => u === db.userId() ? 'Yo' : (members(gid).find(m => m.user_id === u)?.name || 'otra persona');
+function paysSection(gid) {
+  const pays = db.list('gpay').filter(p => p.groupId === gid).sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+  const cfMark = p => p.origen ? '<span class="chip" title="Está también en Mi Cuentario">✔ Mi Cuentario</span>'
+    : `<button type="button" class="chip" data-paycf="${p.id}" title="Apuntarlo también en Mi Cuentario">📤${p.enCF ? '✔' : ''}</button>`;
+  return `<h2>💸 Pagos entre vosotros</h2><div class="card">
+    ${pays.map(p => `<div class="money-line" style="gap:8px"><span class="grow clickable" data-pay="${p.id}">${esc(payName(gid, p.from))} → ${esc(payName(gid, p.to))} <span class="muted small">· ${fmtDate(p.date)}${p.note ? ' · ' + esc(p.note) : ''}</span></span><b>${eur(num(p.amount))}</b>${cfMark(p)}</div>`).join('')
+      || '<p class="muted small" style="margin:0 0 6px">Cuando alguien pague su parte (un Bizum, en mano…), apúntalo aquí y las cuentas se ponen al día.</p>'}
+    <div class="btn-row"><button type="button" class="btn small secondary" id="newPay">＋ Apuntar un pago</button></div></div>`;
+}
+function bindPays(f, gid) {
+  f.querySelector('#newPay')?.addEventListener('click', () => payForm(gid));
+  f.querySelectorAll('[data-pay]').forEach(b => b.onclick = () => payForm(gid, db.items.get(b.dataset.pay)));
+  f.querySelectorAll('[data-paycf]').forEach(b => b.onclick = () => sendPayToCF(db.items.get(b.dataset.paycf)));
+}
+function payForm(gid, p = null, pre = {}) {
+  const ms = members(gid), me = db.userId(), bal = Object.fromEntries(ms.map(m => [m.user_id, groupBalance(gid, m.user_id)]));
+  // Por defecto: quien más debe paga a quien más le deben
+  const deb = ms.filter(m => bal[m.user_id] < -0.01).sort((a, b) => bal[a.user_id] - bal[b.user_id]), acr = ms.filter(m => bal[m.user_id] > 0.01).sort((a, b) => bal[b.user_id] - bal[a.user_id]);
+  const from0 = deb.find(m => m.user_id === me)?.user_id || deb[0]?.user_id || me, to0 = acr.find(m => m.user_id !== from0)?.user_id || ms.find(m => m.user_id !== from0)?.user_id || '';
+  const v = { from: from0, to: to0, amount: deb.length && acr.length ? Math.min(-bal[from0] || 0, bal[to0] || 0) : '', date: todayISO(), note: '', ...(p || {}), ...pre };
+  const opt = sel => ms.map(m => `<option value="${esc(m.user_id)}" ${m.user_id === sel ? 'selected' : ''}>${esc(m.user_id === me ? m.name + ' (yo)' : m.guest ? m.name + ' (sin app)' : m.name)}</option>`).join('');
+  openSheet({
+    title: p ? 'Cambiar pago' : '💸 Apuntar un pago',
+    body: `${pre.banner || ''}<p class="muted small" style="margin-top:0">Para apuntar que alguien ha pagado (todo o parte) lo que le tocaba en estos regalos a medias.</p>
+      <div class="two"><label class="field"><span>¿Quién pagó?</span><select name="from">${opt(v.from)}</select></label>
+      <label class="field"><span>¿A quién?</span><select name="to">${opt(v.to)}</select></label></div>
+      <div class="two"><label class="field"><span>¿Cuánto? (€)</span><input name="amount" inputmode="decimal" value="${v.amount ? String(Math.round(num(v.amount) * 100) / 100).replace('.', ',') : ''}" placeholder="0,00"></label>
+      <label class="field"><span>Fecha</span><input type="date" name="date" value="${esc(v.date || todayISO())}"></label></div>
+      <label class="field"><span>Nota (opcional)</span><input name="note" value="${esc(v.note || '')}" placeholder="Bizum, en mano…"></label>
+      ${p ? `<button type="button" class="btn danger" id="delPay" style="width:100%;margin-top:10px">Borrar pago</button>` : ''}`,
+    onOpen: f => f.querySelector('#delPay')?.addEventListener('click', async () => {
+      if (!confirm('¿Borrar este pago? Se borra para todo el grupo.')) return;
+      await db.remove(p.id); closeSheet(); toast('Pago borrado'); setTimeout(() => showGroup(gid), 250);
+    }),
+    onSave: async fd => {
+      const amount = Math.round(num(fd.get('amount')) * 100) / 100;
+      if (!(amount > 0)) throw new Error('Pon la cantidad.');
+      if (fd.get('from') === fd.get('to')) throw new Error('Quien paga y quien recibe tienen que ser distintos.');
+      await db.save({ ...(p ? db.items.get(p.id) : {}), kind: 'gpay', groupId: gid, from: fd.get('from'), to: fd.get('to'), amount, date: fd.get('date') || todayISO(),
+        note: (fd.get('note') || '').trim(), ...(pre.origen ? { origen: pre.origen } : {}) });
+      toast(p ? 'Pago cambiado' : 'Pago apuntado'); setTimeout(() => { render(); showGroup(gid); }, 250);
+    },
+  });
+}
+
+// ---- De Mi Regalario a Mi Cuentario ----
+function cfGiftButton(g) {
+  if (String(g.origen || '').startsWith('cfg:')) return '<p class="muted small" style="margin:10px 0 0">✔ Está también en Mi Cuentario.</p>';
+  return `<button type="button" class="btn secondary" id="toCF" style="width:100%;margin-top:10px">💸 Repartirlo también en Mi Cuentario${g.enCF ? ' ✔' : ''}</button>
+    ${g.enCF ? `<p class="muted small" style="margin:4px 0 0">Ya lo pasaste el ${fmtDate(g.enCF)}.</p>` : ''}`;
+}
+const cfNm = (gid, u) => { const me = db.userId(); return { n: u === me ? (members(gid).find(m => m.user_id === me)?.name || localStorage.myName || 'Yo') : (members(gid).find(m => m.user_id === u)?.name || '?'), ...(u === me ? { yo: 1 } : {}) }; };
+const cfGn = gid => [groupInfo[gid]?.person_name, groupInfo[gid]?.event_name].filter(Boolean).join(' · ');
+function openOtherApp(text, url) { if (NATIVE) return shareText(text); window.open(url, '_blank'); }
+async function sendGiftToCF(g) {
+  const gid = g.groupId, p = Math.round(num(g.price) * 100) / 100;
+  if (!(p > 0)) return toast('Pon antes el precio del regalo');
+  if (g.enCF && !confirm(`Ya lo pasaste a Mi Cuentario el ${fmtDate(g.enCF)}. ¿Pasarlo otra vez?`)) return;
+  const d = { v: 1, id: 'mr:' + g.id, t: 'gasto', g: gid, gn: cfGn(gid), c: (g.title || 'Regalo') + (forNames(g) ? ' (para ' + forNames(g) + ')' : ''), p, f: todayISO(),
+    pag: cfNm(gid, g.payer || db.userId()), partes: members(gid).map(m => ({ ...cfNm(gid, m.user_id), pc: Math.round(splitOf(g, m.user_id) * 10000) / 100 })) };
+  const raw = db.items.get(g.id); if (raw) await db.save({ ...raw, enCF: todayISO() });
+  const url = 'https://micuentario.web.app/?mr=' + cfEnc(d);
+  openOtherApp(`🎁 ${d.c} · ${eur(p)}\n💸 Repartirlo en Mi Cuentario: ${url}`, url);
+}
+async function sendPayToCF(x) {
+  if (!x) return;
+  if (x.enCF && !confirm(`Ya lo pasaste a Mi Cuentario el ${fmtDate(x.enCF)}. ¿Pasarlo otra vez?`)) return;
+  const gid = x.groupId, d = { v: 1, id: 'mrp:' + x.id, t: 'pago', g: gid, gn: cfGn(gid), c: x.note || ('Regalos de ' + (groupInfo[gid]?.person_name || '')), p: num(x.amount), f: x.date || todayISO(),
+    de: cfNm(gid, x.from), a: cfNm(gid, x.to) };
+  await db.save({ ...db.items.get(x.id), enCF: todayISO() });
+  closeSheet();
+  const url = 'https://micuentario.web.app/?mr=' + cfEnc(d);
+  openOtherApp(`💸 ${d.de.n} → ${d.a.n} · ${eur(d.p)}\nApuntarlo en Mi Cuentario: ${url}`, url);
+}
+
+// ---- De Mi Cuentario a Mi Regalario ----
+let cfPend = null;
+function handleCfLink() {
+  const r = new URLSearchParams(location.search).get('cf'); if (!r) return;
+  history.replaceState(history.state, '', location.pathname);
+  whenUnlocked(() => setTimeout(() => { try { recibirCF(cfDec(r)); } catch { toast('No he entendido el enlace'); } }, 600));
+}
+function recibirCF(d) {
+  if (!d || !d.t || !(num(d.p) > 0)) return toast('No he entendido lo que me han mandado');
+  const ya = [...db.list('gift'), ...db.list('gpay')].find(x => x.origen && x.origen === d.id);
+  if (ya && !confirm(`Esto ya está apuntado en Mi Regalario${ya.title ? ': «' + ya.title + '»' : ''}. ¿Apuntarlo otra vez?`)) return;
+  cfPend = { ...d, otraVez: !!ya };
+  const gs = Object.keys(groupInfo).filter(gid => glinkOf(gid) && members(gid).length > 1);
+  if (!gs.length) return toast('No tienes ningún regalo a medias con otras personas en Mi Regalario', 5000);
+  if (gs.length === 1) return cfSeguir(gs[0]);
+  openSheet({ title: '🛒 De Mi Cuentario', cancelLabel: 'Cancelar',
+    body: `<p class="card small" style="margin:0 0 12px"><b>${esc(d.c)}</b> · ${eur(num(d.p))}${d.gn ? ` <span class="muted">(${esc(d.gn)})</span>` : ''}</p>
+      <h2>¿De qué regalos a medias es?</h2>
+      ${gs.map(gid => `<button type="button" class="btn secondary" data-cfg="${gid}" style="width:100%;margin-bottom:8px;text-align:left">🤝 ${esc(cfGn(gid))}</button>`).join('')}`,
+    onOpen: f => f.querySelectorAll('[data-cfg]').forEach(b => b.onclick = () => { closeSheet(); setTimeout(() => cfSeguir(b.dataset.cfg), 200); }),
+  });
+}
+const cfMem = () => { try { return JSON.parse(localStorage.cfGente || '{}'); } catch { return {}; } };
+function cfGente(gid, d) {
+  const ms = members(gid), me = db.userId(), mem = cfMem()[gid] || {}, out = {}, falta = [];
+  for (const x of [d.pag, d.de, d.a, ...(d.partes || [])].filter(x => x?.n)) {
+    if (x.n in out || falta.includes(x.n)) continue;
+    if (x.yo) { out[x.n] = me; continue; }
+    const k = cfLimpio(x.n);
+    if (mem[k] && ms.some(m => m.user_id === mem[k])) { out[x.n] = mem[k]; continue; }
+    let c = ms.filter(m => cfLimpio(m.name) === k);
+    if (!c.length) c = ms.filter(m => { const w = cfLimpio(m.name); return w && (w.split(' ').includes(k) || k.split(' ').includes(w)); });
+    if (c.length === 1 && c[0].user_id !== me) out[x.n] = c[0].user_id; else falta.push(x.n);
+  }
+  return { out, falta };
+}
+function cfSeguir(gid) {
+  const d = cfPend; if (!d) return;
+  const { out, falta } = cfGente(gid, d), ms = members(gid);
+  if (falta.length) return openSheet({ title: '👭 ¿Quién es quién?', saveLabel: 'Seguir',
+    body: `<p class="muted small" style="margin-top:0">En Mi Cuentario se llaman así. Dime quién es cada uno en los regalos de ${esc(cfGn(gid))} (lo recordaré).</p>
+      ${falta.map((n, i) => `<label class="field"><span>${esc(n)}</span><select name="h${i}"><option value="">— No está en este grupo —</option>${ms.map(m => `<option value="${esc(m.user_id)}">${esc(m.user_id === db.userId() ? m.name + ' (yo)' : m.name)}</option>`).join('')}</select></label>`).join('')}
+      <p class="muted small">Si alguien no está, añádela antes como «sin app» en el grupo (🤝 → Quiénes participan).</p>`,
+    onSave: fd => {
+      const all = cfMem(), mem = (all[gid] ||= {});
+      falta.forEach((n, i) => { if (fd.get('h' + i)) mem[cfLimpio(n)] = fd.get('h' + i); });
+      localStorage.cfGente = JSON.stringify(all); setTimeout(() => cfSeguir(gid), 250);
+    } });
+  // ¿Ya lo tenía apuntado? Misma cantidad y misma persona que pagó (y en los pagos, fechas cercanas)
+  const p = num(d.p), dias = x => Math.abs(Date.parse(x || todayISO()) - Date.parse(d.f || todayISO())) / 86400000;
+  const cands = d.otraVez ? [] : d.t === 'gasto'
+    ? gifts().filter(g => g.groupId === gid && bought(g) && !g.origen && Math.abs(num(g.price) - p) < 0.01 && g.payer === out[d.pag?.n])
+    : db.list('gpay').filter(x => x.groupId === gid && !x.origen && Math.abs(num(x.amount) - p) < 0.01 && x.from === out[d.de?.n] && x.to === out[d.a?.n] && dias(x.date) <= 30);
+  if (cands.length) return openSheet({ title: '🤔 ¿Ya lo tenías apuntado?', cancelLabel: 'Cerrar',
+    body: `<p class="muted small" style="margin-top:0">De Mi Cuentario: <b>${esc(d.c)}</b> · ${eur(p)}. En ${esc(cfGn(gid))} hay:</p>
+      ${cands.map(x => `<div class="card row" style="gap:8px;align-items:center"><span class="grow">${x.kind === 'gpay' ? `💸 ${esc(payName(gid, x.from))} → ${esc(payName(gid, x.to))} · ${fmtDate(x.date)}` : `🎁 <b>${esc(x.title)}</b> · pagó ${esc(payName(gid, x.payer))}`} · ${eur(p)}</span>
+        <button type="button" class="btn small" data-cfu="${x.id}">Sí, es este</button></div>`).join('')}
+      <button type="button" class="btn secondary" id="cfOtro" style="width:100%">No, es otro: apuntarlo</button>`,
+    onOpen: f => {
+      f.querySelectorAll('[data-cfu]').forEach(b => b.onclick = async () => {
+        await db.save({ ...db.items.get(b.dataset.cfu), origen: d.id }); cfPend = null; closeSheet(); toast('✔ Unidos: ya no se apuntará dos veces');
+      });
+      f.querySelector('#cfOtro').onclick = () => { closeSheet(); setTimeout(() => cfForm(gid, out), 200); };
+    } });
+  cfForm(gid, out);
+}
+function cfForm(gid, out) {
+  const d = cfPend; cfPend = null; if (!d) return;
+  const banner = `<p class="card small" style="margin:0 0 12px">🛒 De Mi Cuentario${d.gn ? ' (' + esc(d.gn) + ')' : ''}: <b>${esc(d.c)}</b> · ${eur(num(d.p))}<br>
+    ${d.otraVez ? '⚠️ <b>Ya estaba apuntado</b>: si lo guardas, saldrá repetido. ' : ''}Revisa y pulsa Guardar.</p>`;
+  if (d.t === 'pago') return payForm(gid, null, { from: out[d.de?.n] || '', to: out[d.a?.n] || '', amount: num(d.p), date: d.f && d.f <= todayISO() ? d.f : todayISO(), note: d.c, origen: d.id, banner });
+  const l = glinkOf(gid), ms = members(gid);
+  // Reparto: lo de cada uno en %, solo entre los de este grupo (si es a partes iguales entre todos, sin reparto)
+  const pc = {}; for (const x of d.partes || []) if (out[x.n]) pc[out[x.n]] = (pc[out[x.n]] || 0) + num(x.pc);
+  const tot = sum(Object.values(pc)), split = tot > 0 ? Object.fromEntries(ms.map(m => [m.user_id, Math.round((pc[m.user_id] || 0) * 10000 / tot) / 100])) : null;
+  const iguales = split && Object.values(split).every(v => Math.abs(v - 100 / ms.length) < 0.6);
+  giftForm({}, { groupId: gid, personId: l?.personId || '', eventId: l?.eventId || '', title: String(d.c || '').slice(0, 90), price: num(d.p), status: 'casa',
+    payer: out[d.pag?.n] || db.userId(), ...(split && !iguales ? { split } : {}), origen: d.id,
+    notes: `Apuntado en Mi Cuentario${d.gn ? ' (grupo ' + d.gn + ')' : ''}${d.f ? ' el ' + fmtDate(d.f) : ''}.` });
+  sheet.querySelector('form')?.insertAdjacentHTML('afterbegin', banner);
+}
