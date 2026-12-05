@@ -265,7 +265,7 @@ function render() {
   const tab = { persona: 'personas', evento: 'eventos', lista: 'listas', amigo: 'eventos' }[ui.view] || ui.view;
   document.querySelectorAll('[data-nav]').forEach(b => b.classList.toggle('active', b.dataset.nav === tab));
   const v = $('#view');
-  if (ui.view === 'personas') v.innerHTML = movedCard() + noAccountCard() + (people().length ? tipCard('personas') : '') + viewPersonas();
+  if (ui.view === 'personas') v.innerHTML = movedCard() + noAccountCard() + alexaCard() + (people().length ? tipCard('personas') : '') + viewPersonas();
   else if (ui.view === 'persona') v.innerHTML = tipCard('persona') + viewPersona(p);
   else if (ui.view === 'eventos') { v.innerHTML = tipCard('eventos') + evTabs() + (localStorage.evTab === 'amigo' ? amigoSection() : viewEventos()); setTimeout(() => refreshAmigo(), 0); }
   else if (ui.view === 'amigo') { v.innerHTML = viewAmigo(ss); setTimeout(() => refreshAmigo(), 0); }
@@ -1225,8 +1225,9 @@ function newPasswordForm(fromEmail) {
 
 // 🎁 Novedades: se enseñan una vez al abrir cuando hay algo nuevo desde la última vez (localStorage.newsSeen).
 // Al cambiar la app con algo que se note, añadir una entrada arriba con el número de versión nuevo.
-const WEB_V = 111;
+const WEB_V = 112;
 const NEWS = [
+  [112, ['🗣 Alexa: apunta ideas de regalo hablando («Alexa, abre Mi Regalario» → «apunta un pañuelo para mi hermana») y pregúntale qué te falta por comprar, cuánto llevas gastado o cuál es el próximo cumpleaños. Se enlaza en ⚙️ Ajustes → 🗣 Alexa.']],
   [111, ['🛒 Con la app Mi Cuentario: mantén pulsado un regalo comprado o pedido → Compartir → Mi Cuentario, y se apunta como gasto (lo revisas y guardas). Y al revés: un gasto que te mandan desde Mi Cuentario se abre aquí como regalo nuevo.']],
   [109, ['📇 Al elegir varios contactos, cada uno sale con su foto (o sus iniciales), y si tienes a alguien repetido con distinto teléfono salen los dos para que elijas.']],
   [107, ['🔔 Notificaciones en el móvil Android aunque la app esté cerrada: cambios en las listas que sigues y en los regalos compartidos (juntos cada 10 minutos), avisos del amigo invisible y cumpleaños. Actualiza la app y actívalas en Ajustes → 🔔 Notificaciones.']],
@@ -3026,6 +3027,7 @@ function viewAjustes() {
   </div>
 
   ${pushCard()}
+  ${alexaAjustes()}
   <h2>🎂 Cumpleaños</h2>
   <div class="card">
     <label class="field" style="margin:0"><span>Avisarme de los cumpleaños (se ponen en la ficha de cada persona)</span>
@@ -5317,7 +5319,7 @@ document.addEventListener('change', e => {
   toast(+e.target.value ? 'Hecho: te avisaré con ese tiempo' : 'No te avisaré de los cumpleaños', 3000);
   checkBirthdays();
 });
-setInterval(() => { if (document.visibilityState === 'visible') db.syncNow().then(migrateToEvents).then(refreshGroups).then(refreshLists).then(syncAmigoEvents).then(() => refreshAmigo()).then(() => enrichWishes()).then(checkBirthdays); }, 60000);
+setInterval(() => { if (document.visibilityState === 'visible') db.syncNow().then(migrateToEvents).then(refreshGroups).then(refreshLists).then(syncAmigoEvents).then(() => refreshAmigo()).then(() => enrichWishes()).then(checkBirthdays).then(() => mirarAlexa()); }, 60000);
 
 // ---------- App Android sin internet ----------
 // Con internet, se guarda una copia de la web (y del «puente» con el móvil que la app añade a la página) en el almacén
@@ -5350,7 +5352,7 @@ async function saveOfflineCopy() {
   await handleAuthReturn();
   history.replaceState({ view: 'personas' }, '');
   render();
-  db.syncNow().then(migrateToEvents).then(refreshGroups).then(refreshLists).then(syncAmigoEvents).then(() => enrichWishes()).then(checkBirthdays).then(() => pushSetup().catch(() => {}));
+  db.syncNow().then(migrateToEvents).then(refreshGroups).then(refreshLists).then(syncAmigoEvents).then(() => enrichWishes()).then(checkBirthdays).then(() => pushSetup().catch(() => {})).then(() => mirarAlexa());
   setTimeout(saveOfflineCopy, 8000);
   // Primera vez: primeros pasos y, si no hay cuenta, la bienvenida para crearla
   if (!localStorage.introSeen && !localStorage.welcomed && !db.items.size && !location.search) whenUnlocked(() => setTimeout(() => { if (!sheet.open) introSheet(() => { if (!db.getSession() && !localStorage.welcomed) welcomeSheet(); }); }, 600));
@@ -5367,7 +5369,7 @@ async function saveOfflineCopy() {
 
 // ---------- 🛒 Con Mi Cuentario (versión 111): se pasan los regalos y los gastos compartiendo un texto ----------
 // Las dos apps son independientes. Mantener pulsado un regalo comprado o pedido → menú «Compartir» del móvil → Mi Cuentario
-// (le llega https://cuentasenfamilia.web.app/?gasto=<datos>). Al revés, Mi Cuentario manda https://miregalario.web.app/?regalo=<datos>.
+// (le llega https://micuentario.web.app/?gasto=<datos>). Al revés, Mi Cuentario manda https://miregalario.web.app/?regalo=<datos>.
 const cfEnc = o => btoa(unescape(encodeURIComponent(JSON.stringify(o)))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 const cfDec = s => JSON.parse(decodeURIComponent(escape(atob(s.replace(/-/g, '+').replace(/_/g, '/')))));
 const cfLimpio = s => (s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^\p{L}\p{N} ]/gu, '').replace(/\s+/g, ' ').trim().toLowerCase();
@@ -5383,7 +5385,7 @@ function shareGiftToCuentas(g) {
   const p = Math.round(myCost(g) * 100) / 100, para = forNames(g);
   const d = { id: 'mr:' + g.id, c: g.title || 'Regalo', p, f: todayISO(), para };
   shareText(`🎁 ${d.c}${para ? ' para ' + para : ''}${p ? ' · ' + eur(p) : ''}
-🛒 Apuntarlo como gasto en Mi Cuentario: https://cuentasenfamilia.web.app/?gasto=${cfEnc(d)}`);
+🛒 Apuntarlo como gasto en Mi Cuentario: https://micuentario.web.app/?gasto=${cfEnc(d)}`);
 }
 
 // Llega un gasto de Mi Cuentario → «Nuevo regalo» relleno (ya comprado: «En casa»); se elige para quién y se guarda
@@ -5416,3 +5418,148 @@ function handleRegaloLink() {
   document.addEventListener('click', e => { if (hecho) { hecho = false; e.stopPropagation(); e.preventDefault(); } }, true);
   document.addEventListener('contextmenu', e => { if (e.target.closest?.('[data-share]')) e.preventDefault(); });
 }
+
+// ---------- 🗣 Alexa (copiado de Mi Cuentario; alexa.sql + alexa-supabase.ts + alexa/modelo.json) ----------
+// Se enlaza en ⚙️ Ajustes con un código de 4 cifras. Lo que se dice a Alexa («apunta un pañuelo para mi hermana») llega a
+// alexa_frases y sale en Personas: «🗣 Desde Alexa… Revisar» → «Nuevo regalo» relleno (alexaEntender). Al guardarlo se quita.
+// Para las preguntas («¿qué me falta por comprar?») la app sube un resumen (alexa_resumen) SIN decir qué regalo es.
+let frasesAlexa = [];
+const nombreVoz = s => String(s || '').replace(/[^\p{L}\p{N} .'-]/gu, '').replace(/\s+/g, ' ').trim();   // sin emojis (Alexa los leería)
+async function mirarAlexa() {
+  if (!db.getSession()) return;
+  let l; try { l = await db.rpc('alexa_mias', {}) || []; } catch { return; }   // aún sin alexa.sql: no hace nada
+  const antes = frasesAlexa.map(x => x.id).join();
+  frasesAlexa = l;
+  try { await subirResumenAlexa(); } catch (e) { console.warn('alexa resumen', e); }
+  if (l.map(x => x.id).join() !== antes && ui.view === 'personas' && !sheet.open) render();
+}
+function resumenAlexa() {
+  const gs = gifts(), hoy = new Date(todayISO() + 'T12:00');
+  const ev = activeEvents().filter(e => (e.people || []).some(person)).slice(0, 8).map(e => {
+    const s = eventStats(e), pids = (e.people || []).filter(person);
+    const falta = pids.filter(pid => !gs.some(g => g.eventId === e.id && isFor(g, pid) && bought(g)))
+      .map(pid => ({ n: nombreVoz(person(pid).name), ...(gs.some(g => g.eventId === e.id && isFor(g, pid) && isIdea(g)) ? { i: 1 } : {}) }));
+    return { n: nombreVoz(e.name), f: e.date || '', d: e.date ? Math.round((new Date(e.date + 'T12:00') - hoy) / 864e5) : null,
+      sp: Math.round(s.spent * 100) / 100, b: s.budget || 0, bm: s.budgetMin || 0, falta };
+  });
+  const cu = people().map(p => ({ p, b: nextBday(p) })).filter(x => x.b).sort((a, b) => a.b.days - b.b.days)
+    .map(({ p, b }) => ({ n: nombreVoz(p.name), d: b.days, f: b.iso, ...(b.age ? { e: b.age } : {}) }));
+  return { ev, cu };
+}
+async function subirResumenAlexa() {
+  const r = JSON.stringify(resumenAlexa()), k = 'mr-alexa-res', u = db.userId(), ant = JSON.parse(localStorage.getItem(k) || '{}');
+  if (ant.u === u && ant.d === todayISO() && (ant.r === r || (ant.no && Date.now() - ant.no < 600000))) return;
+  const ok = await db.rpc('alexa_guardar_resumen', { datos: JSON.parse(r) });
+  localStorage.setItem(k, JSON.stringify(ok ? { u, r, d: todayISO() } : { u, no: Date.now(), d: todayISO() }));
+}
+async function alexaHecha(id) {
+  frasesAlexa = frasesAlexa.filter(x => String(x.id) !== String(id));
+  try { await db.rpc('alexa_hecha', { id: Number(id) }); } catch (e) { console.warn('alexa', e); }
+  if (!sheet.open) render();
+}
+const alexaCard = () => !frasesAlexa.length ? '' : `<div class="card" style="border:2px solid var(--gold);background:#fffbea"><b>🗣 Desde Alexa</b>
+  <div class="muted small" style="margin-bottom:6px">Revisa lo que le dijiste y guárdalo (o bórralo si no vale).</div>
+  ${frasesAlexa.map(x => `<div class="row" style="gap:8px;align-items:center;margin-top:6px"><div style="flex:1;min-width:0">«${esc(x.texto)}»<div class="muted small">${fmtDate(String(x.fecha).slice(0, 10))}</div></div>
+    <button type="button" class="btn small" data-alexa-rev="${x.id}">Revisar</button><button type="button" class="btn secondary small" data-alexa-del="${x.id}" title="Borrar">✕</button></div>`).join('')}</div>`;
+
+// Entender la frase: «unos auriculares de 40 euros para Katy para Navidad» → { title, personId, price, eventId }
+const ALEXA_NUMS = { un: 1, uno: 1, una: 1, dos: 2, tres: 3, cuatro: 4, cinco: 5, seis: 6, siete: 7, ocho: 8, nueve: 9, diez: 10, once: 11, doce: 12, trece: 13, catorce: 14,
+  quince: 15, dieciseis: 16, diecisiete: 17, dieciocho: 18, diecinueve: 19, veinte: 20, veintiuno: 21, veintiun: 21, veintidos: 22, veintitres: 23, veinticuatro: 24,
+  veinticinco: 25, veintiseis: 26, veintisiete: 27, veintiocho: 28, veintinueve: 29, treinta: 30, cuarenta: 40, cincuenta: 50, sesenta: 60, setenta: 70, ochenta: 80,
+  noventa: 90, cien: 100, ciento: 100, doscientos: 200, trescientos: 300, cuatrocientos: 400, quinientos: 500, seiscientos: 600, setecientos: 700, ochocientos: 800,
+  novecientos: 900, mil: 1000 };
+const plano = s => String(s || '').toLowerCase().replace(/[áàä]/g, 'a').replace(/[éèë]/g, 'e').replace(/[íìï]/g, 'i').replace(/[óòö]/g, 'o').replace(/[úùü]/g, 'u');   // misma longitud
+const palabrasNum = w => { let n = 0; for (const x of w.split(/\s+/)) { if (x === 'y') continue; if (x === 'mil') n = (n || 1) * 1000; else n += ALEXA_NUMS[x] || 0; } return n; };
+function alexaEntender(texto) {
+  let t = String(texto || '').trim().replace(/^(?:que|apunta(?:me)?|anota|una idea(?: de)?|idea(?: de)?|quiero regalar|regalar)\s+/i, '');
+  const out = { personId: '', eventId: '', price: null };
+  const quitar = (i, len) => { t = (t.slice(0, i) + ' ' + t.slice(i + len)).replace(/\s+/g, ' ').trim(); };
+  // Precio: «de 40 euros», «que cuesta cuarenta euros», «40€», «12 con 50 euros»
+  const W = Object.keys(ALEXA_NUMS).sort((a, b) => b.length - a.length).join('|');
+  const NUMRE = `(\\d+(?:[.,]\\d{1,2})?|(?:(?:${W})(?:\\s+(?:y\\s+)?(?:${W}))*))`;
+  const re = new RegExp(`(?:\\s|^)(?:(?:de|por|que cuesta|cuesta|que vale|vale|sobre|unos|a)\\s+)?${NUMRE}(?:\\s+con\\s+(\\d{1,2}|${W}))?\\s*(?:euros?|€|pavos)(?:\\s+con\\s+(\\d{1,2}|${W}))?(?=\\s|$|[.,])`, 'i');
+  const m = plano(t).match(re);
+  if (m) {
+    const v = x => /\d/.test(x) ? num(x) : palabrasNum(x);
+    const c = m[2] || m[3];
+    out.price = Math.round((v(m[1]) + (c ? v(c) / 100 : 0)) * 100) / 100 || null;
+    quitar(m.index, m[0].length);
+  }
+  // Para quién: el nombre de una persona (gana el más largo); se quita «para Katy»
+  const ps = people().map(p => ({ p, n: plano(nombreVoz(p.name)) })).filter(x => x.n);
+  let best = null;
+  for (const x of ps) {
+    const cands = [x.n, ...(x.n.split(' ').length > 1 && x.n.split(' ')[0].length > 2 && ps.filter(y => y.n.split(' ')[0] === x.n.split(' ')[0]).length === 1 ? [x.n.split(' ')[0]] : [])];
+    for (const c of cands) {
+      const r = new RegExp(`(?:^|\\s)((?:para|a|de)\\s+(?:mi\\s+|la\\s+|el\\s+)?)?${c.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?=\\s|$|[.,])`).exec(plano(t));
+      if (r && (!best || c.length > best.len)) best = { id: x.p.id, i: r.index, len: r[0].length, c: c.length };
+    }
+  }
+  if (best) { out.personId = best.id; quitar(best.i, best.len); }
+  // Evento: su nombre («para Navidad», «para los Reyes») o «para su cumpleaños» (el de esa persona)
+  const evs = activeEvents().map(e => ({ e, n: plano(nombreVoz(e.name)) })).filter(x => x.n).sort((a, b) => b.n.length - a.n.length);
+  for (const x of evs) {
+    const r = new RegExp(`(?:^|\\s)(?:(?:para|en|por)\\s+(?:el\\s+|la\\s+|los\\s+|las\\s+)?)?${x.n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?=\\s|$|[.,])`).exec(plano(t));
+    if (r) { out.eventId = x.e.id; quitar(r.index, r[0].length); break; }
+  }
+  if (!out.eventId) {
+    const r = /(?:^|\s)(?:para|por|en)\s+(?:su|el)\s+(?:cumplea[nñ]os|cumple)(?=\s|$|[.,])/.exec(plano(t));
+    if (r) {
+      const e = activeEvents().find(e => e.date && (out.personId ? inEvent(e, out.personId) : true) && (e.bdayOf ? (!out.personId || e.bdayOf === out.personId) : /cumple/i.test(e.name || '') || e.icon === '🎂'));
+      if (e) { out.eventId = e.id; quitar(r.index, r[0].length); }
+    }
+  }
+  let title = t.replace(/(?:^|\s)(?:para|de|por|y|a)\s*$/i, '').replace(/^(?:un|una|unos|unas)\s+/i, '').trim();
+  out.title = (title.charAt(0).toUpperCase() + title.slice(1)).slice(0, 90);
+  return out;
+}
+function alexaRevisar(id) {
+  const x = frasesAlexa.find(y => String(y.id) === String(id)); if (!x) return;
+  const r = alexaEntender(x.texto), dia = String(x.fecha).slice(0, 10);
+  giftForm({}, { personId: r.personId, title: r.title, price: r.price, ...(r.eventId ? { eventId: r.eventId } : {}), status: 'idea',
+    notes: `Dicho a Alexa el ${fmtDate(dia)}: «${x.texto}»` }, { onSaved: () => alexaHecha(x.id) });
+  sheet.querySelector('form')?.insertAdjacentHTML('afterbegin', `<p class="card small" style="margin:0 0 12px">🗣 Le dijiste a Alexa: <b>«${esc(x.texto)}»</b><br>
+    ${r.personId ? '' : '<b>Elige para quién es</b> y, si quieres, el evento. '}Revisa y pulsa Guardar.</p>`);
+}
+
+// ⚙️ Ajustes → 🗣 Alexa
+const alexaAjustes = () => `<h2>🗣 Alexa</h2>
+  <div class="card">${!db.getSession() ? '<p class="muted small" style="margin:0">Para usar Alexa hay que entrar con tu cuenta.</p>'
+    : `<p class="small" style="margin:0 0 8px">Apunta ideas de regalo hablando con Alexa y pregúntale qué te falta por comprar.</p>
+      <div class="btn-row" style="margin:0"><button type="button" class="btn" data-alexa-link>🗣 Alexa</button></div>`}</div>`;
+const FRASES_ALEXA = `<p class="small">✍️ Para apuntar, en dos pasos: <b>«Alexa, abre Mi Regalario»</b> y, cuando te conteste, <b>«Apunta un pañuelo para mi hermana»</b> (o «apunta unos auriculares de 40 euros para Katy para Navidad»). Te sale en <b>Personas</b> para revisarlo antes de guardarlo.</p>
+  <p class="small">❓ Para preguntar: <b>«Alexa, abre Mi Regalario»</b> y luego <b>«¿Qué me falta por comprar?»</b>, «¿Cuánto llevo gastado en Navidad?», «¿Cuál es el próximo cumpleaños?» o «¿Cuándo es el cumpleaños de Katy?». Nunca dice qué regalo es (lo oye quien esté cerca).</p>`;
+async function alexaVentana(nuevo = false) {
+  openSheet({ title: '🗣 Alexa', body: '<p class="muted" style="text-align:center">Un momento…</p>', cancelLabel: 'Cerrar' });
+  let n = 0; try { n = await db.rpc('alexa_estado', {}); } catch (e) { $('#sheetForm').innerHTML = `<p>⚠️ Alexa todavía no está preparada en el servidor (${esc(e.message)}).</p>`; return; }
+  if (!nombreVoz(localStorage.myName)) { const m = prompt('¿Cómo te llamas? (Alexa te llamará así)', ''); if (nombreVoz(m)) localStorage.myName = m.trim(); }
+  const nombre = nombreVoz(localStorage.myName) || 'Yo';
+  if (n && !nuevo) {
+    $('#sheetForm').innerHTML = `<p class="card small" style="margin:0 0 12px">✔ Ya tienes Alexa enlazada${n > 1 ? ` (en ${n} sitios)` : ''}.</p>${FRASES_ALEXA}
+      <p class="small">👨‍👩‍👧 Si usáis la misma Alexa varias personas, di <b>«soy ${esc(nombre)} y…»</b> (o Alexa te lo preguntará).</p>
+      <div class="btn-row"><button type="button" class="btn secondary" data-alexa-new>🔄 Volver a enlazar</button><button type="button" class="btn danger" data-alexa-off>Dejar de usar Alexa</button></div>`;
+    return;
+  }
+  let cod; try { cod = await db.rpc('alexa_codigo', { nombre }); } catch (e) { $('#sheetForm').innerHTML = `<p>⚠️ No he podido sacar el código: ${esc(e.message)}</p>`; return; }
+  localStorage.removeItem('mr-alexa-res');   // en cuanto se enlace, la próxima sincronización sube el resumen
+  $('#sheetForm').innerHTML = `${n ? '<p class="card small" style="margin:0 0 12px">✔ Ya tienes Alexa enlazada. Usa este código solo para enlazar otra (otra casa u otro Amazon) o si ha dejado de funcionar.</p>' : ''}
+    <p style="text-align:center;margin:0">Tu código (vale 10 minutos):</p>
+    <div style="font-size:2.2rem;font-weight:700;letter-spacing:10px;text-align:center;margin:6px 0 12px">${esc(String(cod))}</div>
+    <ol class="small" style="padding-left:20px"><li>Di: <b>«Alexa, abre Mi Regalario»</b>.</li><li>Cuando te conteste, di: <b>«Mi código es ${esc(String(cod))}»</b>.</li><li>¡Listo!</li></ol>
+    ${FRASES_ALEXA}
+    <p class="small">👨‍👩‍👧 ¿Usáis la misma Alexa varias personas? Cada una enlaza su cuenta con su código. Al hablar, di <b>«soy ${esc(nombre)} y…»</b> (o Alexa te lo preguntará). Si Alexa reconoce tu voz, la próxima vez lo sabrá sola.</p>
+    <p class="muted small">Si Alexa dice que no conoce Mi Regalario, acepta antes la invitación de Amazon que te llegó por correo.</p>
+    ${n ? '<div class="btn-row"><button type="button" class="btn danger" data-alexa-off>Dejar de usar Alexa</button></div>' : ''}`;
+}
+document.addEventListener('click', async e => {
+  const t = e.target.closest?.('[data-alexa-rev],[data-alexa-del],[data-alexa-link],[data-alexa-new],[data-alexa-off]'); if (!t) return;
+  e.preventDefault();
+  if (t.dataset.alexaRev) alexaRevisar(t.dataset.alexaRev);
+  else if (t.dataset.alexaDel) { if (confirm('¿Borrar esto que dijiste a Alexa sin apuntarlo?')) alexaHecha(t.dataset.alexaDel); }
+  else if (t.hasAttribute('data-alexa-link')) alexaVentana();
+  else if (t.hasAttribute('data-alexa-new')) alexaVentana(true);
+  else if (t.hasAttribute('data-alexa-off')) {
+    if (!confirm('¿Dejar de usar Alexa? Tendrás que enlazarla otra vez con un código si quieres volver a usarla.')) return;
+    try { await db.rpc('alexa_desenlazar', {}); localStorage.removeItem('mr-alexa-res'); closeSheet(); toast('Alexa desenlazada'); } catch (err) { toast(err.message, 3500); }
+  }
+});
