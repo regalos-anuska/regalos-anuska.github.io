@@ -513,7 +513,8 @@ function viewPersonas() {
     return `<div class="card row clickable${cumpleHoy ? ' bday-today' : ''}" data-act="open-person" data-id="${p.id}" data-name="${esc(normText(p.name))}" ${q && !normText(p.name).includes(q) ? 'hidden' : ''}>
       ${avatar(p)}
       <div class="grow">
-        <div class="title">${esc(p.name)}${cumpleHoy ? ` <span class="chip bday-chip">🎉 ¡Hoy cumple${nb.age ? ' ' + nb.age : ''}!</span>` : bdayTxt(p) ? ` <span class="chip" style="font-size:.72rem;padding:1px 7px;vertical-align:middle">🎂 ${bdayTxt(p)}</span>` : ''}</div>
+        <div class="title">${esc(p.name)}${!cumpleHoy && bdayTxt(p) ? ` <span class="chip" style="font-size:.72rem;padding:1px 7px;vertical-align:middle">🎂 ${bdayTxt(p)}</span>` : ''}</div>
+        ${cumpleHoy ? `<div><span class="chip bday-chip">🎉 ¡Hoy cumple${nb.age ? ' ' + nb.age : ''}!</span></div>` : ''}
         <div class="muted small">${gs.length} regalo${gs.length === 1 ? '' : 's'}${evs.length ? ' · ' + evs.map(e => `${e.icon || '📅'}${gs.filter(g => g.eventId === e.id).length}`).join(' ') : ''}${pend ? ` · ${pend} sin envolver` : ''}</div>
         <div class="muted small">${eur(spent)}${budget ? ` de ${bTxt(st.budgetMin, budget)}` : ''}${family ? ` · 💶 ${eur(family)} de la familia${st.famLeft ? ` (te quedan ${eur(st.famLeft)})` : ''}` : ''}${ideas ? ` · 💡 ${eur(ideas)} en ideas` : ''}${(() => { const k = wishesOf(p.id).filter(w => w.status === 'pending').length; return k ? ` · 🕵️ ${k} pista${k === 1 ? '' : 's'} por revisar` : ''; })()}</div>
         ${budgetBar(spent, budget, ideas)}
