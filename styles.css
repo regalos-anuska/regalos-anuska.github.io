@@ -287,3 +287,10 @@ dialog.bday-party::backdrop { background: rgba(20, 35, 28, .55); }
 /* Foto o iniciales en la lista de contactos (versión 109) */
 .cc-av { width: 34px; height: 34px; border-radius: 50%; object-fit: cover; vertical-align: middle; display: inline-flex; align-items: center; justify-content: center; color: #fff; font-size: .8rem; font-weight: 700; margin-right: 4px; }
 [data-share] { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+
+/* 🎉 Persona que cumple años hoy (versión 115): confeti de fondo en su tarjeta todo el día */
+.card.bday-today { border: 2px solid #f2b01e; background-color: #fffaf0; position: relative; isolation: isolate; }
+.card.bday-today::before { content: ''; position: absolute; inset: 0; border-radius: inherit; z-index: -1; pointer-events: none; opacity: .4;
+  background-image: radial-gradient(circle, #e0435a 2.5px, transparent 3px), radial-gradient(circle, #4aa3df 2.5px, transparent 3px), radial-gradient(circle, #f2b01e 3px, transparent 3.5px), radial-gradient(circle, #a35bd6 2px, transparent 2.5px), radial-gradient(circle, #2f6b52 2px, transparent 2.5px);
+  background-size: 46px 38px, 58px 50px, 70px 44px, 40px 56px, 64px 62px; background-position: 4px 6px, 30px 22px, 12px 30px, 50px 10px, 20px 44px; }
+.bday-chip { font-size: .75rem; padding: 1px 8px; vertical-align: middle; background: #e0435a; color: #fff; border-color: #e0435a; font-weight: 700; }

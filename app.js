@@ -509,10 +509,11 @@ function viewPersonas() {
     const { gs, spent, ideas, family, budget } = st;
     const evs = act.filter(e => inEvent(e, p.id));
     const pend = gs.filter(g => g.status !== 'envuelto' && g.status !== 'entregado').length;
-    return `<div class="card row clickable" data-act="open-person" data-id="${p.id}" data-name="${esc(normText(p.name))}" ${q && !normText(p.name).includes(q) ? 'hidden' : ''}>
+    const nb = nextBday(p), cumpleHoy = nb?.days === 0;   // 🎉 Todo el día de su cumpleaños, con confeti (versión 115)
+    return `<div class="card row clickable${cumpleHoy ? ' bday-today' : ''}" data-act="open-person" data-id="${p.id}" data-name="${esc(normText(p.name))}" ${q && !normText(p.name).includes(q) ? 'hidden' : ''}>
       ${avatar(p)}
       <div class="grow">
-        <div class="title">${esc(p.name)}${bdayTxt(p) ? ` <span class="chip" style="font-size:.72rem;padding:1px 7px;vertical-align:middle">🎂 ${bdayTxt(p)}</span>` : ''}</div>
+        <div class="title">${esc(p.name)}${cumpleHoy ? ` <span class="chip bday-chip">🎉 ¡Hoy cumple${nb.age ? ' ' + nb.age : ''}!</span>` : bdayTxt(p) ? ` <span class="chip" style="font-size:.72rem;padding:1px 7px;vertical-align:middle">🎂 ${bdayTxt(p)}</span>` : ''}</div>
         <div class="muted small">${gs.length} regalo${gs.length === 1 ? '' : 's'}${evs.length ? ' · ' + evs.map(e => `${e.icon || '📅'}${gs.filter(g => g.eventId === e.id).length}`).join(' ') : ''}${pend ? ` · ${pend} sin envolver` : ''}</div>
         <div class="muted small">${eur(spent)}${budget ? ` de ${bTxt(st.budgetMin, budget)}` : ''}${family ? ` · 💶 ${eur(family)} de la familia${st.famLeft ? ` (te quedan ${eur(st.famLeft)})` : ''}` : ''}${ideas ? ` · 💡 ${eur(ideas)} en ideas` : ''}${(() => { const k = wishesOf(p.id).filter(w => w.status === 'pending').length; return k ? ` · 🕵️ ${k} pista${k === 1 ? '' : 's'} por revisar` : ''; })()}</div>
         ${budgetBar(spent, budget, ideas)}
@@ -1230,8 +1231,9 @@ function newPasswordForm(fromEmail) {
 
 // 🎁 Novedades: se enseñan una vez al abrir cuando hay algo nuevo desde la última vez (localStorage.newsSeen).
 // Al cambiar la app con algo que se note, añadir una entrada arriba con el número de versión nuevo.
-const WEB_V = 114;
+const WEB_V = 115;
 const NEWS = [
+  [115, ['🎉 El día del cumpleaños de alguien, en Personas sale resaltado con confeti todo el día, para acordarte a simple vista.']],
   [114, ['🤝 Regalos compartidos: al salir de un grupo creado por ti, ya desaparece de la lista. Y dentro del grupo se puede cambiar con qué persona y evento de tu lista se ve («Cambiar»).']],
   [113, ['💸 Regalos a medias: ahora se puede apuntar cuándo alguien paga su parte (un Bizum, en mano…) y las cuentas se ponen al día.', '🛒 Con Mi Cuentario: en un regalo compartido, «Repartirlo también en Mi Cuentario» lo apunta en vuestro grupo de gastos sin escribirlo dos veces (y al revés). Si ya lo tenías apuntado en las dos, te pregunta «¿Es este?» y los une.']],
   [112, ['🗣 Alexa: apunta ideas de regalo hablando («Alexa, abre Mi Regalario» → «apunta un pañuelo para mi hermana») y pregúntale qué te falta por comprar, cuánto llevas gastado o cuál es el próximo cumpleaños. Se enlaza en ⚙️ Ajustes → 🗣 Alexa.']],
