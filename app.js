@@ -1180,8 +1180,8 @@ const DL = `${location.origin}/descargas/`;
 // El .apk se descarga de GitHub: el plan gratis de Firebase no deja alojar archivos «ejecutables»
 const APK_URL = 'https://regalos-anuska.github.io/descargas/Regalos.apk';
 // Fecha de la guía: va en su enlace para que los móviles no enseñen una copia antigua. Cambiarla al rehacer la guía.
-const GUIDE = DL + 'guia.pdf?v=20261201d';
-const GUIDE_SHORT = DL + 'guia-corta.pdf?v=20261201d';   // guía de una hoja (versión 90)
+const GUIDE = DL + 'guia.pdf?v=20261207a';
+const GUIDE_SHORT = DL + 'guia-corta.pdf?v=20261207a';   // guía de una hoja (versión 90)
 async function openExternal(url) {
   if (!NATIVE) return window.open(url, '_blank');
   try { await nativeCall('ShareIn', 'openExternal', { url }); }
