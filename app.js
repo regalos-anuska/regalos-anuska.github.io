@@ -1197,6 +1197,7 @@ async function handleAuthReturn() {
   if (!/(^|&)(access_token|error)=/.test(h)) return;
   const q = new URLSearchParams(h);
   history.replaceState(history.state, '', location.pathname);
+  if (/^gmail/.test(q.get('state') || '')) return gmailVuelta(q);   // permiso de Gmail (📧 Buscar pedidos), no es entrar
   if (q.get('error')) return toast('No se ha podido entrar: ' + (q.get('error_description') || q.get('error')), 7000);
   try { await db.loginWithTokens({ access_token: q.get('access_token'), refresh_token: q.get('refresh_token'), expires_in: q.get('expires_in') }); }
   catch (e) { return toast(e.message, 6000); }
@@ -3039,6 +3040,7 @@ function viewAjustes() {
 
   ${pushCard()}
   ${alexaAjustes()}
+  ${gmailAjustes()}
   <h2>🎂 Cumpleaños</h2>
   <div class="card">
     <label class="field" style="margin:0"><span>Avisarme de los cumpleaños (se ponen en la ficha de cada persona)</span>
@@ -5964,3 +5966,68 @@ async function importarPedido(file) {
   };
   sig(0);
 }
+
+// ---------- 📧 Pedidos del correo (Gmail) · FASE DE PRUEBA ----------
+// Permiso de solo lectura de Gmail con Google (no con Supabase): el permiso dura 1 hora y solo se usa en este aparato;
+// los correos no se guardan en ningún servidor. Vuelve por gmail.html (en el móvil, por regalos://auth como «Entrar con Google»).
+const GMAIL_CLIENT = '810847561891-r82ab92ibo5mmf3jt3otqntq1jppfhsn.apps.googleusercontent.com';   // «ID de cliente» OAuth (aplicación web) de Google Cloud. Es público (no es un secreto).
+const gmailAjustes = () => `<h2>📧 Pedidos del correo</h2>
+  <div class="card"><p class="small" style="margin:0 0 8px">Busca en tu Gmail los correos de compras para repartir lo que has pedido como regalos. <span class="muted">(En pruebas)</span></p>
+    <div class="btn-row" style="margin:0"><button type="button" class="btn" data-gmail>📧 Buscar pedidos en Gmail</button></div></div>`;
+const gmailTok = () => { try { const t = JSON.parse(localStorage.gmailTok || 'null'); return t && t.exp > Date.now() + 60000 ? t.t : null; } catch { return null; } };
+function gmailConectar() {
+  if (!GMAIL_CLIENT) return toast('Todavía falta terminar de prepararlo en Google', 4000);
+  if (gmailTok()) return gmailPrueba();
+  openExternal('https://accounts.google.com/o/oauth2/v2/auth?' + new URLSearchParams({
+    client_id: GMAIL_CLIENT, redirect_uri: 'https://miregalario.web.app/gmail.html', response_type: 'token',
+    scope: 'https://www.googleapis.com/auth/gmail.readonly', prompt: 'select_account', state: NATIVE ? 'gmail-apk' : 'gmail' }));
+}
+function gmailVuelta(q) {
+  if (q.get('error') || !q.get('access_token')) return toast(q.get('error') === 'access_denied' ? 'No has dado permiso para leer Gmail' : 'No se ha podido conectar con Gmail: ' + (q.get('error') || '?'), 6000);
+  localStorage.gmailTok = JSON.stringify({ t: q.get('access_token'), exp: Date.now() + (+q.get('expires_in') || 3600) * 1000 });
+  whenUnlocked(() => setTimeout(gmailPrueba, 500));
+}
+async function gmailApi(path) {
+  const r = await fetch('https://gmail.googleapis.com/gmail/v1/users/me/' + path, { headers: { Authorization: 'Bearer ' + gmailTok() } });
+  const j = await r.json().catch(() => ({}));
+  if (r.status === 401) { localStorage.removeItem('gmailTok'); throw new Error('El permiso ha caducado: vuelve a pulsar el botón.'); }
+  if (!r.ok) throw new Error(j.error?.message || 'Error ' + r.status);
+  return j;
+}
+async function gmailBuscar(q, max = 300) {
+  const ids = []; let pt = '';
+  do {
+    const j = await gmailApi('messages?' + new URLSearchParams({ q, maxResults: 100, ...(pt ? { pageToken: pt } : {}) }));
+    ids.push(...(j.messages || []).map(m => m.id)); pt = j.nextPageToken;
+  } while (pt && ids.length < max);
+  return ids;
+}
+// Prueba: cuántos correos hay en «Compras» (y por el asunto) y de quién son
+async function gmailPrueba() {
+  if (!gmailTok()) return gmailConectar();
+  toast('Buscando en tu Gmail…', 4000);
+  try {
+    const [compras, asunto] = await Promise.all([gmailBuscar('category:purchases newer_than:60d'),
+      gmailBuscar('subject:(pedido OR compra OR order OR confirmación OR comprado OR recibo OR envío) newer_than:60d')]);
+    const remit = {}, base = compras.length ? compras : asunto;
+    for (let i = 0; i < Math.min(base.length, 80); i += 10) {
+      await Promise.all(base.slice(i, i + 10).map(async id => {
+        const m = await gmailApi(`messages/${id}?format=metadata&metadataHeaders=From`);
+        const f = m.payload?.headers?.find(x => x.name === 'From')?.value || '?';
+        const n = f.replace(/<[^>]*>/, '').replace(/"/g, '').trim() || f;
+        remit[n] = (remit[n] || 0) + 1;
+      }));
+    }
+    const lista = Object.entries(remit).sort((a, b) => b[1] - a[1]);
+    diag(`Gmail prueba: compras ${compras.length}, asunto ${asunto.length}`);
+    openSheet({
+      title: '📧 Prueba de Gmail', cancelLabel: 'Cerrar',
+      body: `<p>✅ Conectado con tu Gmail.</p>
+        <div class="card small">En <b>Compras</b> (últimos 2 meses): <b>${compras.length}</b> correos.<br>Buscando por el asunto (pedido, compra, envío…): <b>${asunto.length}</b> correos.</div>
+        ${lista.length ? `<p class="small" style="margin:12px 2px 6px"><b>De quién son</b>${base.length > 80 ? ' (de los 80 más recientes)' : ''}${compras.length ? '' : ' (por el asunto, porque en Compras no ha salido nada)'}:</p>
+        <div class="card small">${lista.map(([n, c]) => `${esc(n)}: <b>${c}</b>`).join('<br>')}</div>` : ''}
+        <p class="muted small">De momento solo es una prueba: todavía no reparte los artículos. Nada de tu correo sale de este aparato.</p>`,
+    });
+  } catch (e) { toast('Gmail: ' + e.message, 6000); }
+}
+document.addEventListener('click', e => { if (e.target.closest?.('[data-gmail]')) gmailConectar(); });
