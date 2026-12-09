@@ -1233,8 +1233,9 @@ function newPasswordForm(fromEmail) {
 
 // 🎁 Novedades: se enseñan una vez al abrir cuando hay algo nuevo desde la última vez (localStorage.newsSeen).
 // Al cambiar la app con algo que se note, añadir una entrada arriba con el número de versión nuevo.
-const WEB_V = 116;
+const WEB_V = 117;
 const NEWS = [
+  [117, ['📧 Pedidos desde Gmail: en ⚙️ Ajustes → «📧 Buscar pedidos en Gmail», la app mira tus correos de compras de los últimos 2 meses (Shein, Vinted, Wallapop y otras) y te enseña lo que has pedido para repartirlo como regalos, uno a uno. Lo que no es de tiendas lo puedes ocultar con «🙈 No enseñar más». Tu correo no sale del móvil.']],
   [116, ['📥 Pedidos de Shein: guarda el correo de confirmación como PDF (Gmail → ⋮ → Imprimir → Guardar como PDF) y compártelo con Mi Regalario. Te enseña los artículos uno a uno, con su foto y su precio, y eliges para quién es cada uno o si no es regalo. Si ya lo tenías como idea, pista o en la lista de deseos de alguien, te lo propone para unirlo en vez de crear otro. Necesita la app nueva (3.1).']],
   [115, ['🎉 El día del cumpleaños de alguien, en Personas sale resaltado con confeti todo el día, para acordarte a simple vista.']],
   [114, ['🤝 Regalos compartidos: al salir de un grupo creado por ti, ya desaparece de la lista. Y dentro del grupo se puede cambiar con qué persona y evento de tu lista se ve («Cambiar»).']],
@@ -5903,28 +5904,17 @@ function pedUnir(k, a, extra, onSaved) {
     shop: w.shop || extra.shop, shopLoc: w.shopLoc || null, notes: nota(w.note), fromWish: { listId: w.listId, wishId: w.id } }, { onSaved });
 }
 
-async function importarPedido(file) {
-  toast('Leyendo el pedido…', 2500);
-  let arts, tienda = 'Shein', numPed = '', fecha = '';
-  try {
-    const { pdf, lineas, fotos } = await leerPdf(file);
-    const todo = lineas.map(l => l.t).join('\n');
-    tienda = /SHEIN/i.test(todo) ? 'Shein' : /temu/i.test(todo) ? 'Temu' : /aliexpress/i.test(todo) ? 'AliExpress' : /amazon/i.test(todo) ? 'Amazon' : '';
-    numPed = (todo.match(/N[úu]mero de Pedido:?\s*\n?\s*([A-Z0-9]{8,})/i) || [])[1] || '';
-    fecha = (todo.match(/Fecha de Pago:?\s*\n?\s*([^\n]+)/i) || [])[1]?.trim() || '';
-    arts = articulosPedido(lineas);
-    if (arts.length) await fotosPedido(pdf, arts, fotos);
-  } catch (e) { diag('Pedido PDF: ' + (e?.message || e)); return toast(e?.message?.includes('lector') ? e.message : 'No he podido leer ese PDF', 5000); }
-  if (!arts.length) return toast('No he encontrado artículos en ese PDF. De momento sé leer los pedidos de Shein (el correo de «Confirmación de su pedido» guardado como PDF).', 7000);
+async function repartirPedido(arts, info = {}) {
+  const { tienda = '', numPed = '', fecha = '' } = info;
   const vistos = JSON.parse(localStorage.pedidosVistos || '{}');
   const res = { regalos: 0, fuera: 0 };
   const sig = i => {
-    if (i >= arts.length) return toast(`Pedido terminado: ${res.regalos} regalo${res.regalos === 1 ? '' : 's'} guardado${res.regalos === 1 ? '' : 's'}${res.fuera ? `, ${res.fuera} sin guardar` : ''}`, 4000);
-    const a = arts[i], clave = (numPed || tienda) + ':' + a.sku, ya = vistos[clave];
+    if (i >= arts.length) return info.alTerminar ? info.alTerminar(res) : toast(`Pedido terminado: ${res.regalos} regalo${res.regalos === 1 ? '' : 's'} guardado${res.regalos === 1 ? '' : 's'}${res.fuera ? `, ${res.fuera} sin guardar` : ''}`, 4000);
+    const a = arts[i], clave = a.clave || (numPed || tienda) + ':' + a.sku, ya = vistos[clave];
     const cands = pedCandidatos(a), top = cands.filter(k => k.score >= 0.5).sort((x, y) => y.score - x.score).slice(0, 3);
     const marcar = () => { vistos[clave] = todayISO(); localStorage.pedidosVistos = JSON.stringify(vistos); };
     openSheet({
-      title: `📦 ${tienda || 'Pedido'} · ${i + 1} de ${arts.length}`, cancelLabel: 'Terminar',
+      title: `${info.cabecera || '📦 ' + (tienda || 'Pedido')} · ${i + 1} de ${arts.length}`, cancelLabel: 'Terminar',
       body: `${a.foto ? `<img class="big-img" src="${a.foto}" alt="" style="max-height:260px;object-fit:contain;margin-bottom:8px">` : ''}
         <div class="card"><b>${esc(a.titulo)}</b>${a.talla ? `<div class="muted small">${esc(a.talla)}</div>` : ''}
           <div style="margin-top:4px">${a.precio != null ? eur(a.precio) : 'Sin precio'}${a.cant > 1 ? ` · ${a.cant} unidades` : ''}</div></div>
@@ -5933,16 +5923,18 @@ async function importarPedido(file) {
         ${cands.length ? `<div class="btn-row"><button type="button" class="btn secondary small" id="pdBuscar">🔎 Buscar entre mis ideas, pistas y listas</button></div>` : ''}
         <p class="muted small" style="margin-top:10px">${top.length ? 'Si no es ninguno:' : '¿Es un regalo? Si lo es, elige para quién y para qué evento en el siguiente paso.'}</p>
         <div class="btn-row"><button type="button" class="btn${top.length ? ' secondary' : ''}" id="pdSi">🎁 Es un regalo nuevo</button></div>
-        <div class="btn-row"><button type="button" class="btn secondary" id="pdNo">🗑 No es regalo (siguiente)</button></div>`,
+        <div class="btn-row"><button type="button" class="btn secondary" id="pdNo">🗑 No es regalo (siguiente)</button></div>${info.extraHtml || ''}`,
       onOpen: form => {
         const extra = { title: a.titulo.slice(0, 90), shop: tienda, photo: a.foto || null,
           notes: [a.talla && 'Talla/color: ' + a.talla, a.cant > 1 && `${a.cant} unidades (el precio es de cada una)`,
             `Pedido${tienda ? ' de ' + tienda : ''}${fecha ? ' del ' + fecha : ''}${numPed ? ' (nº ' + numPed + ')' : ''}`].filter(Boolean).join('\n') };
         const hecho = () => { marcar(); res.regalos++; setTimeout(() => sig(i + 1), 400); };
         const aviso = txt => sheet.querySelector('form')?.insertAdjacentHTML('afterbegin', `<p class="card small" style="margin:0 0 12px">📦 Artículo ${i + 1} de ${arts.length} del pedido. ${txt} Pulsa Guardar y pasaré al siguiente.</p>`);
-        const unir = k => { pedUnir(k, a, extra, hecho); aviso('Revisa lo que he puesto (estado «Pedido», precio, foto).'); };
+        const fotoLista = async () => { if (/^https?:/.test(extra.photo || '')) { toast('Bajando la foto…', 1500); extra.photo = await imageFromUrl(extra.photo).catch(() => null); } };
+        const unir = async k => { await fotoLista(); pedUnir(k, a, extra, hecho); aviso('Revisa lo que he puesto (estado «Pedido», precio, foto).'); };
         form.querySelectorAll('[data-cand]').forEach(b => b.onclick = () => unir(cands[+b.dataset.cand]));
         form.querySelector('#pdNo').onclick = () => { marcar(); res.fuera++; sig(i + 1); };
+        info.onOpen?.(form, i);
         form.querySelector('#pdBuscar')?.addEventListener('click', () => openSheet({
           title: '🔎 ¿Cuál es?', cancelLabel: 'Volver',
           body: `<input type="search" id="pdQ" placeholder="Buscar…" style="width:100%;margin-bottom:8px"><div id="pdL"></div>`,
@@ -5957,7 +5949,8 @@ async function importarPedido(file) {
             sheet.querySelector('[data-close]').onclick = () => sig(i);
           },
         }));
-        form.querySelector('#pdSi').onclick = () => {
+        form.querySelector('#pdSi').onclick = async () => {
+          await fotoLista();
           giftForm({}, { ...extra, price: a.precio, status: 'pedido' }, { onSaved: hecho });
           aviso('<b>Elige para quién es</b> y el evento.');
         };
@@ -5967,17 +5960,34 @@ async function importarPedido(file) {
   sig(0);
 }
 
-// ---------- 📧 Pedidos del correo (Gmail) · FASE DE PRUEBA ----------
+async function importarPedido(file) {
+  toast('Leyendo el pedido…', 2500);
+  let arts, tienda = 'Shein', numPed = '', fecha = '';
+  try {
+    const { pdf, lineas, fotos } = await leerPdf(file);
+    const todo = lineas.map(l => l.t).join('\n');
+    tienda = /SHEIN/i.test(todo) ? 'Shein' : /temu/i.test(todo) ? 'Temu' : /aliexpress/i.test(todo) ? 'AliExpress' : /amazon/i.test(todo) ? 'Amazon' : '';
+    numPed = (todo.match(/N[úu]mero de Pedido:?\s*\n?\s*([A-Z0-9]{8,})/i) || [])[1] || '';
+    fecha = (todo.match(/Fecha de Pago:?\s*\n?\s*([^\n]+)/i) || [])[1]?.trim() || '';
+    arts = articulosPedido(lineas);
+    if (arts.length) await fotosPedido(pdf, arts, fotos);
+  } catch (e) { diag('Pedido PDF: ' + (e?.message || e)); return toast(e?.message?.includes('lector') ? e.message : 'No he podido leer ese PDF', 5000); }
+  if (!arts.length) return toast('No he encontrado artículos en ese PDF. De momento sé leer los pedidos de Shein (el correo de «Confirmación de su pedido» guardado como PDF).', 7000);
+  repartirPedido(arts, { tienda, numPed, fecha });
+}
+
+
+// ---------- 📧 Pedidos del correo (Gmail) ----------
 // Permiso de solo lectura de Gmail con Google (no con Supabase): el permiso dura 1 hora y solo se usa en este aparato;
 // los correos no se guardan en ningún servidor. Vuelve por gmail.html (en el móvil, por regalos://auth como «Entrar con Google»).
 const GMAIL_CLIENT = '810847561891-r82ab92ibo5mmf3jt3otqntq1jppfhsn.apps.googleusercontent.com';   // «ID de cliente» OAuth (aplicación web) de Google Cloud. Es público (no es un secreto).
 const gmailAjustes = () => `<h2>📧 Pedidos del correo</h2>
-  <div class="card"><p class="small" style="margin:0 0 8px">Busca en tu Gmail los correos de compras para repartir lo que has pedido como regalos. <span class="muted">(En pruebas)</span></p>
+  <div class="card"><p class="small" style="margin:0 0 8px">Busca en tu Gmail los correos de compras de los últimos 2 meses y te enseña lo que has pedido para repartirlo como regalos (para quién, de qué evento, o «no es regalo»). Lo que ya has revisado no vuelve a salir.</p>
     <div class="btn-row" style="margin:0"><button type="button" class="btn" data-gmail>📧 Buscar pedidos en Gmail</button></div></div>`;
 const gmailTok = () => { try { const t = JSON.parse(localStorage.gmailTok || 'null'); return t && t.exp > Date.now() + 60000 ? t.t : null; } catch { return null; } };
 function gmailConectar() {
   if (!GMAIL_CLIENT) return toast('Todavía falta terminar de prepararlo en Google', 4000);
-  if (gmailTok()) return gmailPrueba();
+  if (gmailTok()) return gmailPedidos();
   openExternal('https://accounts.google.com/o/oauth2/v2/auth?' + new URLSearchParams({
     client_id: GMAIL_CLIENT, redirect_uri: 'https://miregalario.web.app/gmail.html', response_type: 'token',
     scope: 'https://www.googleapis.com/auth/gmail.readonly', prompt: 'select_account', state: NATIVE ? 'gmail-apk' : 'gmail' }));
@@ -5985,7 +5995,7 @@ function gmailConectar() {
 function gmailVuelta(q) {
   if (q.get('error') || !q.get('access_token')) return toast(q.get('error') === 'access_denied' ? 'No has dado permiso para leer Gmail' : 'No se ha podido conectar con Gmail: ' + (q.get('error') || '?'), 6000);
   localStorage.gmailTok = JSON.stringify({ t: q.get('access_token'), exp: Date.now() + (+q.get('expires_in') || 3600) * 1000 });
-  whenUnlocked(() => setTimeout(gmailPrueba, 500));
+  whenUnlocked(() => setTimeout(gmailPedidos, 500));
 }
 async function gmailApi(path) {
   const r = await fetch('https://gmail.googleapis.com/gmail/v1/users/me/' + path, { headers: { Authorization: 'Bearer ' + gmailTok() } });
@@ -6002,32 +6012,173 @@ async function gmailBuscar(q, max = 300) {
   } while (pt && ids.length < max);
   return ids;
 }
-// Prueba: cuántos correos hay en «Compras» (y por el asunto) y de quién son
-async function gmailPrueba() {
-  if (!gmailTok()) return gmailConectar();
-  toast('Buscando en tu Gmail…', 4000);
-  try {
-    const [compras, asunto] = await Promise.all([gmailBuscar('category:purchases newer_than:60d'),
-      gmailBuscar('subject:(pedido OR compra OR order OR confirmación OR comprado OR recibo OR envío) newer_than:60d')]);
-    const remit = {}, base = compras.length ? compras : asunto;
-    for (let i = 0; i < Math.min(base.length, 80); i += 10) {
-      await Promise.all(base.slice(i, i + 10).map(async id => {
-        const m = await gmailApi(`messages/${id}?format=metadata&metadataHeaders=From`);
-        const f = m.payload?.headers?.find(x => x.name === 'From')?.value || '?';
-        const n = f.replace(/<[^>]*>/, '').replace(/"/g, '').trim() || f;
-        remit[n] = (remit[n] || 0) + 1;
-      }));
+// Correos ya revisados y tiendas que no se quieren ver (en este aparato)
+const gmailSet = k => new Set(JSON.parse(localStorage[k] || '[]'));
+const gmailGuardar = (k, set) => { localStorage[k] = JSON.stringify([...set].slice(-3000)); };
+const GMAIL_TIENDAS = 'wallapop OR vinted OR shein OR aliexpress OR temu';
+
+// El cuerpo del correo (HTML o texto), que Gmail da en base64url
+function gmailCuerpo(payload) {
+  const partes = [], walk = p => { if (!p) return; if (p.parts) p.parts.forEach(walk); else if (p.body?.data) partes.push(p); };
+  walk(payload);
+  const dec = d => new TextDecoder().decode(Uint8Array.from(atob(d.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0)));
+  const h = partes.find(p => /html/i.test(p.mimeType)), t = partes.find(p => /plain/i.test(p.mimeType));
+  return { html: h ? dec(h.body.data) : '', texto: t ? dec(t.body.data) : '' };
+}
+// Trozos del correo en orden: líneas de texto e imágenes (sin las muy pequeñas: iconos, píxeles)
+function gmailTrozos(doc) {
+  const out = []; let buf = '';
+  const BLOQ = /^(P|DIV|TR|TD|TH|TABLE|LI|H\d|BR|TBODY|UL|OL|CENTER|SECTION|ARTICLE)$/;
+  const corta = () => { buf.split('\n').map(x => x.replace(/\s+/g, ' ').trim()).filter(Boolean).forEach(t => out.push({ t })); buf = ''; };
+  const walk = n => {
+    if (n.nodeType === 3) { buf += n.nodeValue; return; }
+    if (n.nodeType !== 1 || /^(STYLE|SCRIPT|HEAD|TITLE)$/.test(n.tagName)) return;
+    if (n.tagName === 'IMG') {
+      corta();
+      const w = +n.getAttribute('width') || 0, h = +n.getAttribute('height') || 0, src = n.getAttribute('src') || '';
+      if (/^https?:/.test(src) && !(w && w < 50) && !(h && h < 50)) out.push({ img: src, alt: (n.getAttribute('alt') || '').trim() });
+      return;
     }
-    const lista = Object.entries(remit).sort((a, b) => b[1] - a[1]);
-    diag(`Gmail prueba: compras ${compras.length}, asunto ${asunto.length}`);
-    openSheet({
-      title: '📧 Prueba de Gmail', cancelLabel: 'Cerrar',
-      body: `<p>✅ Conectado con tu Gmail.</p>
-        <div class="card small">En <b>Compras</b> (últimos 2 meses): <b>${compras.length}</b> correos.<br>Buscando por el asunto (pedido, compra, envío…): <b>${asunto.length}</b> correos.</div>
-        ${lista.length ? `<p class="small" style="margin:12px 2px 6px"><b>De quién son</b>${base.length > 80 ? ' (de los 80 más recientes)' : ''}${compras.length ? '' : ' (por el asunto, porque en Compras no ha salido nada)'}:</p>
-        <div class="card small">${lista.map(([n, c]) => `${esc(n)}: <b>${c}</b>`).join('<br>')}</div>` : ''}
-        <p class="muted small">De momento solo es una prueba: todavía no reparte los artículos. Nada de tu correo sale de este aparato.</p>`,
+    if (BLOQ.test(n.tagName)) corta();
+    n.childNodes.forEach(walk);
+    if (BLOQ.test(n.tagName)) corta();
+  };
+  walk(doc.body || doc); corta();
+  return out;
+}
+const gmailPrecio = t => { const m = String(t || '').match(/(\d{1,5}(?:[.,]\d{3})*(?:[.,]\d{1,2})?)\s*(?:€|EUR)|€\s*(\d{1,5}(?:[.,]\d{1,2})?)/i); if (!m) return null; let v = m[1] || m[2]; if (/,\d{1,2}$/.test(v)) v = v.replace(/\./g, '').replace(',', '.'); else v = v.replace(/,/g, ''); return isFinite(+v) ? +v : null; };
+const gmailTras = (lin, re, salto = 1) => { const i = lin.findIndex(l => re.test(l)); return i < 0 ? '' : (lin[i + salto] || ''); };
+
+// Saca los artículos de un correo. Devuelve { tienda, numPed, arts: [{ titulo, talla, cant, precio, foto, sku }] }
+function gmailLeer(m) {
+  const doc = new DOMParser().parseFromString(m.html || `<pre>${esc(m.texto || '')}</pre>`, 'text/html');
+  const trozos = gmailTrozos(doc), lin = trozos.filter(x => x.t).map(x => x.t), todo = lin.join('\n');
+  const marca = (m.de + ' ' + m.email + ' ' + todo.slice(0, 3000)).toLowerCase();
+  const tienda = /shein/.test(marca) ? 'Shein' : /vinted/.test(marca) ? 'Vinted' : /wallapop/.test(marca) ? 'Wallapop' : /aliexpress/.test(marca) ? 'AliExpress' : /temu/.test(marca) ? 'Temu'
+    : (m.de || '').replace(/^(tu equipo de|el equipo de)\s+/i, '').slice(0, 40);
+  const r = { tienda, numPed: '', arts: [] };
+  // 1) Datos de pedido escondidos en el correo (schema.org «Order»: muchas tiendas grandes los ponen)
+  for (const sc of doc.querySelectorAll('script[type="application/ld+json"]')) {
+    try {
+      const js = [JSON.parse(sc.textContent)].flat(9).flatMap(o => o['@graph'] || [o]);
+      for (const o of js.filter(o => /Order/i.test(o?.['@type'] || ''))) {
+        r.numPed ||= o.orderNumber || '';
+        for (const of of [o.acceptedOffer || o.orderedItem || []].flat()) {
+          const it = of.itemOffered || of.orderedItem || of;
+          if (it?.name) r.arts.push({ titulo: String(it.name).slice(0, 120), talla: '', cant: +of.eligibleQuantity?.value || 1, precio: num(of.price) || null, foto: [it.image].flat()[0] || '', sku: it.sku || it.name });
+        }
+      }
+    } catch { }
+  }
+  if (r.arts.length) return r;
+  // 2) Shein (título / SKU / TALLA / CANTIDAD / Precio unitario), con la foto que va justo antes del título
+  if (tienda === 'Shein' && /SKU\s*:/i.test(todo)) {
+    const idx = [], lineas = [];
+    trozos.forEach((x, i) => { if (x.t) { idx.push(i); lineas.push({ p: 1, x: 0, y: -lineas.length * 10, t: x.t }); } });
+    r.numPed = (todo.match(/N[úu]mero de Pedido:?\s*\n?\s*([A-Z0-9]{8,})/i) || [])[1] || '';
+    r.arts = articulosPedido(lineas).map(a => {
+      const t = idx[Math.round(-a.y / 10)] ?? 0; let foto = '';
+      for (let k = t - 1; k >= Math.max(0, t - 12) && !foto; k--) if (trozos[k].img) foto = trozos[k].img;
+      return { ...a, foto };
     });
-  } catch (e) { toast('Gmail: ' + e.message, 6000); }
+    return r;
+  }
+  // 3) Vinted: «Tu recibo de "…"» (solo el recibo de compra; los avisos de envío no)
+  if (tienda === 'Vinted' && /recibo/i.test(m.asunto)) {
+    const tit = (m.asunto.match(/recibo de\s*["“«'](.+?)["”»“']?\s*$/i) || [])[1] || gmailTras(lin, /^Pedido$/i);
+    r.numPed = gmailTras(lin, /transacci[óo]n/i).replace(/\D/g, '');
+    if (tit) r.arts.push({ titulo: tit, talla: '', cant: 1, precio: gmailPrecio(gmailTras(lin, /^Art[íi]culo$/i)), foto: '', sku: r.numPed || tit });
+    return r;
+  }
+  // 4) Wallapop: «Has realizado una compra» → después de «Vendido por:» y el vendedor, el artículo y su precio
+  if (tienda === 'Wallapop' && /compra/i.test(m.asunto)) {
+    const i = lin.findIndex(l => /^Vendido por/i.test(l));
+    if (i >= 0) {
+      const tit = lin[i + 2] || '', pr = gmailPrecio(lin[i + 3]);
+      const ti = trozos.findIndex(x => x.t === tit); let foto = '';
+      for (let k = Math.max(0, ti - 6); k < ti + 4 && k < trozos.length && !foto; k++) if (trozos[k]?.img) foto = trozos[k].img;
+      if (tit) r.arts.push({ titulo: tit, talla: '', cant: 1, precio: pr, foto, sku: tit + '|' + (m.fecha || '') });
+    }
+    return r;
+  }
+  r.trozos = trozos;
+  return r;
+}
+
+// Busca los correos de pedidos (Compras de Gmail + asunto de pedido + tiendas conocidas) y los va enseñando
+async function gmailPedidos() {
+  if (!gmailTok()) return gmailConectar();
+  toast('Buscando pedidos en tu Gmail…', 4000);
+  const vistos = gmailSet('gmailVistos'), ocultos = gmailSet('gmailOcultos');
+  let pend = [];
+  try {
+    const ids = [...new Set((await Promise.all([
+      gmailBuscar('category:purchases newer_than:60d', 150),
+      gmailBuscar('subject:(pedido OR compra OR comprado OR confirmación OR recibo OR order) newer_than:60d', 150),
+      gmailBuscar(`from:(${GMAIL_TIENDAS}) newer_than:60d`, 150)])).flat())].filter(id => !vistos.has(id));
+    for (let i = 0; i < ids.length; i += 10) {
+      pend.push(...await Promise.all(ids.slice(i, i + 10).map(async id => {
+        const x = await gmailApi(`messages/${id}?format=metadata&metadataHeaders=From&metadataHeaders=Subject`);
+        const H = n => x.payload?.headers?.find(h => h.name === n)?.value || '';
+        const de = H('From'), email = ((de.match(/<([^>]+)>/) || [])[1] || de).toLowerCase().trim();
+        return { id, de: de.replace(/<[^>]*>/, '').replace(/"/g, '').trim() || email, email, asunto: H('Subject'), t: +x.internalDate || 0 };
+      })));
+    }
+  } catch (e) { return toast('Gmail: ' + e.message, 6000); }
+  pend = pend.filter(m => !ocultos.has(m.email)).sort((a, b) => b.t - a.t);
+  diag(`Gmail pedidos: ${pend.length} correos por revisar`);
+  if (!pend.length) return toast('No hay pedidos nuevos en tu Gmail 👍', 4000);
+  const visto = m => { vistos.add(m.id); gmailGuardar('gmailVistos', vistos); };
+  const sig = async j => {
+    while (j < pend.length && ocultos.has(pend[j].email)) j++;
+    if (j >= pend.length) return toast('Ya has revisado todos los correos de pedidos 👍', 4000);
+    const m = pend[j];
+    let r;
+    try {
+      const full = await gmailApi(`messages/${m.id}?format=full`);
+      m.fecha = new Date(m.t).toLocaleDateString('es-ES');
+      r = gmailLeer({ ...m, ...gmailCuerpo(full.payload) });
+    } catch (e) { return toast('Gmail: ' + e.message, 6000); }
+    const extraHtml = `<p class="muted small" style="margin:14px 2px 4px">📧 Correo ${j + 1} de ${pend.length}: «${esc(m.asunto)}»</p>
+      <div class="btn-row"><button type="button" class="btn secondary small" data-g-saltar>⏭ Saltar este correo</button>
+      <button type="button" class="btn secondary small" data-g-ocultar>🙈 No enseñar más de ${esc(m.de)}</button></div>`;
+    const onOpen = form => {
+      form.querySelector('[data-g-saltar]').onclick = () => { visto(m); sig(j + 1); };
+      form.querySelector('[data-g-ocultar]').onclick = () => { ocultos.add(m.email); gmailGuardar('gmailOcultos', ocultos); visto(m); toast(`No te enseñaré más correos de ${m.de}`, 3000); sig(j + 1); };
+    };
+    const pv = JSON.parse(localStorage.pedidosVistos || '{}');
+    const arts = r.arts.map(a => ({ ...a, clave: (r.numPed || r.tienda) + ':' + a.sku })).filter(a => !pv[a.clave]);
+    if (r.arts.length && !arts.length) { visto(m); return sig(j + 1); }   // ya repartidos (p. ej. el aviso de envío de un pedido ya visto)
+    const info = { tienda: r.tienda, numPed: r.numPed, fecha: m.fecha, cabecera: '📧 ' + (r.tienda || 'Pedido'), extraHtml, onOpen, alTerminar: () => { visto(m); sig(j + 1); } };
+    if (arts.length) return repartirPedido(arts, info);
+    gmailSencillo(m, r, info, () => { visto(m); sig(j + 1); });
+  };
+  sig(0);
+}
+
+// Modo sencillo: correo de una tienda que no sé leer → sus fotos y precios, y tú dices si hay un regalo
+function gmailSencillo(m, r, info, siguiente) {
+  const fotos = [...new Set((r.trozos || []).filter(x => x.img).map(x => x.img))].slice(0, 12);
+  const precios = (r.trozos || []).filter(x => x.t && gmailPrecio(x.t) != null && x.t.length < 120).map(x => x.t).slice(0, 8);
+  let elegida = '';
+  openSheet({
+    title: `${info.cabecera}`, cancelLabel: 'Terminar',
+    body: `<div class="card"><b>${esc(m.asunto)}</b><div class="muted small">${esc(m.de)} · ${esc(m.fecha || '')}</div></div>
+      <p class="small">No sé leer los artículos de este correo. ¿Hay algún regalo? ${fotos.length ? 'Toca su foto (si sale) y pulsa «Hay un regalo».' : ''}</p>
+      ${fotos.length ? `<div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px">${fotos.map((f, i) => `<img src="${esc(f)}" data-gf="${i}" alt="" style="width:74px;height:74px;object-fit:cover;border-radius:8px;border:3px solid transparent;cursor:pointer;background:#fff">`).join('')}</div>` : ''}
+      ${precios.length ? `<div class="card small muted">${precios.map(esc).join('<br>')}</div>` : ''}
+      <div class="btn-row"><button type="button" class="btn" id="gsSi">🎁 Hay un regalo</button></div>
+      <div class="btn-row"><button type="button" class="btn secondary" id="gsNo">🗑 No hay regalos (siguiente)</button></div>${info.extraHtml}`,
+    onOpen: form => {
+      form.querySelectorAll('[data-gf]').forEach(im => im.onclick = () => {
+        form.querySelectorAll('[data-gf]').forEach(x => x.style.borderColor = 'transparent');
+        im.style.borderColor = 'var(--green)'; elegida = fotos[+im.dataset.gf];
+      });
+      form.querySelector('#gsNo').onclick = siguiente;
+      form.querySelector('#gsSi').onclick = () => repartirPedido([{ titulo: m.asunto.replace(/^(re|rv|fwd?|reenv[íi]o)\s*:\s*/i, '').slice(0, 90), talla: '', cant: 1,
+        precio: precios.length === 1 ? gmailPrecio(precios[0]) : null, foto: elegida, sku: m.id }], { ...info, alTerminar: siguiente });
+      info.onOpen(form);
+    },
+  });
 }
 document.addEventListener('click', e => { if (e.target.closest?.('[data-gmail]')) gmailConectar(); });
