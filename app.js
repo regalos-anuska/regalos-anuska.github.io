@@ -5983,7 +5983,9 @@ async function importarPedido(file) {
 const GMAIL_CLIENT = '810847561891-r82ab92ibo5mmf3jt3otqntq1jppfhsn.apps.googleusercontent.com';   // «ID de cliente» OAuth (aplicación web) de Google Cloud. Es público (no es un secreto).
 const gmailAjustes = () => `<h2>📧 Pedidos del correo</h2>
   <div class="card"><p class="small" style="margin:0 0 8px">Busca en tu Gmail los correos de compras de los últimos 2 meses y te enseña lo que has pedido para repartirlo como regalos (para quién, de qué evento, o «no es regalo»). Lo que ya has revisado no vuelve a salir.</p>
-    <div class="btn-row" style="margin:0"><button type="button" class="btn" data-gmail>📧 Buscar pedidos en Gmail</button></div></div>`;
+    <div class="btn-row" style="margin:0"><button type="button" class="btn" data-gmail>📧 Buscar pedidos en Gmail</button></div>
+    ${localStorage.gmailRecientes && localStorage.gmailRecientes !== '[]' ? `<p class="small" style="margin:8px 0 0"><button type="button" class="link" data-gmail-recientes>📜 Últimos correos revisados</button></p>` : ''}
+    ${gmailSet('gmailOcultos').size ? `<p class="small" style="margin:8px 0 0"><button type="button" class="link" data-gmail-ocultos>🙈 Tiendas que no se enseñan (${gmailSet('gmailOcultos').size})</button></p>` : ''}</div>`;
 const gmailTok = () => { try { const t = JSON.parse(localStorage.gmailTok || 'null'); return t && t.exp > Date.now() + 60000 ? t.t : null; } catch { return null; } };
 function gmailConectar() {
   if (!GMAIL_CLIENT) return toast('Todavía falta terminar de prepararlo en Google', 4000);
@@ -6106,13 +6108,27 @@ function gmailLeer(m) {
 }
 
 // Busca los correos de pedidos (Compras de Gmail + asunto de pedido + tiendas conocidas) y los va enseñando
-async function gmailPedidos() {
-  if (!gmailTok()) return gmailConectar();
-  toast('Buscando pedidos en tu Gmail…', 4000);
+async function gmailPedidos(soloIds = null) {
+  if (!gmailTok()) { if (soloIds) localStorage.gmailOtraVez = JSON.stringify(soloIds); return gmailConectar(); }
+  if (!soloIds && localStorage.gmailOtraVez) { soloIds = JSON.parse(localStorage.gmailOtraVez); }
+  localStorage.removeItem('gmailOtraVez');
+  toast(soloIds ? 'Abriendo el correo…' : 'Buscando pedidos en tu Gmail…', 4000);
   const vistos = gmailSet('gmailVistos'), ocultos = gmailSet('gmailOcultos');
+  // Una vez: rellenar «Últimos correos revisados» con los revisados antes de que existiera la lista
+  if (!localStorage.gmailRecientes && vistos.size) {
+    try {
+      const ult = [...vistos].slice(-40).reverse();
+      const rec = await Promise.all(ult.map(async id => {
+        const x = await gmailApi(`messages/${id}?format=metadata&metadataHeaders=From&metadataHeaders=Subject`);
+        const H = n => x.payload?.headers?.find(h => h.name === n)?.value || '';
+        return { id, de: H('From').replace(/<[^>]*>/, '').replace(/"/g, '').trim(), asunto: H('Subject'), f: new Date(+x.internalDate || 0).toLocaleDateString('es-ES') };
+      }));
+      localStorage.gmailRecientes = JSON.stringify(rec);
+    } catch (e) { diag('Gmail recientes: ' + e.message); }
+  }
   let pend = [];
   try {
-    const ids = [...new Set((await Promise.all([
+    const ids = soloIds || [...new Set((await Promise.all([
       gmailBuscar('category:purchases newer_than:60d', 150),
       gmailBuscar('subject:(pedido OR compra OR comprado OR confirmación OR recibo OR order) newer_than:60d', 150),
       gmailBuscar(`from:(${GMAIL_TIENDAS}) newer_than:60d`, 150)])).flat())].filter(id => !vistos.has(id));
@@ -6125,12 +6141,48 @@ async function gmailPedidos() {
       })));
     }
   } catch (e) { return toast('Gmail: ' + e.message, 6000); }
-  pend = pend.filter(m => !ocultos.has(m.email)).sort((a, b) => b.t - a.t);
+  if (soloIds) { soloIds.forEach(id => vistos.delete(id)); gmailGuardar('gmailVistos', vistos); }   // «Volver a verlo»: aunque estuviera oculto
+  else pend = pend.filter(m => !ocultos.has(m.email)).sort((a, b) => b.t - a.t);
   diag(`Gmail pedidos: ${pend.length} correos por revisar`);
   if (!pend.length) return toast('No hay pedidos nuevos en tu Gmail 👍', 4000);
-  const visto = m => { vistos.add(m.id); gmailGuardar('gmailVistos', vistos); };
-  const sig = async j => {
-    while (j < pend.length && ocultos.has(pend[j].email)) j++;
+  const visto = m => {
+    vistos.add(m.id); gmailGuardar('gmailVistos', vistos);
+    const rec = JSON.parse(localStorage.gmailRecientes || '[]').filter(x => x.id !== m.id);
+    rec.unshift({ id: m.id, de: m.de, asunto: m.asunto, f: new Date(m.t).toLocaleDateString('es-ES') });
+    localStorage.gmailRecientes = JSON.stringify(rec.slice(0, 40));
+  };
+  // Muchos correos (la primera vez salen los de 2 meses): antes, resumen por remitente para elegir cuáles ver
+  if (pend.length > 5 && !soloIds) {
+    const grupos = {};
+    pend.forEach(m => (grupos[m.email] ||= { de: m.de, n: 0 }).n++);
+    const lista = Object.entries(grupos).sort((a, b) => b[1].n - a[1].n);
+    const conocida = de => new RegExp(GMAIL_TIENDAS.replace(/ OR /g, '|'), 'i').test(de);
+    return openSheet({
+      title: '📧 Pedidos en tu Gmail', cancelLabel: 'Cerrar',
+      body: `<p class="small">Hay <b>${pend.length}</b> correos por revisar de <b>${lista.length}</b> remitentes. <b>Marca de cuáles quieres ver los pedidos</b>; los que dejes sin marcar no volverán a salir.</p>
+        <div class="btn-row"><button type="button" class="btn secondary small" id="grTodos">Marcar todos</button> <button type="button" class="btn secondary small" id="grNinguno">Ninguno</button></div>
+        <div class="card">${lista.map(([em, g], i) => `<label class="check" style="margin-bottom:6px"><input type="checkbox" name="gr" value="${i}" ${conocida(g.de + ' ' + em) ? 'checked' : ''}> ${esc(g.de)} <span class="muted small">(${g.n})</span></label>`).join('')}</div>
+        <div class="btn-row"><button type="button" class="btn" id="grVer">Ver los pedidos de los marcados</button></div>
+        <div class="btn-row"><button type="button" class="btn secondary" id="grYa">✅ Dar todos por revisados (empezar desde hoy)</button></div>
+        <p class="muted small">«Dar todos por revisados» sirve si ya tenías apuntados esos regalos: a partir de ahora solo te saldrán los correos nuevos.</p>`,
+      onOpen: form => {
+        const cajas = () => [...form.querySelectorAll('[name=gr]')];
+        form.querySelector('#grTodos').onclick = () => cajas().forEach(c => c.checked = true);
+        form.querySelector('#grNinguno').onclick = () => cajas().forEach(c => c.checked = false);
+        form.querySelector('#grYa').onclick = () => { pend.forEach(visto); closeSheet(); toast('Hecho: a partir de ahora solo saldrán los pedidos nuevos', 4000); };
+        form.querySelector('#grVer').onclick = () => {
+          const si = new Set(cajas().filter(c => c.checked).map(c => lista[+c.value][0]));
+          if (!si.size) return toast('Marca al menos uno (o pulsa «Dar todos por revisados»)', 3500);
+          lista.forEach(([em]) => { if (!si.has(em)) ocultos.add(em); });
+          gmailGuardar('gmailOcultos', ocultos);
+          pend = pend.filter(m => si.has(m.email));
+          sig(0);
+        };
+      },
+    });
+  }
+  async function sig(j) {
+    while (!soloIds && j < pend.length && ocultos.has(pend[j].email)) j++;
     if (j >= pend.length) return toast('Ya has revisado todos los correos de pedidos 👍', 4000);
     const m = pend[j];
     let r;
@@ -6152,7 +6204,7 @@ async function gmailPedidos() {
     const info = { tienda: r.tienda, numPed: r.numPed, fecha: m.fecha, cabecera: '📧 ' + (r.tienda || 'Pedido'), extraHtml, onOpen, alTerminar: () => { visto(m); sig(j + 1); } };
     if (arts.length) return repartirPedido(arts, info);
     gmailSencillo(m, r, info, () => { visto(m); sig(j + 1); });
-  };
+  }
   sig(0);
 }
 
@@ -6182,3 +6234,27 @@ function gmailSencillo(m, r, info, siguiente) {
   });
 }
 document.addEventListener('click', e => { if (e.target.closest?.('[data-gmail]')) gmailConectar(); });
+// Últimos correos revisados (saltados, repartidos o sin regalos), por si hay que volver a alguno
+document.addEventListener('click', e => {
+  if (!e.target.closest?.('[data-gmail-recientes]')) return;
+  const rec = JSON.parse(localStorage.gmailRecientes || '[]');
+  openSheet({
+    title: '📜 Correos revisados', cancelLabel: 'Cerrar',
+    body: `<p class="small">Los últimos que has pasado. Pulsa «Volver a verlo» para repasar uno otra vez.</p>
+      ${rec.map((x, i) => `<div class="card small" style="margin-bottom:6px"><b>${esc(x.asunto || '(sin asunto)')}</b><div class="muted">${esc(x.de)} · ${esc(x.f)}</div>
+        <button type="button" class="btn secondary small" data-otra="${i}" style="margin-top:6px">↩️ Volver a verlo</button></div>`).join('')}`,
+    onOpen: form => form.querySelectorAll('[data-otra]').forEach(b => b.onclick = () => { closeSheet(); gmailPedidos([rec[+b.dataset.otra].id]); }),
+  });
+});
+// Lista de remitentes ocultos, para volver a enseñar alguno
+document.addEventListener('click', e => {
+  if (!e.target.closest?.('[data-gmail-ocultos]')) return;
+  const oc = [...gmailSet('gmailOcultos')].sort();
+  openSheet({
+    title: '🙈 No se enseñan', cancelLabel: 'Cerrar',
+    body: `<p class="small">Correos de estos remitentes no salen al buscar pedidos. Desmarca los que quieras volver a ver (sus correos de los últimos 2 meses que no hayas revisado volverán a salir).</p>
+      <div class="card">${oc.map((em, i) => `<label class="check" style="margin-bottom:6px"><input type="checkbox" name="oc" value="${i}" checked> ${esc(em)}</label>`).join('')}</div>`,
+    saveLabel: 'Guardar',
+    onSave: fd => { const quedan = new Set(fd.getAll('oc').map(i => oc[+i])); gmailGuardar('gmailOcultos', quedan); render(); toast('Guardado'); },
+  });
+});
