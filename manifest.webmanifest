@@ -22,7 +22,7 @@
       "title": "title",
       "text": "text",
       "url": "url",
-      "files": [{ "name": "files", "accept": ["image/*", "text/vcard", "text/x-vcard", "text/directory", ".vcf", "text/plain", ".txt", "application/zip", ".zip"] }]
+      "files": [{ "name": "files", "accept": ["image/*", "text/vcard", "text/x-vcard", "text/directory", ".vcf", "text/plain", ".txt", "application/zip", ".zip", "application/pdf", ".pdf"] }]
     }
   }
 }

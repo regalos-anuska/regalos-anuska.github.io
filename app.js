@@ -1232,8 +1232,9 @@ function newPasswordForm(fromEmail) {
 
 // 🎁 Novedades: se enseñan una vez al abrir cuando hay algo nuevo desde la última vez (localStorage.newsSeen).
 // Al cambiar la app con algo que se note, añadir una entrada arriba con el número de versión nuevo.
-const WEB_V = 115;
+const WEB_V = 116;
 const NEWS = [
+  [116, ['📥 Pedidos de Shein: guarda el correo de confirmación como PDF (Gmail → ⋮ → Imprimir → Guardar como PDF) y compártelo con Mi Regalario. Te enseña los artículos uno a uno, con su foto y su precio, y eliges para quién es cada uno o si no es regalo. Si ya lo tenías como idea, pista o en la lista de deseos de alguien, te lo propone para unirlo en vez de crear otro. Necesita la app nueva (3.1).']],
   [115, ['🎉 El día del cumpleaños de alguien, en Personas sale resaltado con confeti todo el día, para acordarte a simple vista.']],
   [114, ['🤝 Regalos compartidos: al salir de un grupo creado por ti, ya desaparece de la lista. Y dentro del grupo se puede cambiar con qué persona y evento de tu lista se ve («Cambiar»).']],
   [113, ['💸 Regalos a medias: ahora se puede apuntar cuándo alguien paga su parte (un Bizum, en mano…) y las cuentas se ponen al día.', '🛒 Con Mi Cuentario: en un regalo compartido, «Repartirlo también en Mi Cuentario» lo apunta en vuestro grupo de gastos sin escribirlo dos veces (y al revés). Si ya lo tenías apuntado en las dos, te pregunta «¿Es este?» y los une.']],
@@ -4739,6 +4740,10 @@ async function processShared(sh) {
   }
   sh = { ...sh, files: all };
 
+  // ¿Es un pedido en PDF? (Shein: el correo de confirmación guardado como PDF)
+  const pdfPed = all.find(esPdf);
+  if (pdfPed) return importarPedido(pdfPed);
+
   // ¿Es una conversación de WhatsApp exportada?
   const txts = all.filter(f => /^text\/plain/i.test(f.type || '') || /\.txt$/i.test(f.name || ''));
   for (const f of txts) {
@@ -5740,4 +5745,222 @@ function cfForm(gid, out) {
     payer: out[d.pag?.n] || db.userId(), ...(split && !iguales ? { split } : {}), origen: d.id,
     notes: `Apuntado en Mi Cuentario${d.gn ? ' (grupo ' + d.gn + ')' : ''}${d.f ? ' el ' + fmtDate(d.f) : ''}.` });
   sheet.querySelector('form')?.insertAdjacentHTML('afterbegin', banner);
+}
+
+// ---------- 📥 Importar un pedido en PDF (Shein; se comparte el PDF con la app desde el móvil) ----------
+// Gmail → ⋮ → Imprimir → Guardar como PDF → Compartir → Mi Regalario. La app lee el PDF aquí mismo (pdf.js; no se envía a nadie)
+// y va artículo a artículo: «🎁 Es un regalo» (giftForm relleno, estado «Pedido») o «🗑 No es regalo».
+const PDFJS = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/';
+let pdfjsCarga = null;
+function cargarPdfjs() {
+  return pdfjsCarga ||= new Promise((ok, mal) => {
+    if (window.pdfjsLib) return ok(window.pdfjsLib);
+    const s = document.createElement('script'); s.src = PDFJS + 'pdf.min.js';
+    s.onload = () => { pdfjsLib.GlobalWorkerOptions.workerSrc = PDFJS + 'pdf.worker.min.js'; ok(pdfjsLib); };
+    s.onerror = () => { pdfjsCarga = null; mal(new Error('No se ha podido cargar el lector de PDF (¿sin conexión?)')); };
+    document.head.appendChild(s);
+  });
+}
+const esPdf = f => /pdf/i.test(f?.type || '') || /\.pdf$/i.test(f?.name || '');
+
+// Lee el PDF: líneas de texto (con página y posición) y las fotos (rectángulos donde se pinta cada imagen)
+async function leerPdf(file) {
+  const lib = await cargarPdfjs();
+  const pdf = await lib.getDocument({ data: new Uint8Array(await file.arrayBuffer()) }).promise;
+  const lineas = [], fotos = [];
+  for (let p = 1; p <= pdf.numPages; p++) {
+    const pg = await pdf.getPage(p);
+    const tc = await pg.getTextContent();
+    const filas = [];
+    for (const it of tc.items) {
+      if (!it.str?.trim()) continue;
+      const x = it.transform[4], y = it.transform[5];
+      let f = filas.find(r => Math.abs(r.y - y) < 2.5);
+      if (!f) filas.push(f = { p, y, partes: [] });
+      f.partes.push({ x, t: it.str, w: it.width || 0 });
+    }
+    for (const f of filas) {
+      f.partes.sort((a, b) => a.x - b.x);
+      // Si hay mucho hueco entre trozos, son columnas distintas: líneas separadas
+      let cur = null;
+      for (const pt of f.partes) {
+        if (cur && pt.x - cur.fin < 40) { cur.t += (pt.x - cur.fin > 1 && !/\s$/.test(cur.t) ? ' ' : '') + pt.t; cur.fin = pt.x + pt.w; }
+        else { if (cur) lineas.push(cur); cur = { p, y: f.y, x: pt.x, t: pt.t, fin: pt.x + pt.w }; }
+      }
+      if (cur) lineas.push(cur);
+    }
+    // Fotos: seguir la matriz de transformación hasta cada imagen pintada
+    const ops = await pg.getOperatorList(), O = lib.OPS, U = lib.Util;
+    let m = [1, 0, 0, 1, 0, 0]; const pila = [];
+    ops.fnArray.forEach((fn, i) => {
+      const a = ops.argsArray[i];
+      if (fn === O.save) pila.push(m);
+      else if (fn === O.restore) m = pila.pop() || m;
+      else if (fn === O.transform) m = U.transform(m, a);
+      else if (fn === O.paintFormXObjectBegin) { pila.push(m); if (a?.[0]) m = U.transform(m, a[0]); }
+      else if (fn === O.paintFormXObjectEnd) m = pila.pop() || m;
+      else if (fn === O.paintImageXObject || fn === O.paintInlineImageXObject || fn === O.paintJpegXObject) {
+        const xs = [m[4], m[0] + m[4], m[2] + m[4], m[0] + m[2] + m[4]], ys = [m[5], m[1] + m[5], m[3] + m[5], m[1] + m[3] + m[5]];
+        const r = { p, x1: Math.min(...xs), x2: Math.max(...xs), y1: Math.min(...ys), y2: Math.max(...ys) };
+        if (r.x2 - r.x1 >= 40 && r.y2 - r.y1 >= 40) fotos.push(r);
+      }
+    });
+  }
+  lineas.sort((a, b) => a.p - b.p || b.y - a.y || a.x - b.x);
+  return { pdf, lineas, fotos };
+}
+
+// Saca los artículos (formato de Shein: título, «SKU:», «TALLA:», «CANTIDAD:», «Precio unitario:»)
+function articulosPedido(lineas) {
+  const PARA = /SKU|Vendido|TALLA|CANTIDAD|Precio|Total|Subtotal|env[ií]o|pedido|@|;|^\+?\d[\d\s]+$|Ver m[aá]s|Business Days/i;
+  const num = s => { const v = parseFloat(String(s).replace(/[^\d.,]/g, '').replace(/\.(?=\d{3}\b)/g, '').replace(',', '.')); return isFinite(v) ? v : null; };
+  const out = [];
+  lineas.forEach((l, i) => {
+    const sku = l.t.match(/^SKU\s*:\s*(\S+)/i); if (!sku) return;
+    const tit = [];
+    for (let j = i - 1, yAnt = l.y; j >= 0 && tit.length < 3; j--) {
+      const k = lineas[j];
+      if (k.p !== l.p || Math.abs(k.x - l.x) > 8) continue;
+      if (k.y - yAnt > 30 || PARA.test(k.t)) break;
+      tit.unshift(k); yAnt = k.y;
+    }
+    let talla = '', cant = 1, precio = null, enTalla = false, vioPrecio = false;
+    for (let j = i + 1; j < lineas.length && j < i + 25; j++) {
+      const t = lineas[j].t;
+      if (/^SKU\s*:/i.test(t)) break;
+      let mm;
+      if ((mm = t.match(/^(?:TALLA|COLOR|TAMA[ÑN]O|SIZE)\s*:\s*(.*)/i))) { talla = mm[1]; enTalla = true; continue; }
+      if ((mm = t.match(/^CANTIDAD\s*:\s*(\d+)?/i))) { enTalla = false; if (mm[1]) cant = +mm[1]; else if (/^\d+$/.test(lineas[j + 1]?.t || '')) cant = +lineas[j + 1].t; continue; }
+      if (/Precio unitario/i.test(t)) { enTalla = false; vioPrecio = true; precio = num(t.split(/unitario/i)[1]); if (precio == null && /\d/.test(lineas[j + 1]?.t || '')) precio = num(lineas[j + 1].t); if (precio != null) break; continue; }
+      if (vioPrecio && precio == null && /\d/.test(t)) { precio = num(t); break; }
+      if (enTalla && Math.abs(lineas[j].x - l.x) < 8 && !PARA.test(t)) talla += (talla.endsWith(' ') ? '' : ' ') + t;
+    }
+    const titulo = tit.map(x => x.t.trim()).join(' ').replace(/[\s,;-]+$/, '');
+    out.push({ sku: sku[1], titulo: titulo || 'Artículo del pedido', talla: talla.trim(), cant, precio, p: l.p, y: tit[0]?.y ?? l.y });
+  });
+  return out;
+}
+
+// Recorta la foto de cada artículo (la imagen que está a su altura en la misma página)
+async function fotosPedido(pdf, arts, fotos) {
+  const lienzos = {};
+  for (const a of arts) {
+    const f = fotos.find(r => r.p === a.p && a.y <= r.y2 + 20 && a.y >= r.y1 - 5 && r.x2 < 600);
+    if (!f) continue;
+    try {
+      if (!lienzos[a.p]) {
+        const pg = await pdf.getPage(a.p), vp = pg.getViewport({ scale: 3 });
+        const c = document.createElement('canvas'); c.width = vp.width; c.height = vp.height;
+        await pg.render({ canvasContext: c.getContext('2d'), viewport: vp }).promise;
+        lienzos[a.p] = { c, vp };
+      }
+      const { c, vp } = lienzos[a.p];
+      const [x1, y1, x2, y2] = vp.convertToViewportRectangle([f.x1, f.y1, f.x2, f.y2]);
+      const sx = Math.min(x1, x2), sy = Math.min(y1, y2), w = Math.abs(x2 - x1), h = Math.abs(y2 - y1);
+      const o = document.createElement('canvas'); o.width = Math.round(w); o.height = Math.round(h);
+      o.getContext('2d').drawImage(c, sx, sy, w, h, 0, 0, o.width, o.height);
+      a.foto = o.toDataURL('image/jpeg', 0.85);
+    } catch (e) { diag('Foto del pedido: ' + (e?.message || e)); }
+  }
+}
+
+// ¿Ya está entre mis ideas, sus pistas o un deseo de una lista que sigo? (para unirlo en vez de crear otro regalo)
+const PED_NO = new Set('con para del las los una uno unos unas por sin que muy mas the and for with mujer hombre nina nino talla color'.split(' '));
+const pedPalabras = t => new Set(normText(t || '').split(' ').filter(w => w.length > 2 && !PED_NO.has(w)).map(w => w.replace(/(es|s)$/, '')));
+function pedParecido(a, b) {
+  const wa = pedPalabras(a), wb = pedPalabras(b); if (!wa.size || !wb.size) return 0;
+  const c = [...wa].filter(w => wb.has(w)).length, m = Math.min(wa.size, wb.size);
+  return c && (c >= 2 || m <= 2) ? c / m : 0;
+}
+function pedCandidatos(a) {
+  const yaRegalo = new Set(gifts().map(g => g.fromWish?.wishId).filter(Boolean));
+  const c = [
+    ...gifts().filter(g => g.status === 'idea').map(g => ({ tipo: 'idea', x: g, t: g.title, foto: g.photo, donde: `💡 Idea para ${person(g.personId)?.name || 'sin decidir'}` })),
+    ...db.list('wish').filter(w => wishSt(w) === 'pending').map(w => ({ tipo: 'pista', x: w, t: w.title || w.note || '', foto: w.image, donde: `🕵️ Pista de ${person(w.personId)?.name || '?'}` })),
+    ...db.list('mywish').filter(w => w.listId !== myListId() && !yaRegalo.has(w.id)).map(w => ({ tipo: 'deseo', x: w, t: w.title || '', foto: w.image, donde: `⭐ Lista de ${listInfo.lists?.[w.listId]?.owner_name || person(wlinkOf(w.listId)?.personId)?.name || 'alguien'}` })),
+  ];
+  c.forEach(k => k.score = pedParecido(a.titulo + ' ' + a.talla, k.t));
+  return c;
+}
+const pedFila = (k, i) => `<button type="button" class="card row clickable" data-cand="${i}" style="width:100%;text-align:left;gap:10px;margin-bottom:6px;border:0">
+  ${k.foto ? `<img src="${k.foto}" alt="" style="width:44px;height:44px;object-fit:cover;border-radius:8px">` : '<span style="font-size:1.6rem">🎁</span>'}
+  <span><b>${esc(myWishLabel({ title: k.t }))}</b><br><span class="muted small">${esc(k.donde)}</span></span></button>`;
+// Elegido uno que ya existía → su formulario relleno con lo del pedido (estado «Pedido», precio pagado, foto si no tenía)
+function pedUnir(k, a, extra, onSaved) {
+  const nota = n => [n, extra.notes].filter(Boolean).join('\n');
+  if (k.tipo === 'idea') {
+    const g = db.items.get(k.x.id);
+    return giftForm({ ...g, status: 'pedido', price: a.precio ?? g.price, priceMin: a.precio != null ? null : g.priceMin, priceMax: a.precio != null ? null : g.priceMax,
+      shop: g.shop || extra.shop, photo: g.photo || extra.photo, notes: nota(g.notes) }, {}, { onSaved });
+  }
+  const w = k.x;
+  if (k.tipo === 'pista') return giftForm({}, { personId: w.personId, title: w.title || extra.title, links: w.url ? [w.url] : [], photo: w.image || extra.photo,
+    price: a.precio, status: 'pedido', shop: extra.shop, notes: nota(w.note) }, { onSaved: async g => { await setWish(w.id, 'gift', { giftId: g.id }); return onSaved(g); } });
+  const l = wlinkOf(w.listId);
+  giftForm({}, { personId: l?.personId || '', title: w.title || extra.title, links: wishLinks(w), photo: w.image || extra.photo, price: a.precio, status: 'pedido',
+    shop: w.shop || extra.shop, shopLoc: w.shopLoc || null, notes: nota(w.note), fromWish: { listId: w.listId, wishId: w.id } }, { onSaved });
+}
+
+async function importarPedido(file) {
+  toast('Leyendo el pedido…', 2500);
+  let arts, tienda = 'Shein', numPed = '', fecha = '';
+  try {
+    const { pdf, lineas, fotos } = await leerPdf(file);
+    const todo = lineas.map(l => l.t).join('\n');
+    tienda = /SHEIN/i.test(todo) ? 'Shein' : /temu/i.test(todo) ? 'Temu' : /aliexpress/i.test(todo) ? 'AliExpress' : /amazon/i.test(todo) ? 'Amazon' : '';
+    numPed = (todo.match(/N[úu]mero de Pedido:?\s*\n?\s*([A-Z0-9]{8,})/i) || [])[1] || '';
+    fecha = (todo.match(/Fecha de Pago:?\s*\n?\s*([^\n]+)/i) || [])[1]?.trim() || '';
+    arts = articulosPedido(lineas);
+    if (arts.length) await fotosPedido(pdf, arts, fotos);
+  } catch (e) { diag('Pedido PDF: ' + (e?.message || e)); return toast(e?.message?.includes('lector') ? e.message : 'No he podido leer ese PDF', 5000); }
+  if (!arts.length) return toast('No he encontrado artículos en ese PDF. De momento sé leer los pedidos de Shein (el correo de «Confirmación de su pedido» guardado como PDF).', 7000);
+  const vistos = JSON.parse(localStorage.pedidosVistos || '{}');
+  const res = { regalos: 0, fuera: 0 };
+  const sig = i => {
+    if (i >= arts.length) return toast(`Pedido terminado: ${res.regalos} regalo${res.regalos === 1 ? '' : 's'} guardado${res.regalos === 1 ? '' : 's'}${res.fuera ? `, ${res.fuera} sin guardar` : ''}`, 4000);
+    const a = arts[i], clave = (numPed || tienda) + ':' + a.sku, ya = vistos[clave];
+    const cands = pedCandidatos(a), top = cands.filter(k => k.score >= 0.5).sort((x, y) => y.score - x.score).slice(0, 3);
+    const marcar = () => { vistos[clave] = todayISO(); localStorage.pedidosVistos = JSON.stringify(vistos); };
+    openSheet({
+      title: `📦 ${tienda || 'Pedido'} · ${i + 1} de ${arts.length}`, cancelLabel: 'Terminar',
+      body: `${a.foto ? `<img class="big-img" src="${a.foto}" alt="" style="max-height:260px;object-fit:contain;margin-bottom:8px">` : ''}
+        <div class="card"><b>${esc(a.titulo)}</b>${a.talla ? `<div class="muted small">${esc(a.talla)}</div>` : ''}
+          <div style="margin-top:4px">${a.precio != null ? eur(a.precio) : 'Sin precio'}${a.cant > 1 ? ` · ${a.cant} unidades` : ''}</div></div>
+        ${ya ? `<p class="card small">⚠️ Este artículo ya lo repartiste el ${fmtDate(ya)}: mira si ya está guardado para que no salga repetido.</p>` : ''}
+        ${top.length ? `<p style="margin:10px 2px 6px"><b>¿Es alguno de estos que ya tenías?</b> <span class="muted small">Tócalo y se une (no se crea otro).</span></p>${top.map(k => pedFila(k, cands.indexOf(k))).join('')}` : ''}
+        ${cands.length ? `<div class="btn-row"><button type="button" class="btn secondary small" id="pdBuscar">🔎 Buscar entre mis ideas, pistas y listas</button></div>` : ''}
+        <p class="muted small" style="margin-top:10px">${top.length ? 'Si no es ninguno:' : '¿Es un regalo? Si lo es, elige para quién y para qué evento en el siguiente paso.'}</p>
+        <div class="btn-row"><button type="button" class="btn${top.length ? ' secondary' : ''}" id="pdSi">🎁 Es un regalo nuevo</button></div>
+        <div class="btn-row"><button type="button" class="btn secondary" id="pdNo">🗑 No es regalo (siguiente)</button></div>`,
+      onOpen: form => {
+        const extra = { title: a.titulo.slice(0, 90), shop: tienda, photo: a.foto || null,
+          notes: [a.talla && 'Talla/color: ' + a.talla, a.cant > 1 && `${a.cant} unidades (el precio es de cada una)`,
+            `Pedido${tienda ? ' de ' + tienda : ''}${fecha ? ' del ' + fecha : ''}${numPed ? ' (nº ' + numPed + ')' : ''}`].filter(Boolean).join('\n') };
+        const hecho = () => { marcar(); res.regalos++; setTimeout(() => sig(i + 1), 400); };
+        const aviso = txt => sheet.querySelector('form')?.insertAdjacentHTML('afterbegin', `<p class="card small" style="margin:0 0 12px">📦 Artículo ${i + 1} de ${arts.length} del pedido. ${txt} Pulsa Guardar y pasaré al siguiente.</p>`);
+        const unir = k => { pedUnir(k, a, extra, hecho); aviso('Revisa lo que he puesto (estado «Pedido», precio, foto).'); };
+        form.querySelectorAll('[data-cand]').forEach(b => b.onclick = () => unir(cands[+b.dataset.cand]));
+        form.querySelector('#pdNo').onclick = () => { marcar(); res.fuera++; sig(i + 1); };
+        form.querySelector('#pdBuscar')?.addEventListener('click', () => openSheet({
+          title: '🔎 ¿Cuál es?', cancelLabel: 'Volver',
+          body: `<input type="search" id="pdQ" placeholder="Buscar…" style="width:100%;margin-bottom:8px"><div id="pdL"></div>`,
+          onOpen: f2 => {
+            const pinta = () => {
+              const q = normText(f2.querySelector('#pdQ').value);
+              const l = cands.map((k, n) => [k, n]).filter(([k]) => !q || normText(k.t + ' ' + k.donde).includes(q)).sort((x, y) => y[0].score - x[0].score);
+              f2.querySelector('#pdL').innerHTML = l.map(([k, n]) => pedFila(k, n)).join('') || '<p class="muted small">Nada con ese nombre.</p>';
+              f2.querySelectorAll('[data-cand]').forEach(b => b.onclick = () => unir(cands[+b.dataset.cand]));
+            };
+            f2.querySelector('#pdQ').oninput = pinta; pinta();
+            sheet.querySelector('[data-close]').onclick = () => sig(i);
+          },
+        }));
+        form.querySelector('#pdSi').onclick = () => {
+          giftForm({}, { ...extra, price: a.precio, status: 'pedido' }, { onSaved: hecho });
+          aviso('<b>Elige para quién es</b> y el evento.');
+        };
+      },
+    });
+  };
+  sig(0);
 }

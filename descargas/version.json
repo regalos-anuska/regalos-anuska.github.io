@@ -1,7 +1,14 @@
 {
-  "versionCode": 21,
-  "versionName": "3.0",
+  "versionCode": 22,
+  "versionName": "3.1",
   "changes": [
+    {
+      "code": 22,
+      "name": "3.1",
+      "items": [
+        "📥 Comparte con Mi Regalario el PDF de un pedido de Shein y reparte los artículos como regalos, uno a uno"
+      ]
+    },
     {
       "code": 21,
       "name": "3.0",
