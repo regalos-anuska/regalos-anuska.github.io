@@ -5547,7 +5547,8 @@ function alexaRevisar(id) {
 const alexaAjustes = () => `<h2>🗣 Alexa</h2>
   <div class="card">${!db.getSession() ? '<p class="muted small" style="margin:0">Para usar Alexa hay que entrar con tu cuenta.</p>'
     : `<p class="small" style="margin:0 0 8px">Apunta ideas de regalo hablando con Alexa y pregúntale qué te falta por comprar.</p>
-      <div class="btn-row" style="margin:0"><button type="button" class="btn" data-alexa-link>🗣 Alexa</button></div>`}</div>`;
+      <div class="btn-row" style="margin:0"><button type="button" class="btn" data-alexa-link>🗣 Alexa</button></div>
+      <p class="muted small" style="margin:8px 0 0">🧪 En pruebas: solo funciona con las cuentas de Amazon que Anuska ha invitado. <button type="button" class="link" data-acceso="alexa">✉️ Pedir acceso</button></p>`}</div>`;
 const FRASES_ALEXA = `<p class="small">✍️ Para apuntar, en dos pasos: <b>«Alexa, abre Mi Regalario»</b> y, cuando te conteste, <b>«Apunta un pañuelo para mi hermana»</b> (o «apunta unos auriculares de 40 euros para Katy para Navidad»). Te sale en <b>Personas</b> para revisarlo antes de guardarlo.</p>
   <p class="small">❓ Para preguntar: <b>«Alexa, abre Mi Regalario»</b> y luego <b>«¿Qué me falta por comprar?»</b>, «¿Cuánto llevo gastado en Navidad?», «¿Cuál es el próximo cumpleaños?» o «¿Cuándo es el cumpleaños de Katy?». Nunca dice qué regalo es (lo oye quien esté cerca).</p>`;
 async function alexaVentana(nuevo = false) {
@@ -5987,16 +5988,53 @@ const gmailAjustes = () => `<h2>📧 Pedidos del correo</h2>
     ${localStorage.gmailRecientes && localStorage.gmailRecientes !== '[]' ? `<p class="small" style="margin:8px 0 0"><button type="button" class="link" data-gmail-recientes>📜 Últimos correos revisados</button></p>` : ''}
     ${gmailSet('gmailOcultos').size ? `<p class="small" style="margin:8px 0 0"><button type="button" class="link" data-gmail-ocultos>🙈 Tiendas que no se enseñan (${gmailSet('gmailOcultos').size})</button></p>` : ''}</div>`;
 const gmailTok = () => { try { const t = JSON.parse(localStorage.gmailTok || 'null'); return t && t.exp > Date.now() + 60000 ? t.t : null; } catch { return null; } };
-function gmailConectar() {
+// 🧪 Funciones en pruebas (Gmail y Alexa): solo para quien Anuska ha añadido. «✉️ Pedir acceso» prepara un correo para ella.
+const CORREO_PROYECTOS = 'aegbg.proyectos@gmail.com';
+function pedirAcceso(tipo) {
+  const T = tipo === 'alexa'
+    ? { que: 'usar Alexa con Mi Regalario', campo: 'El correo de tu cuenta de Amazon (la de tu Alexa)', nota: 'Te llegará una invitación de Amazon a ese correo: acéptala y ya podrás enlazarla.' }
+    : { que: 'buscar pedidos en Gmail con Mi Regalario', campo: 'Tu Gmail (donde te llegan los correos de tus compras)', nota: 'Cuando te avise de que ya estás, pulsa otra vez «Buscar pedidos en Gmail».' };
+  openSheet({
+    title: '✉️ Pedir acceso', cancelLabel: 'Cerrar',
+    body: `<p class="small">Esta función está en pruebas: solo funciona con las cuentas que Anuska añade a mano. Escribe tu correo y se abrirá tu app de correo con el mensaje preparado; solo tienes que pulsar <b>Enviar</b>.</p>
+      <label class="field"><span>${T.campo}</span><input name="mail" type="email" autocomplete="email" placeholder="nombre@gmail.com"></label>
+      <div class="btn-row"><button type="button" class="btn" id="paEnviar">✉️ Preparar el correo</button></div>
+      <p class="muted small">${T.nota}</p>`,
+    onOpen: form => form.querySelector('#paEnviar').onclick = () => {
+      const m = form.mail.value.trim();
+      if (!/^\S+@\S+\.\S+$/.test(m)) return toast('Escribe el correo', 3000);
+      const quien = localStorage.myName || '';
+      openExternal(`mailto:${CORREO_PROYECTOS}?subject=${encodeURIComponent('Mi Regalario: quiero ' + T.que)}&body=${encodeURIComponent(`Hola, Anuska:\n\nQuiero ${T.que}.\nMi correo es: ${m}\n${quien ? '\n' + quien + '\n' : ''}`)}`);
+      closeSheet();
+    },
+  });
+}
+function gmailBeta() {
+  openSheet({
+    title: '🧪 Pedidos de Gmail', cancelLabel: 'Cerrar',
+    body: `<p>Esta función está <b>en pruebas</b>: solo funciona si Anuska ha añadido tu Gmail a la lista de personas que la prueban.</p>
+      <div class="btn-row"><button type="button" class="btn" id="gbSi">Ya me ha añadido: conectar</button></div>
+      <div class="btn-row"><button type="button" class="btn secondary" id="gbPedir">✉️ Pedir acceso</button></div>
+      <p class="muted small">Si al conectar Google te dice «Acceso bloqueado» o «Error 403», es que todavía no estás en la lista: vuelve aquí y pide acceso.</p>`,
+    onOpen: form => {
+      form.querySelector('#gbSi').onclick = () => { closeSheet(); gmailConectar(true); };
+      form.querySelector('#gbPedir').onclick = () => pedirAcceso('gmail');
+    },
+  });
+}
+function gmailConectar(yaAvisado = false) {
   if (!GMAIL_CLIENT) return toast('Todavía falta terminar de prepararlo en Google', 4000);
   if (gmailTok()) return gmailPedidos();
+  if (!yaAvisado && !localStorage.gmailOk && !localStorage.gmailVistos) return gmailBeta();
   openExternal('https://accounts.google.com/o/oauth2/v2/auth?' + new URLSearchParams({
     client_id: GMAIL_CLIENT, redirect_uri: 'https://miregalario.web.app/gmail.html', response_type: 'token',
     scope: 'https://www.googleapis.com/auth/gmail.readonly', prompt: 'select_account', state: NATIVE ? 'gmail-apk' : 'gmail' }));
 }
 function gmailVuelta(q) {
+  if (q.get('error') === 'access_denied' && !localStorage.gmailOk) return whenUnlocked(() => setTimeout(gmailBeta, 500));
   if (q.get('error') || !q.get('access_token')) return toast(q.get('error') === 'access_denied' ? 'No has dado permiso para leer Gmail' : 'No se ha podido conectar con Gmail: ' + (q.get('error') || '?'), 6000);
   localStorage.gmailTok = JSON.stringify({ t: q.get('access_token'), exp: Date.now() + (+q.get('expires_in') || 3600) * 1000 });
+  localStorage.gmailOk = '1';
   whenUnlocked(() => setTimeout(gmailPedidos, 500));
 }
 async function gmailApi(path) {
@@ -6246,6 +6284,7 @@ document.addEventListener('click', e => {
     onOpen: form => form.querySelectorAll('[data-otra]').forEach(b => b.onclick = () => { closeSheet(); gmailPedidos([rec[+b.dataset.otra].id]); }),
   });
 });
+document.addEventListener('click', e => { const b = e.target.closest?.('[data-acceso]'); if (b) pedirAcceso(b.dataset.acceso); });
 // Lista de remitentes ocultos, para volver a enseñar alguno
 document.addEventListener('click', e => {
   if (!e.target.closest?.('[data-gmail-ocultos]')) return;
