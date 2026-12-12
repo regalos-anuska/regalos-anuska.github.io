@@ -1232,8 +1232,9 @@ function newPasswordForm(fromEmail) {
 
 // 🎁 Novedades: se enseñan una vez al abrir cuando hay algo nuevo desde la última vez (localStorage.newsSeen).
 // Al cambiar la app con algo que se note, añadir una entrada arriba con el número de versión nuevo.
-const WEB_V = 117;
+const WEB_V = 118;
 const NEWS = [
+  [118, ['🔔 Avisos: ya no salen repetidos. En los regalos compartidos cada una ve solo los suyos (antes te llegaban también los de las demás, incluso de lo que habías añadido tú), y en las listas de deseos no se repiten al usar la app en el móvil y en el ordenador.']],
   [116, ['📥 Pedidos de Shein: guarda el correo de confirmación como PDF (Gmail → ⋮ → Imprimir → Guardar como PDF) y compártelo con Mi Regalario. Te enseña los artículos uno a uno, con su foto y su precio, y eliges para quién es cada uno o si no es regalo. Si ya lo tenías como idea, pista o en la lista de deseos de alguien, te lo propone para unirlo en vez de crear otro. Necesita la app nueva (3.1).']],
   [115, ['🎉 El día del cumpleaños de alguien, en Personas sale resaltado con confeti todo el día, para acordarte a simple vista.']],
   [114, ['🤝 Regalos compartidos: al salir de un grupo creado por ti, ya desaparece de la lista. Y dentro del grupo se puede cambiar con qué persona y evento de tu lista se ve («Cambiar»).']],
@@ -2508,12 +2509,28 @@ Lo que le salió a cada uno dejará de valer: todos tendrán que volver a entrar
 // Elementos 'notice' (se sincronizan entre mis aparatos: lo leído en uno vale en todos):
 // { kind:'notice', src:'list'|'gift'|'amigo-gone', listId, giftId, eventId, text, at, read, hl:{wishId: etiqueta}, hlDone }
 // Id fijo (uuidFrom) para que el móvil y el PC no creen el mismo aviso dos veces.
-const notices = () => db.list('notice').sort((a, b) => (b.at || '').localeCompare(a.at || ''));
+// Los avisos de regalos compartidos llevan el grupo en `gid`, NO en `groupId`: todo lo que lleva groupId lo ve el grupo entero
+// (compartir.sql), y cada una recibía también los avisos de las demás (versión 118). Los antiguos, con groupId, no se enseñan.
+const notices = () => db.list('notice').filter(n => !n.groupId).sort((a, b) => (b.at || '').localeCompare(a.at || ''));
 async function addNotice(key, data) {
   const id = await uuidMine('notice:' + key);
   if (db.items.has(id) || db.items.has(await uuidFrom('notice:' + key))) return false;   // también el id antiguo, para no repetir avisos   // ya existe (aunque se haya borrado): no se repite
   await db.save({ id, kind: 'notice', at: new Date().toISOString(), read: false, ...data });
   return true;
+}
+// Lo último que se avisó de cada deseo en CUALQUIERA de mis aparatos (también avisos ya borrados): Map(id → {ev:'new'|'back'|'gone', at}).
+// Así el móvil y el PC no repiten «ya no está» ni confunden uno nuevo con «vuelve a estar» (versión 118).
+function lastWishNotices(lid) {
+  const m = new Map(), porTexto = new Map();
+  const pon = (map, k, ev, at) => { if (!map.has(k) || map.get(k).at < at) map.set(k, { ev, at }); };
+  for (const n of db.items.values()) {
+    if (n.kind !== 'notice' || n.src !== 'list' || n.listId !== lid) continue;
+    if (n.evs) { for (const [id, ev] of Object.entries(n.evs)) pon(m, id, ev, n.at || ''); continue; }
+    // avisos anteriores a la versión 118: solo se sabe por el texto
+    const r = /^(Ha añadido )?«([\s\S]*)»( ya no está| vuelve a estar)?$/.exec(n.text || '');
+    if (r && (r[1] || r[3])) pon(porTexto, r[2], r[1] ? 'new' : r[3] === ' ya no está' ? 'gone' : 'back', n.at || '');
+  }
+  return (id, title) => { const a = m.get(id), b = porTexto.get(title); return a && b ? (a.at >= b.at ? a : b) : a || b; };
 }
 const unreadCount = () => notices().filter(n => !n.read).length + Object.values(ssInfo.notes || {}).flat().length;
 function renderBell() {
@@ -2536,12 +2553,15 @@ async function detectListChanges() {
     next[lid] = cur;
     const old = snap[lid];
     if (!old) continue;   // lista nueva en este aparato: punto de partida, sin avisos de lo que ya tenía
-    const list = []; // [{id, text, hl, key}]
+    const list = []; // [{id, text, hl, key, ev}]
+    const lastOf = lastWishNotices(lid);
     for (const [id, s] of Object.entries(cur)) {
       const o = old[id];
       if (!o) {
-        const back = db.items.has(await uuidMine('notice:list:' + id + ':new')) || db.items.has(await uuidFrom('notice:list:' + id + ':new'));
-        list.push({ id, key: back ? `list:${id}:back:${todayISO()}` : `list:${id}:new`, text: back ? `«${s.t}» vuelve a estar` : `Ha añadido «${s.t}»`, hl: '🆕 Nuevo' });
+        const last = lastOf(id, s.t);
+        if (last && last.ev !== 'gone') continue;   // ya se avisó en otro aparato
+        list.push(last ? { id, ev: 'back', key: `list:${id}:back:${last.at}`, text: `«${s.t}» vuelve a estar`, hl: '🆕 Nuevo' }
+          : { id, ev: 'new', key: `list:${id}:new`, text: `Ha añadido «${s.t}»`, hl: '🆕 Nuevo' });
         continue;
       }
       const ch = [], tags = [];
@@ -2554,15 +2574,19 @@ async function detectListChanges() {
       if (o.i !== s.i) { ch.push('la foto'); tags.push('📷 foto'); }
       if (ch.length) list.push({ id, key: `list:${id}:${db.items.get(id)?.updated_at || todayISO()}`, text: `Ha cambiado «${s.t}»: ${ch.join(', ')}`, hl: tags.join(' · ') });
     }
-    for (const [id, o] of Object.entries(old)) if (!cur[id]) list.push({ id, key: `list:${id}:gone:${todayISO()}`, text: `«${o.t}» ya no está`, hl: null });
+    for (const [id, o] of Object.entries(old)) if (!cur[id]) {
+      const last = lastOf(id, o.t);
+      if (last?.ev === 'gone') continue;   // ya se avisó en otro aparato
+      list.push({ id, ev: 'gone', key: `list:${id}:gone:${last?.at || ''}`, text: `«${o.t}» ya no está`, hl: null });
+    }
     if (!list.length) continue;
     if (list.length > 6) {   // muchos cambios a la vez (p. ej. ha pasado un chat entero): un solo aviso
       const nNew = list.filter(x => x.hl === '🆕 Nuevo').length, nGone = list.filter(x => !x.hl).length, nCh = list.length - nNew - nGone;
       const text = [nNew && `ha añadido ${nNew}`, nCh && `ha cambiado ${nCh}`, nGone && `${nGone} ya no está${nGone === 1 ? '' : 'n'}`].filter(Boolean).join(', ');
       const hl = Object.fromEntries(list.filter(x => x.hl).map(x => [x.id, x.hl]));
-      if (await addNotice(`list:${lid}:batch:${list.map(x => x.key).sort().join(',')}`, { src: 'list', listId: lid, text: text.charAt(0).toUpperCase() + text.slice(1) + ' cosas', hl })) added++;
+      if (await addNotice(`list:${lid}:batch:${list.map(x => x.key).sort().join(',')}`, { src: 'list', listId: lid, text: text.charAt(0).toUpperCase() + text.slice(1) + ' cosas', hl, evs: Object.fromEntries(list.filter(x => x.ev).map(x => [x.id, x.ev])) })) added++;
     } else {
-      for (const x of list) if (await addNotice(x.key, { src: 'list', listId: lid, text: x.text, hl: x.hl ? { [x.id]: x.hl } : {} })) added++;
+      for (const x of list) if (await addNotice(x.key, { src: 'list', listId: lid, text: x.text, hl: x.hl ? { [x.id]: x.hl } : {}, ...(x.ev ? { evs: { [x.id]: x.ev } } : {}) })) added++;
     }
   }
   localStorage.wishSnap = JSON.stringify(next);
@@ -2612,8 +2636,8 @@ async function detectGroupChanges() {
     }
     if (!list.length) continue;
     if (list.length > 6) {   // muchos cambios a la vez: un solo aviso
-      if (await addNotice(`group:${gid}:batch:${list.map(x => x.key).sort().join(',')}`, { src: 'group', groupId: gid, text: `🤝 Hay ${list.length} cambios en los regalos compartidos${where}` })) added++;
-    } else for (const x of list) if (await addNotice(x.key, { src: 'group', groupId: gid, giftId: x.id, text: x.text })) added++;
+      if (await addNotice(`group:${gid}:batch:${list.map(x => x.key).sort().join(',')}`, { src: 'group', gid, text: `🤝 Hay ${list.length} cambios en los regalos compartidos${where}` })) added++;
+    } else for (const x of list) if (await addNotice(x.key, { src: 'group', gid, giftId: x.id, text: x.text })) added++;
   }
   localStorage.groupSnap = JSON.stringify(next);
   if (added) { toast(`🔔 Hay ${added === 1 ? 'un aviso nuevo' : added + ' avisos nuevos'} en tus regalos compartidos`, 4000); renderBell(); }
@@ -2655,7 +2679,7 @@ async function openNotice(id) {
   }
   if (n.src === 'gift') { const g = db.items.get(n.giftId); return g && !g.deleted ? giftForm(viewGift(g)) : toast('Ese regalo ya no está', 3000); }
   if (n.src === 'bday') { const p = person(n.personId); if (!p) return toast('Esa persona ya no está', 3000); const nx = nextBday(p), ev = nx && bdayEvent(p, nx.iso); return ev ? go('evento', ev.id) : bdayEventForm(p); }
-  if (n.src === 'group') { const g = n.giftId && db.items.get(n.giftId); return g && !g.deleted ? giftForm(viewGift(g)) : showGroup(n.groupId); }
+  if (n.src === 'group') { const g = n.giftId && db.items.get(n.giftId); return g && !g.deleted ? giftForm(viewGift(g)) : showGroup(n.gid); }
   if (n.src === 'apk') return go('ajustes');
   if (n.src === 'amigo-gone') { const e = db.items.get(n.eventId); return e && !e.deleted ? go('evento', e.id) : toast('Ese evento ya se borró', 3000); }
 }
