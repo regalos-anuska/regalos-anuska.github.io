@@ -1232,8 +1232,9 @@ function newPasswordForm(fromEmail) {
 
 // 🎁 Novedades: se enseñan una vez al abrir cuando hay algo nuevo desde la última vez (localStorage.newsSeen).
 // Al cambiar la app con algo que se note, añadir una entrada arriba con el número de versión nuevo.
-const WEB_V = 118;
+const WEB_V = 119;
 const NEWS = [
+  [119, ['📄 Listas de deseos en PDF, para quien no tiene la app: dentro de una lista, pulsa «📄 Enviar en PDF» y mándala por WhatsApp o imprímela. Salen las fotos, los precios, los corazones y los enlaces para tocarlos; no sale lo que ya está cogido ni lo pausado. En Android hace falta la app 3.2.']],
   [118, ['🔔 Avisos: ya no salen repetidos. En los regalos compartidos cada una ve solo los suyos (antes te llegaban también los de las demás, incluso de lo que habías añadido tú), y en las listas de deseos no se repiten al usar la app en el móvil y en el ordenador.']],
   [116, ['📥 Pedidos de Shein: guarda el correo de confirmación como PDF (Gmail → ⋮ → Imprimir → Guardar como PDF) y compártelo con Mi Regalario. Te enseña los artículos uno a uno, con su foto y su precio, y eliges para quién es cada uno o si no es regalo. Si ya lo tenías como idea, pista o en la lista de deseos de alguien, te lo propone para unirlo en vez de crear otro. Necesita la app nueva (3.1).']],
   [115, ['🎉 El día del cumpleaños de alguien, en Personas sale resaltado con confeti todo el día, para acordarte a simple vista.']],
@@ -1650,7 +1651,7 @@ function viewMyList() {
   return `<div class="card">
     <div class="muted small">Ve apuntando lo que te gustaría que te regalaran, en cualquier momento del año. No cuenta en ningún presupuesto.</div>
     <div class="small" style="margin-top:6px">${fs.length ? '👀 La ven: <b>' + esc(fs.map(f => f.name || '¿?').join(', ')) + '</b>' : '<span class="muted">Todavía no la has compartido con nadie.</span>'}</div>
-    <div class="btn-row"><button class="btn small" data-act="share-list">📤 Compartir mi lista</button><button class="btn small secondary" data-act="reset-list">🔄 Actualizar para todos</button></div>
+    <div class="btn-row"><button class="btn small" data-act="share-list">📤 Compartir mi lista</button><button class="btn small secondary" data-act="reset-list">🔄 Actualizar para todos</button><button class="btn small secondary" data-act="pdf-list" data-id="me">📄 Enviar en PDF</button></div>
   </div>
   <button class="btn secondary small" data-act="paste-chat" data-id="__me" style="margin-bottom:8px">📋 Pegar mensajes de WhatsApp</button>
     <button class="btn secondary small" data-act="chat-file" data-id="__me" style="margin-bottom:8px">📂 Abrir chat exportado</button>
@@ -1672,6 +1673,7 @@ function viewOtherList(l) {
   return `<div class="card">
     <div class="muted small">Lo que a ${who} le gustaría que le regalaran.<br>💡 lo pasa a tus ideas${p ? ` para <b>${esc(p.name)}</b>` : ''}. ✔ Cogido lo quita para los demás que ven esta lista: ${who} lo sigue viendo y nadie sabe quién fue.</div>
     ${p ? '' : `<div class="btn-row"><button class="btn small" data-act="link-list" data-id="${l.id}">Elegir a quién corresponde en mi lista</button></div>`}
+    ${vis.length ? `<div class="btn-row"><button class="btn small secondary" data-act="pdf-list" data-id="${l.id}">📄 Enviar en PDF (a quien no tiene la app)</button></div>` : ''}
   </div>
   ${vis.map(w => myWishRow(w, acts(w))).join('') || '<div class="card muted small">No queda nada disponible en esta lista.</div>'}
   ${mineMarked.length ? `<h2>✔ Quitados por ti (${mineMarked.length})</h2>
@@ -5231,6 +5233,7 @@ document.addEventListener('click', async e => {
     case 'edit-mywish': myWishForm(db.items.get(id)); break;
     case 'view-mywish': otherWishView(db.items.get(id)); break;
     case 'share-list': shareMyList(); break;
+    case 'pdf-list': await enviarListaPdf(id); break;
     case 'follow-list': followListForm(); break;
     case 'link-list': linkListForm(id); break;
     case 'wish-idea': wishToIdea(id); break;
@@ -6021,3 +6024,121 @@ function pedirAcceso(tipo) {
   });
 }
 document.addEventListener('click', e => { const b = e.target.closest?.('[data-acceso]'); if (b) pedirAcceso(b.dataset.acceso); });
+
+// ---------- 📄 Una lista de deseos en PDF (versión 119), para quien no usa la app ----------
+// Lo hace el propio aparato con jsPDF (gratis, se carga solo al usarlo; la lista no se envía a nadie).
+// Fuera: los pausados y, en la lista de otra persona, lo ya cogido o comprado. En la lista propia la app no sabe (ni dice) qué está cogido.
+const JSPDF = 'https://cdn.jsdelivr.net/npm/jspdf@4.2.1/dist/jspdf.umd.min.js', JSPDF_SRI = 'sha384-qovJwSBbRDPP5cEjCp8S0UP66wrvnjaa60XMOGzTNanrThcrGfXfnZkvgY8N1KT3';
+const APK_PDF = 23;   // .apk 3.2: ShareIn.shareFile admite el nombre del archivo (antes salía como .jpg)
+let jspdfCarga = null;
+function cargarJspdf() {
+  return jspdfCarga ||= new Promise((ok, mal) => {
+    if (window.jspdf) return ok(window.jspdf.jsPDF);
+    const s = document.createElement('script'); s.src = JSPDF; s.integrity = JSPDF_SRI; s.crossOrigin = 'anonymous';
+    s.onload = () => ok(window.jspdf.jsPDF);
+    s.onerror = () => { jspdfCarga = null; s.remove(); mal(new Error('Para preparar el PDF hace falta conexión a internet')); };
+    document.head.append(s);
+  });
+}
+// Las letras del PDF no tienen emojis ni símbolos raros: se quitan (tildes, ñ y € sí valen)
+const pdfTxt = t => String(t ?? '').normalize('NFC').replace(/[‐‑‒]/g, '-').replace(/[^\n\x20-\x7e\xa0-\xff€–—‘’“”•…]/gu, '').replace(/\xa0/g, ' ').replace(/[ \t]+/g, ' ').trim();
+// Foto entera sobre fondo blanco, en JPEG (da igual el formato original)
+async function pdfFoto(src, lado = 520) {
+  let url = src;
+  try {
+    if (!/^data:/.test(src)) url = URL.createObjectURL(await (await fetch(src)).blob());
+    const im = new Image(); await new Promise((ok, mal) => { im.onload = ok; im.onerror = mal; im.src = url; });
+    const k = Math.min(1, lado / Math.max(im.naturalWidth, im.naturalHeight)), c = document.createElement('canvas');
+    c.width = Math.max(1, Math.round(im.naturalWidth * k)); c.height = Math.max(1, Math.round(im.naturalHeight * k));
+    const x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height); x.drawImage(im, 0, 0, c.width, c.height);
+    return { data: c.toDataURL('image/jpeg', .8), w: c.width, h: c.height };
+  } catch { return null; } finally { if (url !== src) URL.revokeObjectURL(url); }
+}
+const pdfDeseos = lid => (lid === 'me' ? myWishes() : visibleWishes(lid).filter(w => { const g = giftFromWish(w.id); return !(g && bought(g)); }))
+  .sort((a, b) => (+b.stars || 0) - (+a.stars || 0) || byNew(a, b));
+async function listaPdf(ws, quien, mia) {
+  const JsPDF = await cargarJspdf(), d = new JsPDF({ unit: 'mm', format: 'a4', compress: true });
+  const M = 12, GAP = 6, W = (210 - 2 * M - GAP) / 2, H = 58, PASO = 62, FILAS = 4, TOP = 36, FOTO = 44, PT = .3528;
+  const fecha = new Date().toLocaleDateString('es-ES', { day: 'numeric', month: 'long', year: 'numeric' });
+  const titulo = pdfTxt(quien ? `Lista de deseos de ${quien}` : 'Lista de deseos'), pags = Math.ceil(ws.length / (FILAS * 2));
+  const letra = (pt, color, negrita) => { d.setFont('helvetica', negrita ? 'bold' : 'normal'); d.setFontSize(pt); d.setTextColor(color); };
+  const lineas = (t, ancho, max) => {
+    const l = d.splitTextToSize(t, ancho); if (l.length <= max) return l;
+    const r = l.slice(0, max); let u = r[max - 1]; while (u && d.getTextWidth(u + '…') > ancho) u = u.slice(0, -1); r[max - 1] = u.trimEnd() + '…'; return r;
+  };
+  const corazon = (x, y, s, lleno) => {   // dibujado: las letras del PDF no tienen ♥
+    d.setFillColor(lleno ? '#e0435a' : '#e6dfe0');
+    d.moveTo(x, y); d.curveTo(x - .75 * s, y - .55 * s, x - .5 * s, y - 1.15 * s, x, y - .7 * s); d.curveTo(x + .5 * s, y - 1.15 * s, x + .75 * s, y - .55 * s, x, y); d.close(); d.fill();
+  };
+  for (let i = 0; i < ws.length; i++) {
+    const w = ws[i], k = i % (FILAS * 2);
+    if (!k) {
+      if (i) d.addPage();
+      letra(20, '#7a1f2e', true); d.text(lineas(titulo, 186, 1), M, 19);
+      letra(10, '#555555'); d.text(`A fecha de ${fecha} · ${ws.length} deseo${ws.length === 1 ? '' : 's'}`, M, 25.5);
+      d.text(`Pregunta antes de comprar${mia ? ' a otros de la familia' : ''}: puede que alguien ya lo haya cogido después de ese día.`, M, 30.5);
+      letra(8.5, '#888888'); d.text('Hecho con Mi Regalario', M, 290); d.text(`${i / (FILAS * 2) + 1} / ${pags}`, 198, 290, { align: 'right' });
+    }
+    const x = M + (k % 2) * (W + GAP), y = TOP + Math.floor(k / 2) * PASO, tx = x + FOTO + 7, tw = W - FOTO - 10, fin = y + H - 3;
+    d.setDrawColor('#dccfcf'); d.setLineWidth(.3); d.roundedRect(x, y, W, H, 3, 3, 'S');
+    const links = wishLinks(w).filter(u => /^https?:\/\//i.test(u)), f = w.image && await pdfFoto(w.image), alto = H - 6;
+    if (f) {
+      const e = Math.min(FOTO / f.w, alto / f.h), fw = f.w * e, fh = f.h * e, fx = x + 3 + (FOTO - fw) / 2, fy = y + 3 + (alto - fh) / 2;
+      d.addImage(f.data, 'JPEG', fx, fy, fw, fh);
+      if (links[0]) d.link(fx, fy, fw, fh, { url: links[0] });
+    } else { d.setFillColor('#f6f0f0'); d.roundedRect(x + 3, y + 3, FOTO, alto, 2, 2, 'F'); letra(9, '#999999'); d.text('Sin foto', x + 3 + FOTO / 2, y + H / 2, { align: 'center' }); }
+    let ty = y + 4;
+    const pon = (t, pt, color, negrita, max) => {
+      t = pdfTxt(t); if (!t) return; letra(pt, color, negrita);
+      const al = pt * PT * 1.18, caben = Math.min(max, Math.floor((tope - ty) / al)); if (caben < 1) return;
+      for (const l of lineas(t, tw, caben)) { ty += al; d.text(l, tx, ty - al * .22); }
+      ty += 1.2;
+    };
+    const nl = Math.min(links.length, 3), tope = fin - (nl ? nl * 4.6 : 0);
+    pon(w.title || (links[0] ? shortLink(links[0]) : 'Sin nombre'), 11, '#222222', true, 4);
+    if (+w.stars) { for (let n = 0; n < 5; n++) corazon(tx + 1.7 + n * 4, ty + 3.4, 3.2, n < +w.stars); ty += 5.2; }
+    if (hasPrice(w)) pon(priceTxt(w), 11, '#7a1f2e', true, 1);
+    if ((w.shop || '').trim()) pon(w.shop, 9, '#444444', false, 2);
+    if (w.note) pon(w.note, 8.5, '#666666', false, 5);
+    letra(9, '#1a5fb4');
+    links.slice(0, 3).forEach((u, n) => {
+      const t = nl > 1 ? `Ver en la tienda (${n + 1})` : 'Ver en la tienda', ly = fin - (nl - 1 - n) * 4.6 - .6, an = d.getTextWidth(t);
+      d.text(t, tx, ly); d.setDrawColor('#1a5fb4'); d.setLineWidth(.2); d.line(tx, ly + .7, tx + an, ly + .7); d.link(tx, ly - 3.6, an, 4.6, { url: u });
+    });
+  }
+  d.setProperties({ title: titulo, creator: 'Mi Regalario' });
+  return { blob: d.output('blob'), pags };
+}
+async function enviarListaPdf(lid) {
+  const mia = lid === 'me', l = listInfo.lists?.[lid], ws = pdfDeseos(lid);
+  const quien = ((mia ? listInfo.mine?.owner_name || localStorage.myName : l?.owner_name) || '').trim();
+  if (!ws.length) return toast(mia ? 'Tu lista está vacía: añade antes algún deseo.' : 'No queda nada disponible en esta lista.', 3500);
+  if (NATIVE) {
+    const info = await nativeCall('ShareIn', 'appInfo').catch(() => null);
+    if ((info?.versionCode || 0) < APK_PDF) return alert('Para enviar la lista en PDF, primero actualiza la app: Ajustes → «Guía y app» → Actualizar.');
+  }
+  toast('Preparando el PDF…', 15000);
+  let r; try { r = await listaPdf(ws, quien, mia); } catch (e) { diag('PDF lista: ' + (e?.message || e)); return toast(/conexión/.test(e?.message || '') ? e.message : 'No se ha podido preparar el PDF', 4500); }
+  toast('PDF listo', 800);
+  const nombre = `Lista de deseos${quien ? ' de ' + quien : ''}`.replace(/[\\/:*?"<>|\x00-\x1f]/g, '').slice(0, 80) + '.pdf';
+  const file = new File([r.blob], nombre, { type: 'application/pdf' }), url = URL.createObjectURL(r.blob);
+  const puede = NATIVE || !!navigator.canShare?.({ files: [file] });
+  // Con botones (y no directo): el iPhone solo deja compartir justo al tocar
+  openSheet({
+    title: '📄 Lista en PDF', cancelLabel: 'Cerrar',
+    body: `<div class="card"><b>${esc(nombre)}</b><div class="muted small">${ws.length} deseo${ws.length === 1 ? '' : 's'} · ${r.pags} página${r.pags === 1 ? '' : 's'}</div>
+        <div class="btn-row">${puede ? '<button type="button" class="btn" id="pdfSend">📤 Enviar</button>' : ''}${NATIVE ? '' : `<a class="btn${puede ? ' secondary' : ''}" href="${url}" download="${esc(nombre)}">⬇️ Descargar</a><a class="btn secondary" href="${url}" target="_blank">🖨 Abrir o imprimir</a>`}</div></div>
+      <p class="muted small">Es la lista tal y como está hoy: no se actualiza sola.${mia ? ' Los pausados no salen. Puede incluir cosas que alguien ya te haya cogido: la app no te lo dice para no estropear la sorpresa.' : ` No sale lo que ya está cogido o comprado. <b>Mejor no se la mandes a ${esc(quien || 'su dueña')}</b>: vería lo que falta.`}</p>`,
+    onOpen: f => {
+      const b = f.querySelector('#pdfSend'); if (!b) return;
+      b.onclick = async () => {
+        if (!NATIVE) return navigator.share({ files: [file] }).catch(() => { });
+        try {
+          const data = await new Promise(ok => { const fr = new FileReader(); fr.onload = () => ok(String(fr.result).split(',')[1]); fr.readAsDataURL(r.blob); });
+          expectReturn();
+          await nativeCall('ShareIn', 'shareFile', { data, mime: 'application/pdf', name: nombre, text: '', title: 'Enviar la lista con…' });
+        } catch (e) { toast('No se ha podido enviar: ' + (e?.message || ''), 4000); }
+      };
+    },
+  });
+}
