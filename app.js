@@ -1232,8 +1232,9 @@ function newPasswordForm(fromEmail) {
 
 // 🎁 Novedades: se enseñan una vez al abrir cuando hay algo nuevo desde la última vez (localStorage.newsSeen).
 // Al cambiar la app con algo que se note, añadir una entrada arriba con el número de versión nuevo.
-const WEB_V = 119;
+const WEB_V = 120;
 const NEWS = [
+  [120, ['🔄 Con Mi Cuentario: si cambias el precio de un regalo compartido que ya habías pasado, pulsa «Actualizarlo en Mi Cuentario» y allí se corrigen el precio y el reparto, sin apuntarlo dos veces.']],
   [119, ['📄 Listas de deseos en PDF, para quien no tiene la app: dentro de una lista, pulsa «📄 Enviar en PDF» y mándala por WhatsApp o imprímela. Salen las fotos, los precios, los corazones y los enlaces para tocarlos; no sale lo que ya está cogido ni lo pausado. En Android hace falta la app 3.2.']],
   [118, ['🔔 Avisos: ya no salen repetidos. En los regalos compartidos cada una ve solo los suyos (antes te llegaban también los de las demás, incluso de lo que habías añadido tú), y en las listas de deseos no se repiten al usar la app en el móvil y en el ordenador.']],
   [116, ['📥 Pedidos de Shein: guarda el correo de confirmación como PDF (Gmail → ⋮ → Imprimir → Guardar como PDF) y compártelo con Mi Regalario. Te enseña los artículos uno a uno, con su foto y su precio, y eliges para quién es cada uno o si no es regalo. Si ya lo tenías como idea, pista o en la lista de deseos de alguien, te lo propone para unirlo en vez de crear otro. Necesita la app nueva (3.1).']],
@@ -4058,7 +4059,10 @@ ${shopField(g)}
       ${g.id ? `<button type="button" class="btn danger" id="delGift" style="width:100%;margin-top:10px">Borrar regalo</button>` : ''}`,
     onOpen: form => {
       form.querySelector('#toCuentas')?.addEventListener('click', () => shareGiftToCuentas(g));
-      form.querySelector('#toCF')?.addEventListener('click', () => { closeSheet(); sendGiftToCF(g); });
+      form.querySelector('#toCF')?.addEventListener('click', () => {
+        // con el precio cambiado y sin guardar se mandaría el de antes
+        if (form.elements.price && form.elements.price.value !== form.elements.price.defaultValue) return toast('Has cambiado el precio: pulsa antes Guardar y luego vuelve a entrar aquí', 5000);
+        closeSheet(); sendGiftToCF(g); });
       const show = bindPhoto(form, st, 800, '🎁');
       bindPrice(form); bindShopLoc(form, st);
       // «Es para más personas» (versión 106): la elegida en «Para» sale marcada; al cambiar «Para» se marca la nueva;
@@ -5665,26 +5669,26 @@ function payForm(gid, p = null, pre = {}) {
 
 // ---- De Mi Regalario a Mi Cuentario ----
 function cfGiftButton(g) {
-  if (String(g.origen || '').startsWith('cfg:')) return '<p class="muted small" style="margin:10px 0 0">✔ Está también en Mi Cuentario.</p>';
-  return `<button type="button" class="btn secondary" id="toCF" style="width:100%;margin-top:10px">💸 Repartirlo también en Mi Cuentario${g.enCF ? ' ✔' : ''}</button>
-    ${g.enCF ? `<p class="muted small" style="margin:4px 0 0">Ya lo pasaste el ${fmtDate(g.enCF)}.</p>` : ''}`;
+  // Ya está allí (lo pasé yo o vino de allí): se puede volver a mandar y Mi Cuentario cambia el precio en vez de duplicarlo (versión 120)
+  const alli = g.enCF || String(g.origen || '').startsWith('cfg:'), de = g.enCFp > 0 && Math.abs(g.enCFp - num(g.price)) >= 0.005 ? g.enCFp : 0;
+  return `<button type="button" class="btn ${de ? '' : 'secondary'}" id="toCF" style="width:100%;margin-top:10px">${alli ? '🔄 Actualizarlo en Mi Cuentario' : '💸 Repartirlo también en Mi Cuentario'}</button>
+    ${alli ? `<p class="muted small" style="margin:4px 0 0">${de ? `⚠️ Allí lo mandaste con ${eur(de)} y ahora vale ${eur(num(g.price))}. ` : ''}${g.enCF ? `Lo pasaste el ${fmtDate(g.enCF)}.` : '✔ Está también en Mi Cuentario.'} Si cambias el precio, guarda el regalo y púlsalo: allí se actualiza, no se repite.</p>` : ''}`;
 }
 const cfNm = (gid, u) => { const me = db.userId(); return { n: u === me ? (members(gid).find(m => m.user_id === me)?.name || localStorage.myName || 'Yo') : (members(gid).find(m => m.user_id === u)?.name || '?'), ...(u === me ? { yo: 1 } : {}) }; };
 const cfGn = gid => [groupInfo[gid]?.person_name, groupInfo[gid]?.event_name].filter(Boolean).join(' · ');
 function openOtherApp(text, url) { if (NATIVE) return shareText(text); window.open(url, '_blank'); }
 async function sendGiftToCF(g) {
-  const gid = g.groupId, p = Math.round(num(g.price) * 100) / 100;
+  const gid = g.groupId, p = Math.round(num(g.price) * 100) / 100, alli = !!(g.enCF || g.origen);
   if (!(p > 0)) return toast('Pon antes el precio del regalo');
-  if (g.enCF && !confirm(`Ya lo pasaste a Mi Cuentario el ${fmtDate(g.enCF)}. ¿Pasarlo otra vez?`)) return;
-  const d = { v: 1, id: 'mr:' + g.id, t: 'gasto', g: gid, gn: cfGn(gid), c: (g.title || 'Regalo') + (forNames(g) ? ' (para ' + forNames(g) + ')' : ''), p, f: todayISO(),
+  const d = { v: 1, id: String(g.origen || '').startsWith('cfg:') ? g.origen : 'mr:' + g.id, t: 'gasto', g: gid, gn: cfGn(gid), c: (g.title || 'Regalo') + (forNames(g) ? ' (para ' + forNames(g) + ')' : ''), p, f: todayISO(),
     pag: cfNm(gid, g.payer || db.userId()), partes: members(gid).map(m => ({ ...cfNm(gid, m.user_id), pc: Math.round(splitOf(g, m.user_id) * 10000) / 100 })) };
-  const raw = db.items.get(g.id); if (raw) await db.save({ ...raw, enCF: todayISO() });
+  const raw = db.items.get(g.id); if (raw) await db.save({ ...raw, enCF: todayISO(), enCFp: p });
   const url = 'https://micuentario.web.app/?mr=' + cfEnc(d);
-  openOtherApp(`🎁 ${d.c} · ${eur(p)}\n💸 Repartirlo en Mi Cuentario: ${url}`, url);
+  openOtherApp(`🎁 ${d.c} · ${eur(p)}\n💸 ${alli ? 'Actualizarlo' : 'Repartirlo'} en Mi Cuentario: ${url}`, url);
 }
 async function sendPayToCF(x) {
   if (!x) return;
-  if (x.enCF && !confirm(`Ya lo pasaste a Mi Cuentario el ${fmtDate(x.enCF)}. ¿Pasarlo otra vez?`)) return;
+  if (x.enCF && !confirm(`Ya lo pasaste a Mi Cuentario el ${fmtDate(x.enCF)}. ¿Mandarlo otra vez? Si ha cambiado la cantidad, allí se actualiza (no se repite).`)) return;
   const gid = x.groupId, d = { v: 1, id: 'mrp:' + x.id, t: 'pago', g: gid, gn: cfGn(gid), c: x.note || ('Regalos de ' + (groupInfo[gid]?.person_name || '')), p: num(x.amount), f: x.date || todayISO(),
     de: cfNm(gid, x.from), a: cfNm(gid, x.to) };
   await db.save({ ...db.items.get(x.id), enCF: todayISO() });
