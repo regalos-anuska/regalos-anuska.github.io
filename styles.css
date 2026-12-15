@@ -308,3 +308,5 @@ dialog.bday-party::backdrop { background: rgba(20, 35, 28, .55); }
 
 /* 🤔 Te falta pensar algo (versión 124) */
 .falta-h { margin: 14px 0 6px; font-size: 1rem; } .chip.falta { font-size: .9rem; padding: 6px 12px; background: #fff7e6; border-color: #f0c070; }
+/* 💶 Falta el precio (versión 126) */
+.chip.falta-precio { background: #fff4e0; color: #9a5a00; border-color: #f0c77a; }

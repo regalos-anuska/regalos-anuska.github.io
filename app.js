@@ -74,7 +74,8 @@ function askBoughtPrice(g) {
       <p style="margin-top:0"><b>¿A qué precio has comprado «${esc(g.title)}»?</b>${isRange(g) ? `<br><span class="muted small">Lo tenías apuntado a ${priceTxt(g)}</span>` : ''}</p>
       <input name="p" inputmode="decimal" value="${esc(sug)}" placeholder="Ej: 25,90" autocomplete="off" style="width:100%;font-size:1.2rem">
       <p class="small" id="mdErr" style="color:var(--red);min-height:1em;margin:6px 0"></p>
-      <div class="btn-row"><button type="button" class="btn secondary" data-x>Cancelar</button><button class="btn">Guardar</button></div></form>`;
+      <div class="btn-row"><button type="button" class="btn secondary" data-x>Cancelar</button><button class="btn">Guardar</button></div>
+      ${hasPrice(g) && !isRange(g) ? '' : `<button type="button" class="link small" data-nose style="display:block;margin:10px auto 0">🤷 Aún no lo sé (lo pondré luego)</button>`}</form>`;
     document.body.append(d);
     let out = null;
     const f = d.querySelector('form'), inp = f.p;
@@ -85,6 +86,8 @@ function askBoughtPrice(g) {
       out = p; d.close();
     };
     d.querySelector('[data-x]').onclick = () => d.close();
+    // Sin precio (versión 126): se guarda igual y el regalo sale con «💶 Falta el precio»
+    d.querySelector('[data-nose]')?.addEventListener('click', () => { out = { price: null, priceMin: null, priceMax: null }; d.close(); });
     d.addEventListener('close', () => { d.remove(); res(out); });
     d.showModal();
     setTimeout(() => { inp.focus(); inp.select(); }, 50);
@@ -616,6 +619,7 @@ function giftRow(g, showPerson = true, showEvent = true) {
         ${g.groupId ? `<span class="chip giver">🤝 ${bought(g) && g.payer ? 'pagó ' + esc(memberName(g.groupId, g.payer)) : 'compartido'}</span>` : isMine(g) ? '' : `<span class="chip giver">de ${esc(giverName(g))}${g.reimbursed ? ' ✔' : ''}</span>`}
         ${g.status === 'pedido' ? (g.track ? `<button type="button" class="chip track" data-act="track-go" data-id="${g.id}" title="Abrir el seguimiento del envío">🚚 Ver seguimiento</button><button type="button" class="chip" data-act="track" data-id="${g.id}" title="Cambiar o quitar el enlace de seguimiento">✏️</button>${pedTarde(g)}`
           : `<button type="button" class="chip" data-act="track" data-id="${g.id}" title="Pegar el enlace de seguimiento del envío">＋ 🚚 Seguimiento</button>${preguntale(g)}${pedTarde(g)}`) : ''}
+        ${!isIdea(g) && !hasPrice(g) ? `<button type="button" class="chip falta-precio" data-act="poner-precio" data-id="${g.id}" title="Poner el precio al que lo compraste">💶 Falta el precio</button>` : ''}
         ${hasShop(g) ? `<button type="button" class="chip" data-act="map" data-id="${g.id}" title="Ver en Google Maps">${shopTxt(g)}${(g.shop || '').trim() ? ' ' + mapTag : ''}</button>` : ''}
         ${g.links?.length ? `<span class="chip">🔗 ${g.links.length}</span>` : ''}
         ${shareN(g) > 1 && !showPerson ? `<span class="chip" title="Regalo para varias personas: el precio se reparte">👫 Para ${esc(forNames(g))}</span>` : ''}
@@ -1308,8 +1312,9 @@ function newPasswordForm(fromEmail) {
 
 // 🎁 Novedades: se enseñan una vez al abrir cuando hay algo nuevo desde la última vez (localStorage.newsSeen).
 // Al cambiar la app con algo que se note, añadir una entrada arriba con el número de versión nuevo.
-const WEB_V = 125;
+const WEB_V = 126;
 const NEWS = [
+  [126, ['💶 Si marcas un regalo como comprado y no recuerdas el precio, pulsa «🤷 Aún no lo sé»: se guarda igual y sale con «💶 Falta el precio» para ponerlo cuando quieras.', '🎁 Al añadir un regalo, en «Para» puedes elegir «＋ Persona nueva…» y escribir su nombre (o cogerla de tus contactos): se añade a tus personas al guardar, sin tener que ir antes a Personas.']],
   [125, ['🎲 Al crear o editar un evento puedes marcar «Sus regalos son sin destinatario» (por ejemplo, un juego navideño): mientras no tenga ningún regalo, te lo recordará en «Te falta pensar algo». Los eventos sin personas ya no avisan si no lo marcas.']],
   [124, ['🤔 En Personas, si en un evento próximo hay alguien sin ningún regalo (ni una idea), sale «Te falta pensar algo para…». Al tocarlo ves quién y para qué evento, y apuntas la idea en el momento. Y si al crear un evento marcas «🎲 Sus regalos son sin destinatario» (por ejemplo, un juego navideño), te avisa mientras no tenga ningún regalo.']],
   [123, ['⚠️ Pedidos: el aviso de que el evento está cerca sale 15 días antes si aún no tiene seguimiento y 7 días antes si ya está enviado.', '🙋 En los regalos a medias que compró otra persona, si falta el seguimiento te dice a quién preguntar.']],
@@ -3687,7 +3692,7 @@ async function linkPreview(url) {
     return '';
   };
   // Fotos genéricas que algunas tiendas ponen cuando no enseñan el producto (logos, avisos antirobots)
-  const generic = u => !u || /HTB18eCBQXXXXXXfXXXX760XFXXXa|\/logo|logo[._-]|placeholder|default[-_]?image/i.test(u);
+  const generic = u => !u || /HTB18eCBQXXfXXXX760XFXXXa|\/logo|logo[._-]|placeholder|default[-_]?image/i.test(u);
   let image = [
     meta('og:image', 'og:image:url', 'og:image:secure_url', 'twitter:image', 'twitter:image:src', 'image'),
     doc.querySelector('link[rel="image_src"]')?.getAttribute('href'),
@@ -4109,6 +4114,7 @@ function giftForm(g = {}, defaults = {}, opts = {}) {
   g = { status: 'idea', giver: 'Yo', links: [], ...defaults, ...g };
   if (!g.id && !g.eventId) g.eventId = defaultEvent(g.personId)?.id || '';
   const st = { photo: g.photo || null, loc: g.shopLoc || null };
+  const nueva = {}; // ＋ Persona nueva desde el propio regalo (versión 126)
   const givers = [...new Set(['Yo', ...gifts().map(giverName)])];
   openSheet({
     title: g.id ? 'Editar regalo' : 'Nuevo regalo',
@@ -4119,8 +4125,13 @@ function giftForm(g = {}, defaults = {}, opts = {}) {
       <div id="fromWishRow" class="small" style="margin:-4px 0 12px"></div>
       <div class="two">
         <label class="field"><span>Para</span><select name="personId"><option value="">— Sin decidir —</option>
-          ${people().map(p => `<option value="${p.id}" ${p.id === g.personId ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select></label>
+          ${people().map(p => `<option value="${p.id}" ${p.id === g.personId ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}${g.groupId ? '' : '<option value="__new">＋ Persona nueva…</option>'}</select></label>
         ${priceField(g, 'Precio (€)')}
+      </div>
+      <div id="newPRow" class="card" style="margin:-4px 0 12px;padding:10px" hidden>
+        <label class="field" style="margin:0"><span>Nombre de la persona nueva</span><input name="newPName" autocomplete="off" placeholder="Ej: Tía Rosa"></label>
+        ${canContacts() ? `<button type="button" class="btn small secondary" id="newPContact" style="margin-top:8px">📇 Coger de mis contactos</button>` : ''}
+        <div class="muted small" style="margin-top:6px">Se añadirá a tus personas al guardar el regalo. Luego puedes completar su ficha (cumpleaños, notas…).</div>
       </div>
       ${g.groupId ? '' : `<details class="field also-for" ${(g.alsoFor || []).length ? 'open' : ''}><summary class="small" style="cursor:pointer;color:var(--green)">👫 Es para más personas (un regalo para varios)</summary>
         <div class="muted small" style="margin:6px 0">El precio se reparte a partes iguales en el presupuesto de cada una.</div>
@@ -4173,6 +4184,15 @@ ${shopField(g)}
       }
       // ¿De qué deseo de su lista sale? (versión 85): se muestra si la persona tiene lista compartida
       const fwRow = form.querySelector('#fromWishRow'), pSel = form.querySelector('[name="personId"]');
+      const npRow = form.querySelector('#newPRow');
+      pSel?.addEventListener('change', () => { const on = pSel.value === '__new'; npRow.hidden = !on; if (on) form.newPName.focus(); });
+      form.querySelector('#newPContact')?.addEventListener('click', async () => {
+        try {
+          const c = await pickOneContact();
+          if (!c) return toast('No ha llegado ningún contacto.', 3500);
+          form.newPName.value = c.name; nueva.photo = c.photo || null; nueva.bday = c.bday || null;
+        } catch (e) { toast('Problema con los contactos: ' + (e?.message || e), 5000); }
+      });
       const showFw = () => {
         const pid = pSel?.value || g.personId, fw = g.fromWish, w = fw && db.items.get(fw.wishId);
         if (g.groupId || !pid || !listsOfPerson(pid).length) { fwRow.innerHTML = ''; return; }
@@ -4268,11 +4288,18 @@ ${shopField(g)}
     onSave: async fd => {
       const title = fd.get('title').trim();
       if (!title) throw new Error('Escribe qué regalo es.');
+      let newName = '';
+      if (fd.get('personId') === '__new') {
+        newName = String(fd.get('newPName') || '').trim();
+        if (!newName) throw new Error('Escribe el nombre de la persona nueva.');
+        const ya = people().find(p => p.name.trim().toLowerCase() === newName.toLowerCase());
+        if (ya && confirm(`Ya tienes a «${ya.name}» en tus personas. ¿Es la misma?\n\nAceptar = usar esa · Cancelar = añadir otra nueva`)) { fd.set('personId', ya.id); newName = ''; }
+      }
       const shareLink = !g.groupId && fd.get('shared') === 'on' && glinkFor(fd.get('personId') || '', fd.get('eventId') || '');
       const groupId = g.groupId || shareLink?.groupId || null;
       const giverVal = groupId ? 'Yo' : (fd.get('giver').trim() || 'Yo');
       // Si «Para» se deja sin decidir pero se marcan personas en «Es para más personas», la primera pasa a ser la principal (versión 106)
-      const personId = g.groupId ? g.personId : (fd.get('personId') || fd.getAll('alsoFor').find(Boolean) || '');
+      let personId = g.groupId ? g.personId : (fd.get('personId') || fd.getAll('alsoFor').find(Boolean) || '');
       const eventId = g.groupId ? g.eventId : (fd.get('eventId') || '');
       const linksVal = fd.getAll('link').map(s => s.trim()).filter(Boolean);
       // ¿Ya tiene esa persona un regalo igual o muy parecido?
@@ -4288,6 +4315,10 @@ ${shopField(g)}
         const p = await askBoughtPrice({ title, ...pr });
         if (!p) return false;
         pr = p;
+      }
+      if (personId === '__new') {
+        const np = await db.save({ kind: 'person', name: newName, evMigrated: true, notes: '', photo: nueva.photo || null, bday: nueva.bday || null });
+        personId = np.id; toast(`${newName} añadida a tus personas`);
       }
       const saved = await db.save({
         ...g, kind: 'gift', title,
@@ -5185,6 +5216,12 @@ document.addEventListener('click', async e => {
     case 'import-contacts': NATIVE ? nativeContactsList() : vcfHelp(); break;
     case 'edit-gift': giftForm(viewGift(db.items.get(id))); break;
     case 'track': trackForm(db.items.get(id)); break;
+    case 'poner-precio': {
+      const g = db.items.get(id); if (!g) break;
+      const pr = await askBoughtPrice(g);
+      if (pr && pr.price !== null) { await db.save({ ...db.items.get(id), ...pr }); toast('Precio guardado'); }
+      break;
+    }
     case 'track-go': { const t = db.items.get(id)?.track; if (t) openExternal(t); break; }
     case 'cycle': {
       const g = db.items.get(id);
