@@ -535,7 +535,10 @@ function viewPersonas() {
       <button class="btn secondary small" data-act="import-contacts" style="flex:none">📇 Contactos</button></div>
     ${ps.length > 3 ? `<div class="chips" style="flex-wrap:wrap"><span class="muted small" style="align-self:center">↕ Ordenar:</span>${sortBtn('az', 'A-Z')}${sortBtn('event', '📅 Próximo evento')}${sortBtn('bday', '🎂 Próximo cumpleaños')}</div>` : ''}</div>`;
   const q = normText(ui.pSearch || '');
+  // 📦 Pedidos que estoy esperando (versión 122): solo sale si hay alguno
+  const ped = gifts().filter(g => g.status === 'pedido'), sinT = ped.filter(g => !g.track).length;
   return `
+  ${ped.length ? `<button type="button" class="ped-line" data-act="pedidos">📦 Esperas <b>${ped.length} ${ped.length === 1 ? 'pedido' : 'pedidos'}</b>${sinT ? ` <span class="muted small">· ${sinT} sin seguimiento</span>` : ''}<span class="ped-go">›</span></button>` : ''}
   <div class="stats" style="margin-bottom:4px">
     <div class="stat"><span class="muted">Presupuesto</span><b>${eur(totalBudget)}</b></div>
     <div class="stat"><span class="muted">${totalFamily ? 'Tu parte' : 'Gastado (tuyo)'}</span><b style="color:${totalSpent > totalBudget && totalBudget ? 'var(--red)' : 'inherit'}">${eur(totalSpent)}</b>
@@ -565,6 +568,12 @@ function viewPersonas() {
 
 // Corazones del deseo de su lista del que sale el regalo (versión 86): se leen del deseo, así se ven los cambios al momento
 const wishHearts = g => { const w = g.fromWish && db.items.get(g.fromWish.wishId); return w && !w.deleted && +w.stars ? '♥︎'.repeat(+w.stars) : ''; };
+// Pedido sin seguimiento y el evento es en 10 días o menos → aviso (puede que no llegue a tiempo)
+function pedTarde(g) {
+  const e = eventOf(g.eventId); if (!e?.date || isPast(e)) return '';
+  const d = Math.round((new Date(e.date + 'T12:00') - new Date(todayISO() + 'T12:00')) / 864e5);
+  return d <= 10 ? `<span class="chip ped-tarde" title="Si aún no lo han enviado, puede que no llegue a tiempo">⚠️ ${d > 1 ? `El evento es en ${d} días` : d === 1 ? 'El evento es mañana' : '¡El evento es hoy!'}</span>` : '';
+}
 function giftRow(g, showPerson = true, showEvent = true) {
   const st = statusOf(g.status);
   const p = person(g.personId);
@@ -581,7 +590,7 @@ function giftRow(g, showPerson = true, showEvent = true) {
         <button class="chip st-${st[0]}" data-act="cycle" data-id="${g.id}" title="Pulsa para pasar al siguiente estado">${st[2]} ${st[1]}</button>
         ${g.groupId ? `<span class="chip giver">🤝 ${bought(g) && g.payer ? 'pagó ' + esc(memberName(g.groupId, g.payer)) : 'compartido'}</span>` : isMine(g) ? '' : `<span class="chip giver">de ${esc(giverName(g))}${g.reimbursed ? ' ✔' : ''}</span>`}
         ${g.status === 'pedido' ? (g.track ? `<button type="button" class="chip track" data-act="track-go" data-id="${g.id}" title="Abrir el seguimiento del envío">🚚 Ver seguimiento</button><button type="button" class="chip" data-act="track" data-id="${g.id}" title="Cambiar o quitar el enlace de seguimiento">✏️</button>`
-          : `<button type="button" class="chip" data-act="track" data-id="${g.id}" title="Pegar el enlace de seguimiento del envío">＋ 🚚 Seguimiento</button>`) : ''}
+          : `<button type="button" class="chip" data-act="track" data-id="${g.id}" title="Pegar el enlace de seguimiento del envío">＋ 🚚 Seguimiento</button>${pedTarde(g)}`) : ''}
         ${hasShop(g) ? `<button type="button" class="chip" data-act="map" data-id="${g.id}" title="Ver en Google Maps">${shopTxt(g)}${(g.shop || '').trim() ? ' ' + mapTag : ''}</button>` : ''}
         ${g.links?.length ? `<span class="chip">🔗 ${g.links.length}</span>` : ''}
         ${shareN(g) > 1 && !showPerson ? `<span class="chip" title="Regalo para varias personas: el precio se reparte">👫 Para ${esc(forNames(g))}</span>` : ''}
@@ -1273,8 +1282,9 @@ function newPasswordForm(fromEmail) {
 
 // 🎁 Novedades: se enseñan una vez al abrir cuando hay algo nuevo desde la última vez (localStorage.newsSeen).
 // Al cambiar la app con algo que se note, añadir una entrada arriba con el número de versión nuevo.
-const WEB_V = 121;
+const WEB_V = 122;
 const NEWS = [
+  [122, ['📦 Si tienes regalos en «Pedido», en Personas sale «Esperas N pedidos». Al tocarlo los ves todos: primero los que no tienen seguimiento (puede que aún no se hayan enviado) y después los ya enviados. Si el evento está cerca, te avisa.']],
   [121, ['🏠 Al tocar «💡 Idea» en un regalo, eliges si está «📦 Pedido» (comprado por internet) o ya «🏠 En casa» (comprado en tienda).', '🚚 En los regalos pedidos puedes pegar el enlace de seguimiento del envío y abrirlo con «Ver seguimiento».']],
   [120, ['🔄 Con Mi Cuentario: si cambias el precio de un regalo compartido que ya habías pasado, pulsa «Actualizarlo en Mi Cuentario» y allí se corrigen el precio y el reparto, sin apuntarlo dos veces.']],
   [119, ['📄 Listas de deseos en PDF, para quien no tiene la app: dentro de una lista, pulsa «📄 Enviar en PDF» y mándala por WhatsApp o imprímela. Salen las fotos, los precios, los corazones y los enlaces para tocarlos; no sale lo que ya está cogido ni lo pausado. En Android hace falta la app 3.2.']],
@@ -2862,7 +2872,7 @@ function viewRegalos() {
     ${sortChip()}
   </div>
   <div class="chips">
-    ${chip('next', 'Próximos eventos')}
+    ${ui.fEvent === 'all' ? chip('all', 'Todos los eventos') : ''}${chip('next', 'Próximos eventos')}
     ${activeEvents().map(e => chip(e.id, esc(evName(e)))).join('')}
     ${chip('none', '❔ Sin evento')}
     ${hasPast ? chip('past', '🕰 Anteriores') : ''}
@@ -2876,6 +2886,7 @@ function viewRegalos() {
 
 function evFilter(g) {
   const e = eventOf(g.eventId);
+  if (ui.fEvent === 'all') return true;
   if (ui.fEvent === 'next') return !e || isSoon(e);
   if (ui.fEvent === 'none') return !e;
   if (ui.fEvent === 'past') return !!e && isPast(e);
@@ -2891,6 +2902,14 @@ function renderGiftList() {
     (!ui.fPerson || isFor(g, ui.fPerson)) &&
     (!q || (g.title + ' ' + (g.notes || '') + ' ' + (g.giver || '') + ' ' + (person(g.personId)?.name || '')).toLowerCase().includes(q))
   ).sort((a, b) => (sortByStatus() ? statusIdx(a) - statusIdx(b) : 0) || (person(a.personId)?.name || '~').localeCompare(person(b.personId)?.name || '~', 'es') || a.title.localeCompare(b.title, 'es'));
+  // 📦 Viendo los pedidos: primero los que no tienen seguimiento (puede que aún no se hayan enviado), y los de evento más cercano arriba
+  if (ui.fStatus === 'pedido' && list.length) {
+    const fecha = g => eventOf(g.eventId)?.date || '9999', porFecha = (a, b) => fecha(a).localeCompare(fecha(b));
+    const sin = list.filter(g => !g.track).sort(porFecha), con = list.filter(g => g.track).sort(porFecha);
+    box.innerHTML = (sin.length ? `<h2 class="ped-h">⏳ Sin seguimiento (${sin.length})</h2><p class="muted small ped-p">¿Aún no se han enviado, o falta pegar el enlace? Si no se han enviado, mira que lleguen a tiempo.</p>${sin.map(g => giftRow(g)).join('')}` : '')
+      + (con.length ? `<h2 class="ped-h">🚚 Enviados, con seguimiento (${con.length})</h2>${con.map(g => giftRow(g)).join('')}` : '');
+    return;
+  }
   box.innerHTML = list.length ? list.map(g => giftRow(g)).join('')
     : `<div class="empty"><b>🎁</b>${gifts().length ? 'Ningún regalo con estos filtros.' : 'Aún no hay regalos. Pulsa + para añadir el primero.'}</div>`;
 }
@@ -5161,6 +5180,7 @@ document.addEventListener('click', async e => {
     case 'f-event': ui.fEvent = el.dataset.v; render(); break;
     case 'c-event': ui.cEvent = el.dataset.v; render(); break;
     case 'f-person': ui.fPerson = el.dataset.v; render(); break;
+    case 'pedidos': ui.fStatus = 'pedido'; ui.fEvent = 'all'; ui.fPerson = ''; ui.search = ''; go('regalos'); break;
     case 'goto-status': ui.fStatus = el.dataset.v; ui.fEvent = ui.cEvent || 'next'; ui.fPerson = ''; go('regalos'); break;
     case 'add-letter': addLetterFiles(ui.personId); break;
     case 'open-wish': wishView(db.items.get(id)); break;
