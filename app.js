@@ -26,6 +26,45 @@ function parsePrice(s) {
 }
 // Al pasar un regalo de idea a comprado: ¿a qué precio? (si era fijo, se propone ese). Devuelve null si se cancela.
 // Ventana propia (no prompt): en la app Android el prompt no muestra el valor propuesto.
+// 💡 Idea → ¿pedido o ya en casa? (versión 121): lo pedido por internet pasa por «Pedido»; lo comprado en tienda va directo a «En casa»
+function askIdeaNext(g) {
+  return new Promise(res => {
+    const d = document.createElement('dialog'); d.className = 'mini-dialog';
+    d.innerHTML = `<p style="margin-top:0"><b>«${esc(g.title)}»: ¿cómo lo has comprado?</b></p>
+      <div class="idea-next"><button type="button" class="btn" data-v="pedido">📦 Pedido<small>Por internet: aún no ha llegado</small></button>
+      <button type="button" class="btn" data-v="casa">🏠 En casa<small>Comprado en tienda o ya ha llegado</small></button></div>
+      <button type="button" class="btn secondary" data-x style="width:100%;margin-top:8px">Cancelar</button>`;
+    document.body.append(d);
+    let hecho = false; const fin = v => { if (hecho) return; hecho = true; if (d.open) d.close(); d.remove(); res(v); };
+    d.querySelectorAll('[data-v]').forEach(b => b.onclick = () => fin(b.dataset.v));
+    d.querySelector('[data-x]').onclick = () => fin(null);
+    d.addEventListener('close', () => fin(null));
+    d.showModal();
+  });
+}
+// 🚚 Seguimiento de un pedido (versión 121): campo `track` del regalo. Solo se enseña en «Pedido»; al pasar a otro estado no se borra.
+const trackOk = u => /^https?:\/\/\S+\.\S+/i.test(u) ? u : /^[\w-]+(\.[\w-]+)+(\/\S*)?$/.test(u) ? 'https://' + u : null;
+function trackForm(g) {
+  openSheet({
+    title: '🚚 Seguimiento del pedido',
+    body: `<p class="muted small" style="margin-top:0">${esc(g.title)}</p>
+      <label class="field"><span>Enlace de seguimiento (cópialo del correo o de la app de la tienda)</span>
+        <input name="track" value="${esc(g.track || '')}" placeholder="https://…" inputmode="url" autocomplete="off"></label>
+      ${g.track ? `<button type="button" class="btn secondary" id="trkOpen" style="width:100%">🚚 Ver seguimiento</button>
+      <button type="button" class="btn danger" id="trkDel" style="width:100%;margin-top:10px">Quitar el enlace</button>` : ''}`,
+    onOpen: form => {
+      form.querySelector('#trkOpen')?.addEventListener('click', () => openExternal(g.track));
+      form.querySelector('#trkDel')?.addEventListener('click', async () => { await db.save({ ...db.items.get(g.id), track: '' }); closeSheet(); toast('Enlace quitado'); });
+      setTimeout(() => { if (!g.track) form.elements.track.focus(); }, 80);
+    },
+    onSave: async fd => {
+      const v = String(fd.get('track') || '').trim(), u = v ? trackOk(v) : '';
+      if (u === null) throw new Error('Eso no parece un enlace. Pega la dirección completa (empieza por https://).');
+      await db.save({ ...db.items.get(g.id), track: u }); toast(u ? 'Seguimiento guardado 🚚' : 'Enlace quitado');
+    },
+  });
+}
+
 function askBoughtPrice(g) {
   return new Promise(res => {
     const sug = isRange(g) || !hasPrice(g) ? '' : String(g.price).replace('.', ',');
@@ -541,6 +580,8 @@ function giftRow(g, showPerson = true, showEvent = true) {
       <div class="chips wrap" style="padding:5px 0 0">
         <button class="chip st-${st[0]}" data-act="cycle" data-id="${g.id}" title="Pulsa para pasar al siguiente estado">${st[2]} ${st[1]}</button>
         ${g.groupId ? `<span class="chip giver">🤝 ${bought(g) && g.payer ? 'pagó ' + esc(memberName(g.groupId, g.payer)) : 'compartido'}</span>` : isMine(g) ? '' : `<span class="chip giver">de ${esc(giverName(g))}${g.reimbursed ? ' ✔' : ''}</span>`}
+        ${g.status === 'pedido' ? (g.track ? `<button type="button" class="chip track" data-act="track-go" data-id="${g.id}" title="Abrir el seguimiento del envío">🚚 Ver seguimiento</button><button type="button" class="chip" data-act="track" data-id="${g.id}" title="Cambiar o quitar el enlace de seguimiento">✏️</button>`
+          : `<button type="button" class="chip" data-act="track" data-id="${g.id}" title="Pegar el enlace de seguimiento del envío">＋ 🚚 Seguimiento</button>`) : ''}
         ${hasShop(g) ? `<button type="button" class="chip" data-act="map" data-id="${g.id}" title="Ver en Google Maps">${shopTxt(g)}${(g.shop || '').trim() ? ' ' + mapTag : ''}</button>` : ''}
         ${g.links?.length ? `<span class="chip">🔗 ${g.links.length}</span>` : ''}
         ${shareN(g) > 1 && !showPerson ? `<span class="chip" title="Regalo para varias personas: el precio se reparte">👫 Para ${esc(forNames(g))}</span>` : ''}
@@ -1232,8 +1273,9 @@ function newPasswordForm(fromEmail) {
 
 // 🎁 Novedades: se enseñan una vez al abrir cuando hay algo nuevo desde la última vez (localStorage.newsSeen).
 // Al cambiar la app con algo que se note, añadir una entrada arriba con el número de versión nuevo.
-const WEB_V = 120;
+const WEB_V = 121;
 const NEWS = [
+  [121, ['🏠 Al tocar «💡 Idea» en un regalo, eliges si está «📦 Pedido» (comprado por internet) o ya «🏠 En casa» (comprado en tienda).', '🚚 En los regalos pedidos puedes pegar el enlace de seguimiento del envío y abrirlo con «Ver seguimiento».']],
   [120, ['🔄 Con Mi Cuentario: si cambias el precio de un regalo compartido que ya habías pasado, pulsa «Actualizarlo en Mi Cuentario» y allí se corrigen el precio y el reparto, sin apuntarlo dos veces.']],
   [119, ['📄 Listas de deseos en PDF, para quien no tiene la app: dentro de una lista, pulsa «📄 Enviar en PDF» y mándala por WhatsApp o imprímela. Salen las fotos, los precios, los corazones y los enlaces para tocarlos; no sale lo que ya está cogido ni lo pausado. En Android hace falta la app 3.2.']],
   [118, ['🔔 Avisos: ya no salen repetidos. En los regalos compartidos cada una ve solo los suyos (antes te llegaban también los de las demás, incluso de lo que habías añadido tú), y en las listas de deseos no se repiten al usar la app en el móvil y en el ordenador.']],
@@ -4038,6 +4080,9 @@ function giftForm(g = {}, defaults = {}, opts = {}) {
       <div class="field"><span>Estado</span><div class="seg">
         ${STATUS.map(s => `<label><input type="radio" name="status" value="${s[0]}" ${g.status === s[0] ? 'checked' : ''}><span>${s[2]}<br>${s[1]}</span></label>`).join('')}
       </div></div>
+      <div class="field" id="trackRow" ${g.status === 'pedido' ? '' : 'hidden'}><label class="field" style="margin:0"><span>🚚 Enlace de seguimiento (opcional)</span>
+        <input name="track" value="${esc(g.track || '')}" placeholder="Pega aquí el enlace del envío" inputmode="url" autocomplete="off"></label>
+        ${g.track ? `<button type="button" class="link small" id="trackGo" style="margin-top:4px">🚚 Ver seguimiento ↗</button>` : ''}</div>
       <label class="field"><span>¿Para qué evento?</span><select name="eventId" id="evSel"></select></label>
       ${g.groupId ? `<p class="muted small" style="margin:-6px 0 12px">🤝 Regalo compartido: la persona y el evento no se pueden cambiar.</p>` : ''}
       <label class="check" id="shareRow" hidden><input type="checkbox" name="shared" ${g.id ? '' : 'checked'}> <span id="shareTxt">🤝 Compartirlo con el grupo</span></label>
@@ -4132,6 +4177,9 @@ ${shopField(g)}
       if (g.groupId) { form.personId.disabled = true; sel.disabled = true; }
       form.personId.addEventListener('change', updShare); sel.addEventListener('change', updShare); form.shared.addEventListener('change', updShare);
       form.querySelectorAll('[name="status"]').forEach(r => r.addEventListener('change', updShare));
+      const trk = () => { form.querySelector('#trackRow').hidden = (form.querySelector('[name="status"]:checked')?.value) !== 'pedido'; };
+      form.querySelectorAll('[name="status"]').forEach(r => r.addEventListener('change', trk));
+      form.querySelector('#trackGo')?.addEventListener('click', () => openExternal(g.track));
       setTimeout(updShare);
       form.querySelector('.photo-pick').insertAdjacentHTML('afterend', '<p class="muted small" id="linkInfo" hidden style="margin:-4px 0 12px"></p>');
       // Dibujo genérico (dinero, experiencias…), con sugerencias según el nombre del regalo
@@ -4184,6 +4232,9 @@ ${shopField(g)}
       if (dup && !confirm(`${person(personId)?.name || 'Esta persona'} ya tiene «${dup.title}»${eventOf(dup.eventId) ? ` (${eventOf(dup.eventId).name})` : ''}.\n\n¿Guardar igualmente?`)) return false;
       const status = fd.get('status') || 'idea';
       let pr = parsePrice(priceInput(fd));
+      // 🚚 El enlace solo se cambia si está en «Pedido» (si no, se guarda el que tenía, por si vuelve a «Pedido»)
+      let track = g.track || '';
+      if (status === 'pedido') { const v = String(fd.get('track') || '').trim(); track = v ? trackOk(v) : ''; if (track === null) throw new Error('El enlace de seguimiento no parece un enlace: pega la dirección completa (https://…).'); }
       // Un rango solo vale para ideas: al comprarlo, se pide el precio exacto (si no se ha escrito)
       if (status !== 'idea' && (isRange(pr) || (pr.price === null && isIdea(g)))) {
         const p = await askBoughtPrice({ title, ...pr });
@@ -4203,6 +4254,7 @@ ${shopField(g)}
         links: fd.getAll('link').map(s => s.trim()).filter(Boolean),
         shop: (fd.get('shop') || '').trim(),
         shopLoc: st.loc || null,
+        track,
         notes: fd.get('notes').trim(),
         photo: st.photo,
         // En el móvil el formulario ya ha buscado la foto; si en el PC no ha salido, el móvil lo intentará luego
@@ -5084,10 +5136,13 @@ document.addEventListener('click', async e => {
     case 'edit-person': personForm(db.items.get(id)); break;
     case 'import-contacts': NATIVE ? nativeContactsList() : vcfHelp(); break;
     case 'edit-gift': giftForm(viewGift(db.items.get(id))); break;
+    case 'track': trackForm(db.items.get(id)); break;
+    case 'track-go': { const t = db.items.get(id)?.track; if (t) openExternal(t); break; }
     case 'cycle': {
       const g = db.items.get(id);
       const i = STATUS.findIndex(s => s[0] === (g.status || 'idea'));
-      const next = STATUS[(i + 1) % STATUS.length];
+      let next = STATUS[(i + 1) % STATUS.length];
+      if (next[0] === 'pedido') { const v = await askIdeaNext(g); if (!v) break; next = statusOf(v); }
       let pr = {};
       if (isIdea(g) && next[0] !== 'idea') {
         pr = await askBoughtPrice(g);
