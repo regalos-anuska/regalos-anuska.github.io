@@ -571,11 +571,11 @@ function viewPersonas() {
 // Corazones del deseo de su lista del que sale el regalo (versión 86): se leen del deseo, así se ven los cambios al momento
 const wishHearts = g => { const w = g.fromWish && db.items.get(g.fromWish.wishId); return w && !w.deleted && +w.stars ? '♥︎'.repeat(+w.stars) : ''; };
 // 🤔 Lo que falta por pensar (versión 124): en cada evento próximo, las personas sin ningún regalo (ni idea) para él;
-// y los eventos sin personas (p. ej. un juego navideño) que no tienen ningún regalo. El más cercano primero.
+// y los eventos marcados «sin destinatario» (`sinDest`: p. ej. un juego navideño) que no tienen ningún regalo. El más cercano primero.
 function faltan() {
   return soonEvents().map(e => {
     const gs = gifts().filter(g => g.eventId === e.id), gente = (e.people || []).filter(person);
-    if (!gente.length) return { e, pids: [], sinGente: !gs.length && !e.noFalta };   // noFalta: «No hace falta» (evento vacío a propósito)
+    if (e.sinDest) return { e, pids: [], sinGente: !gs.length };   // marcado al crearlo: regalos sin destinatario (p. ej. un juego navideño)
     return { e, pids: gente.filter(pid => !gs.some(g => isFor(g, pid))) };
   }).filter(x => x.pids.length || x.sinGente).sort((a, b) => (a.e.date || '9999').localeCompare(b.e.date || '9999'));
 }
@@ -585,7 +585,7 @@ function faltanVentana() {
     title: '🤔 Te falta pensar algo', cancelLabel: 'Cerrar',
     body: `<p class="muted small" style="margin-top:0">Aún no hay ningún regalo (ni una idea). Toca uno para apuntarlo.</p>
       ${fl.map(({ e, pids, sinGente }) => `<h3 class="falta-h">${esc(evName(e))} <span class="muted small">${[e.date ? fmtDate(e.date) : '', daysTo(e)].filter(Boolean).join(' · ')}</span></h3>
-        <div class="chips wrap">${sinGente ? `<button type="button" class="chip falta" data-act="falta-add" data-event="${e.id}" data-person="">🎁 Falta el regalo</button><button type="button" class="chip" data-act="falta-no" data-id="${e.id}" title="Este evento no necesita regalo: no volverá a salir aquí">✕ No hace falta</button>`
+        <div class="chips wrap">${sinGente ? `<button type="button" class="chip falta" data-act="falta-add" data-event="${e.id}" data-person="">🎁 Falta el regalo</button>`
           : pids.map(pid => `<button type="button" class="chip falta" data-act="falta-add" data-event="${e.id}" data-person="${pid}">＋ ${esc(person(pid).name)}</button>`).join('')}</div>`).join('')}
       <p class="muted small" style="margin-top:16px">Si a alguien no le vas a regalar en un evento, quítala de ese evento y dejará de salir aquí.</p>`,
   });
@@ -998,6 +998,7 @@ function eventForm(ev = {}) {
       <label class="field"><span>Nombre</span><input name="name" value="${esc(ev.name)}" placeholder="Ej: Cumpleaños de Katy" required></label>
       <label class="field"><span>Fecha</span><input type="date" name="date" value="${esc(ev.date)}"></label>
       <div class="field"><span>Dibujo</span><div class="seg">${EV_ICONS.map(i => `<label style="flex:0 0 auto"><input type="radio" name="icon" value="${i}" ${i === icon0 ? 'checked' : ''}><span style="font-size:1.4rem;padding:6px 10px">${i}</span></label>`).join('')}</div></div>
+      <label class="check" style="margin:4px 0 14px"><input type="checkbox" name="sinDest" ${ev.sinDest ? 'checked' : ''}> <span>🎲 Sus regalos son <b>sin destinatario</b> (por ejemplo, un juego navideño). Te avisaré mientras no tengas ninguno.</span></label>
       ${rangeField('💶 Presupuesto del evento entero (opcional: si cada uno compra un regalo sin saber para quién, o para poner un tope)', ev.budgetMin, ev.budget, ['evMin', 'evMax'])}
       <div class="field"><span>¿A quién regalas? Marca a cada persona y, si quieres, ponle presupuesto</span>
         ${ps.length ? ps.map(p => `<div class="row ev-person" style="gap:10px;margin:8px 0">
@@ -1030,7 +1031,7 @@ function eventForm(ev = {}) {
       sel.forEach(pid => { const v = (fd.get('b_' + pid) || '').trim(); if (v) budgets[pid] = num(v); });
       const evR = rangeIn(fd.get('evMin'), fd.get('evMax'));
       const budgetsMin = Object.fromEntries(Object.entries(ev.budgetsMin || {}).filter(([k]) => budgets[k]));
-      const saved = await db.save({ ...ev, kind: 'event', name, date: fd.get('date') || '', icon: fd.get('icon') || '📅', people: sel, budgets, budgetsMin, budget: evR?.max || null, budgetMin: evR?.min || null });
+      const saved = await db.save({ ...ev, kind: 'event', name, date: fd.get('date') || '', icon: fd.get('icon') || '📅', people: sel, budgets, budgetsMin, budget: evR?.max || null, budgetMin: evR?.min || null, sinDest: fd.get('sinDest') === 'on' });
       toast('Guardado');
       if (!ev.id) go('evento', saved.id);
     },
@@ -1307,9 +1308,10 @@ function newPasswordForm(fromEmail) {
 
 // 🎁 Novedades: se enseñan una vez al abrir cuando hay algo nuevo desde la última vez (localStorage.newsSeen).
 // Al cambiar la app con algo que se note, añadir una entrada arriba con el número de versión nuevo.
-const WEB_V = 124;
+const WEB_V = 125;
 const NEWS = [
-  [124, ['🤔 En Personas, si en un evento próximo hay alguien sin ningún regalo (ni una idea), sale «Te falta pensar algo para…». Al tocarlo ves quién y para qué evento, y apuntas la idea en el momento. También avisa de los eventos sin personas (como un juego) que aún no tienen regalo.']],
+  [125, ['🎲 Al crear o editar un evento puedes marcar «Sus regalos son sin destinatario» (por ejemplo, un juego navideño): mientras no tenga ningún regalo, te lo recordará en «Te falta pensar algo». Los eventos sin personas ya no avisan si no lo marcas.']],
+  [124, ['🤔 En Personas, si en un evento próximo hay alguien sin ningún regalo (ni una idea), sale «Te falta pensar algo para…». Al tocarlo ves quién y para qué evento, y apuntas la idea en el momento. Y si al crear un evento marcas «🎲 Sus regalos son sin destinatario» (por ejemplo, un juego navideño), te avisa mientras no tenga ningún regalo.']],
   [123, ['⚠️ Pedidos: el aviso de que el evento está cerca sale 15 días antes si aún no tiene seguimiento y 7 días antes si ya está enviado.', '🙋 En los regalos a medias que compró otra persona, si falta el seguimiento te dice a quién preguntar.']],
   [122, ['📦 Si tienes regalos en «Pedido», en Personas sale «Esperas N pedidos». Al tocarlo los ves todos: primero los que no tienen seguimiento (puede que aún no se hayan enviado) y después los ya enviados. Si el evento está cerca, te avisa.']],
   [121, ['🏠 Al tocar «💡 Idea» en un regalo, eliges si está «📦 Pedido» (comprado por internet) o ya «🏠 En casa» (comprado en tienda).', '🚚 En los regalos pedidos puedes pegar el enlace de seguimiento del envío y abrirlo con «Ver seguimiento».']],
@@ -5208,7 +5210,6 @@ document.addEventListener('click', async e => {
     case 'c-event': ui.cEvent = el.dataset.v; render(); break;
     case 'f-person': ui.fPerson = el.dataset.v; render(); break;
     case 'faltan': faltanVentana(); break;
-    case 'falta-no': await db.save({ ...db.items.get(id), noFalta: true }); faltanVentana(); break;
     case 'falta-add': closeSheet(); giftForm({}, { personId: el.dataset.person || '', eventId: el.dataset.event }); break;
     case 'pedidos': ui.fStatus = 'pedido'; ui.fEvent = 'all'; ui.fPerson = ''; ui.search = ''; go('regalos'); break;
     case 'goto-status': ui.fStatus = el.dataset.v; ui.fEvent = ui.cEvent || 'next'; ui.fPerson = ''; go('regalos'); break;
