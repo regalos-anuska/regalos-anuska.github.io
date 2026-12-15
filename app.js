@@ -568,11 +568,13 @@ function viewPersonas() {
 
 // Corazones del deseo de su lista del que sale el regalo (versión 86): se leen del deseo, así se ven los cambios al momento
 const wishHearts = g => { const w = g.fromWish && db.items.get(g.fromWish.wishId); return w && !w.deleted && +w.stars ? '♥︎'.repeat(+w.stars) : ''; };
-// Pedido sin seguimiento y el evento es en 10 días o menos → aviso (puede que no llegue a tiempo)
+// Pedido y el evento está cerca → aviso: sin seguimiento (quizá sin enviar), 15 días antes; con seguimiento (ya enviado), 7 días antes (versión 123)
+// Regalo a medias que pagó otra persona y aún sin enlace → a quién preguntar (versión 123). Si lo pega ella, se ve aquí también.
+const preguntale = g => g.groupId && g.payer && g.payer !== db.userId() ? `<span class="chip" title="Lo compró ella: pregúntale cómo va el envío o que pegue el enlace">🙋 Pregúntale a ${esc(memberName(g.groupId, g.payer))}</span>` : '';
 function pedTarde(g) {
   const e = eventOf(g.eventId); if (!e?.date || isPast(e)) return '';
   const d = Math.round((new Date(e.date + 'T12:00') - new Date(todayISO() + 'T12:00')) / 864e5);
-  return d <= 10 ? `<span class="chip ped-tarde" title="Si aún no lo han enviado, puede que no llegue a tiempo">⚠️ ${d > 1 ? `El evento es en ${d} días` : d === 1 ? 'El evento es mañana' : '¡El evento es hoy!'}</span>` : '';
+  return d <= (g.track ? 7 : 15) ? `<span class="chip ped-tarde" title="${g.track ? 'Mira en el seguimiento si llegará a tiempo' : 'Si aún no lo han enviado, puede que no llegue a tiempo'}">⚠️ ${d > 1 ? `El evento es en ${d} días` : d === 1 ? 'El evento es mañana' : '¡El evento es hoy!'}</span>` : '';
 }
 function giftRow(g, showPerson = true, showEvent = true) {
   const st = statusOf(g.status);
@@ -589,8 +591,8 @@ function giftRow(g, showPerson = true, showEvent = true) {
       <div class="chips wrap" style="padding:5px 0 0">
         <button class="chip st-${st[0]}" data-act="cycle" data-id="${g.id}" title="Pulsa para pasar al siguiente estado">${st[2]} ${st[1]}</button>
         ${g.groupId ? `<span class="chip giver">🤝 ${bought(g) && g.payer ? 'pagó ' + esc(memberName(g.groupId, g.payer)) : 'compartido'}</span>` : isMine(g) ? '' : `<span class="chip giver">de ${esc(giverName(g))}${g.reimbursed ? ' ✔' : ''}</span>`}
-        ${g.status === 'pedido' ? (g.track ? `<button type="button" class="chip track" data-act="track-go" data-id="${g.id}" title="Abrir el seguimiento del envío">🚚 Ver seguimiento</button><button type="button" class="chip" data-act="track" data-id="${g.id}" title="Cambiar o quitar el enlace de seguimiento">✏️</button>`
-          : `<button type="button" class="chip" data-act="track" data-id="${g.id}" title="Pegar el enlace de seguimiento del envío">＋ 🚚 Seguimiento</button>${pedTarde(g)}`) : ''}
+        ${g.status === 'pedido' ? (g.track ? `<button type="button" class="chip track" data-act="track-go" data-id="${g.id}" title="Abrir el seguimiento del envío">🚚 Ver seguimiento</button><button type="button" class="chip" data-act="track" data-id="${g.id}" title="Cambiar o quitar el enlace de seguimiento">✏️</button>${pedTarde(g)}`
+          : `<button type="button" class="chip" data-act="track" data-id="${g.id}" title="Pegar el enlace de seguimiento del envío">＋ 🚚 Seguimiento</button>${preguntale(g)}${pedTarde(g)}`) : ''}
         ${hasShop(g) ? `<button type="button" class="chip" data-act="map" data-id="${g.id}" title="Ver en Google Maps">${shopTxt(g)}${(g.shop || '').trim() ? ' ' + mapTag : ''}</button>` : ''}
         ${g.links?.length ? `<span class="chip">🔗 ${g.links.length}</span>` : ''}
         ${shareN(g) > 1 && !showPerson ? `<span class="chip" title="Regalo para varias personas: el precio se reparte">👫 Para ${esc(forNames(g))}</span>` : ''}
@@ -1282,8 +1284,9 @@ function newPasswordForm(fromEmail) {
 
 // 🎁 Novedades: se enseñan una vez al abrir cuando hay algo nuevo desde la última vez (localStorage.newsSeen).
 // Al cambiar la app con algo que se note, añadir una entrada arriba con el número de versión nuevo.
-const WEB_V = 122;
+const WEB_V = 123;
 const NEWS = [
+  [123, ['⚠️ Pedidos: el aviso de que el evento está cerca sale 15 días antes si aún no tiene seguimiento y 7 días antes si ya está enviado.', '🙋 En los regalos a medias que compró otra persona, si falta el seguimiento te dice a quién preguntar.']],
   [122, ['📦 Si tienes regalos en «Pedido», en Personas sale «Esperas N pedidos». Al tocarlo los ves todos: primero los que no tienen seguimiento (puede que aún no se hayan enviado) y después los ya enviados. Si el evento está cerca, te avisa.']],
   [121, ['🏠 Al tocar «💡 Idea» en un regalo, eliges si está «📦 Pedido» (comprado por internet) o ya «🏠 En casa» (comprado en tienda).', '🚚 En los regalos pedidos puedes pegar el enlace de seguimiento del envío y abrirlo con «Ver seguimiento».']],
   [120, ['🔄 Con Mi Cuentario: si cambias el precio de un regalo compartido que ya habías pasado, pulsa «Actualizarlo en Mi Cuentario» y allí se corrigen el precio y el reparto, sin apuntarlo dos veces.']],
