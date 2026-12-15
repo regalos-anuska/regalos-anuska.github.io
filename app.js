@@ -537,8 +537,10 @@ function viewPersonas() {
   const q = normText(ui.pSearch || '');
   // 📦 Pedidos que estoy esperando (versión 122): solo sale si hay alguno
   const ped = gifts().filter(g => g.status === 'pedido'), sinT = ped.filter(g => !g.track).length;
+  const fl = faltan(), flP = new Set(fl.flatMap(x => x.pids)).size, flE = fl.filter(x => x.sinGente).length;
   return `
   ${ped.length ? `<button type="button" class="ped-line" data-act="pedidos">📦 Esperas <b>${ped.length} ${ped.length === 1 ? 'pedido' : 'pedidos'}</b>${sinT ? ` <span class="muted small">· ${sinT} sin seguimiento</span>` : ''}<span class="ped-go">›</span></button>` : ''}
+  ${fl.length ? `<button type="button" class="ped-line" data-act="faltan">🤔 Te falta pensar algo para <b>${[flP ? `${flP} ${flP === 1 ? 'persona' : 'personas'}` : '', flE ? `${flE} ${flE === 1 ? 'evento' : 'eventos'}` : ''].filter(Boolean).join(' y ')}</b><span class="ped-go">›</span></button>` : ''}
   <div class="stats" style="margin-bottom:4px">
     <div class="stat"><span class="muted">Presupuesto</span><b>${eur(totalBudget)}</b></div>
     <div class="stat"><span class="muted">${totalFamily ? 'Tu parte' : 'Gastado (tuyo)'}</span><b style="color:${totalSpent > totalBudget && totalBudget ? 'var(--red)' : 'inherit'}">${eur(totalSpent)}</b>
@@ -568,6 +570,27 @@ function viewPersonas() {
 
 // Corazones del deseo de su lista del que sale el regalo (versión 86): se leen del deseo, así se ven los cambios al momento
 const wishHearts = g => { const w = g.fromWish && db.items.get(g.fromWish.wishId); return w && !w.deleted && +w.stars ? '♥︎'.repeat(+w.stars) : ''; };
+// 🤔 Lo que falta por pensar (versión 124): en cada evento próximo, las personas sin ningún regalo (ni idea) para él;
+// y los eventos sin personas (p. ej. un juego navideño) que no tienen ningún regalo. El más cercano primero.
+function faltan() {
+  return soonEvents().map(e => {
+    const gs = gifts().filter(g => g.eventId === e.id), gente = (e.people || []).filter(person);
+    if (!gente.length) return { e, pids: [], sinGente: !gs.length && !e.noFalta };   // noFalta: «No hace falta» (evento vacío a propósito)
+    return { e, pids: gente.filter(pid => !gs.some(g => isFor(g, pid))) };
+  }).filter(x => x.pids.length || x.sinGente).sort((a, b) => (a.e.date || '9999').localeCompare(b.e.date || '9999'));
+}
+function faltanVentana() {
+  const fl = faltan(); if (!fl.length) return toast('¡Ya tienes algo pensado para todos! 🎉');
+  openSheet({
+    title: '🤔 Te falta pensar algo', cancelLabel: 'Cerrar',
+    body: `<p class="muted small" style="margin-top:0">Aún no hay ningún regalo (ni una idea). Toca uno para apuntarlo.</p>
+      ${fl.map(({ e, pids, sinGente }) => `<h3 class="falta-h">${esc(evName(e))} <span class="muted small">${[e.date ? fmtDate(e.date) : '', daysTo(e)].filter(Boolean).join(' · ')}</span></h3>
+        <div class="chips wrap">${sinGente ? `<button type="button" class="chip falta" data-act="falta-add" data-event="${e.id}" data-person="">🎁 Falta el regalo</button><button type="button" class="chip" data-act="falta-no" data-id="${e.id}" title="Este evento no necesita regalo: no volverá a salir aquí">✕ No hace falta</button>`
+          : pids.map(pid => `<button type="button" class="chip falta" data-act="falta-add" data-event="${e.id}" data-person="${pid}">＋ ${esc(person(pid).name)}</button>`).join('')}</div>`).join('')}
+      <p class="muted small" style="margin-top:16px">Si a alguien no le vas a regalar en un evento, quítala de ese evento y dejará de salir aquí.</p>`,
+  });
+}
+
 // Pedido y el evento está cerca → aviso: sin seguimiento (quizá sin enviar), 15 días antes; con seguimiento (ya enviado), 7 días antes (versión 123)
 // Regalo a medias que pagó otra persona y aún sin enlace → a quién preguntar (versión 123). Si lo pega ella, se ve aquí también.
 const preguntale = g => g.groupId && g.payer && g.payer !== db.userId() ? `<span class="chip" title="Lo compró ella: pregúntale cómo va el envío o que pegue el enlace">🙋 Pregúntale a ${esc(memberName(g.groupId, g.payer))}</span>` : '';
@@ -1284,8 +1307,9 @@ function newPasswordForm(fromEmail) {
 
 // 🎁 Novedades: se enseñan una vez al abrir cuando hay algo nuevo desde la última vez (localStorage.newsSeen).
 // Al cambiar la app con algo que se note, añadir una entrada arriba con el número de versión nuevo.
-const WEB_V = 123;
+const WEB_V = 124;
 const NEWS = [
+  [124, ['🤔 En Personas, si en un evento próximo hay alguien sin ningún regalo (ni una idea), sale «Te falta pensar algo para…». Al tocarlo ves quién y para qué evento, y apuntas la idea en el momento. También avisa de los eventos sin personas (como un juego) que aún no tienen regalo.']],
   [123, ['⚠️ Pedidos: el aviso de que el evento está cerca sale 15 días antes si aún no tiene seguimiento y 7 días antes si ya está enviado.', '🙋 En los regalos a medias que compró otra persona, si falta el seguimiento te dice a quién preguntar.']],
   [122, ['📦 Si tienes regalos en «Pedido», en Personas sale «Esperas N pedidos». Al tocarlo los ves todos: primero los que no tienen seguimiento (puede que aún no se hayan enviado) y después los ya enviados. Si el evento está cerca, te avisa.']],
   [121, ['🏠 Al tocar «💡 Idea» en un regalo, eliges si está «📦 Pedido» (comprado por internet) o ya «🏠 En casa» (comprado en tienda).', '🚚 En los regalos pedidos puedes pegar el enlace de seguimiento del envío y abrirlo con «Ver seguimiento».']],
@@ -5183,6 +5207,9 @@ document.addEventListener('click', async e => {
     case 'f-event': ui.fEvent = el.dataset.v; render(); break;
     case 'c-event': ui.cEvent = el.dataset.v; render(); break;
     case 'f-person': ui.fPerson = el.dataset.v; render(); break;
+    case 'faltan': faltanVentana(); break;
+    case 'falta-no': await db.save({ ...db.items.get(id), noFalta: true }); faltanVentana(); break;
+    case 'falta-add': closeSheet(); giftForm({}, { personId: el.dataset.person || '', eventId: el.dataset.event }); break;
     case 'pedidos': ui.fStatus = 'pedido'; ui.fEvent = 'all'; ui.fPerson = ''; ui.search = ''; go('regalos'); break;
     case 'goto-status': ui.fStatus = el.dataset.v; ui.fEvent = ui.cEvent || 'next'; ui.fPerson = ''; go('regalos'); break;
     case 'add-letter': addLetterFiles(ui.personId); break;

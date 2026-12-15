@@ -305,3 +305,6 @@ dialog.bday-party::backdrop { background: rgba(20, 35, 28, .55); }
 .ped-line .ped-go { margin-left: auto; font-size: 1.3rem; opacity: .5; }
 .ped-h { margin: 16px 0 4px; } .ped-p { margin: 0 0 8px; }
 .chip.ped-tarde { background: #fff1e0; border-color: #f0a04b; color: #9a4a00; font-weight: 600; }
+
+/* 🤔 Te falta pensar algo (versión 124) */
+.falta-h { margin: 14px 0 6px; font-size: 1rem; } .chip.falta { font-size: .9rem; padding: 6px 12px; background: #fff7e6; border-color: #f0c070; }
