@@ -1312,8 +1312,9 @@ function newPasswordForm(fromEmail) {
 
 // 🎁 Novedades: se enseñan una vez al abrir cuando hay algo nuevo desde la última vez (localStorage.newsSeen).
 // Al cambiar la app con algo que se note, añadir una entrada arriba con el número de versión nuevo.
-const WEB_V = 127;
+const WEB_V = 128;
 const NEWS = [
+  [128, ['🧑‍🎄 Encargos: cuando marques «Ya me ha pagado», puedes apuntar el cobro en Mi Cuentario con un toque. Y si lo marcas como pagado en Mi Cuentario, desde allí lo marcas aquí también.']],
   [127, ['🧑‍🎄 Si compras un regalo de parte de otra persona, marca «Es un encargo» y pon su nombre: no cuenta en tus gastos ni presupuestos. Cuando lo compres, el botón «💸 Apuntar en Mi Cuentario que me lo debe…» lo apunta allí como algo que te tiene que pagar.']],
   [126, ['💶 Si marcas un regalo como comprado y no recuerdas el precio, pulsa «🤷 Aún no lo sé»: se guarda igual y sale con «💶 Falta el precio» para ponerlo cuando quieras.', '🎁 Al añadir un regalo, en «Para» puedes elegir «＋ Persona nueva…» y escribir su nombre (o cogerla de tus contactos): se añade a tus personas al guardar, sin tener que ir antes a Personas.']],
   [125, ['🎲 Al crear o editar un evento puedes marcar «Sus regalos son sin destinatario» (por ejemplo, un juego navideño): mientras no tenga ningún regalo, te lo recordará en «Te falta pensar algo». Los eventos sin personas ya no avisan si no lo marcas.']],
@@ -4350,6 +4351,7 @@ ${shopField(g)}
       setTimeout(() => offerUnmark(db.items.get(saved.id)), 300);
       if (!CAN_READ && !saved.photo && saved.links.length) toast('Guardado. La foto se completará sola al abrir la app en el móvil.', 4000);
       else toast('Guardado');
+      if (saved.reimbursed && !g.reimbursed && !isMine(saved)) setTimeout(() => ofrecerCobroCF(saved), 400);   // 🧑‍🎄 encargo recién pagado
     },
   });
 }
@@ -4875,7 +4877,9 @@ async function chatSheet(raw, imageFiles, nameHint, opts = {}) {
 
 async function processShared(sh) {
   const rg = [sh.title, sh.text, sh.url].filter(Boolean).join(' ').match(/[?&]regalo=([\w-]+)/);   // un gasto de Mi Cuentario
-  const cfm = [sh.title, sh.text, sh.url].filter(Boolean).join(' ').match(/[?&]cf=([w-]+)/);   // gasto o pago de un grupo de Mi Cuentario
+  const cfm = [sh.title, sh.text, sh.url].filter(Boolean).join(' ').match(/[?&]cf=([\w-]+)/);   // gasto o pago de un grupo de Mi Cuentario
+  const cpg = [sh.title, sh.text, sh.url].filter(Boolean).join(' ').match(/[?&]cfpag=([\w-]+)/);   // ✔ encargo pagado (Mi Cuentario)
+  if (cpg) { try { return recibirPagoCF(cfDec(cpg[1])); } catch { toast('No he entendido lo que me han mandado'); return; } }
   if (cfm) { try { return recibirCF(cfDec(cfm[1])); } catch { toast('No he entendido lo que me han mandado'); return; } }
   if (rg) { try { return regaloDesdeCuentas(cfDec(rg[1])); } catch { toast('No he entendido lo que me han mandado'); return; } }
   const am = [sh.title, sh.text, sh.url].filter(Boolean).join(' ').match(/amigo\.html\?c=([A-Za-z0-9]{6,12})/);
@@ -5414,6 +5418,7 @@ document.addEventListener('change', async e => {
   if (e.target.dataset?.act === 'reimburse') {
     const g = db.items.get(e.target.dataset.id);
     await db.save({ ...g, reimbursed: e.target.checked });
+    if (e.target.checked && !isMine(g)) ofrecerCobroCF(g);   // 🧑‍🎄 encargo recién pagado
   }
   if (e.target.id === 'importFile' && e.target.files[0]) {
     try { const n = await db.importJSON(await e.target.files[0].text()); toast(`${n} elementos recuperados`); }
@@ -5851,6 +5856,8 @@ async function sendPayToCF(x) {
 // ---- De Mi Cuentario a Mi Regalario ----
 let cfPend = null;
 function handleCfLink() {
+  const pg = new URLSearchParams(location.search).get('cfpag');   // ✔ de Mi Cuentario: el encargo ya está pagado
+  if (pg) { history.replaceState(history.state, '', location.pathname); whenUnlocked(() => setTimeout(() => { try { recibirPagoCF(cfDec(pg)); } catch { toast('No he entendido el enlace'); } }, 600)); return; }
   const r = new URLSearchParams(location.search).get('cf'); if (!r) return;
   history.replaceState(history.state, '', location.pathname);
   whenUnlocked(() => setTimeout(() => { try { recibirCF(cfDec(r)); } catch { toast('No he entendido el enlace'); } }, 600));
@@ -6296,4 +6303,30 @@ async function enviarListaPdf(lid) {
       };
     },
   });
+}
+
+// ---------- 🧑‍🎄 Encargo pagado: avisar a la otra app (16 dic 2026) ----------
+// Mi Cuentario → https://miregalario.web.app/?cfpag=<{id:'mr:<regalo>', c, n, f}> : se marca «Ya me ha pagado» (reimbursed).
+// Al revés: al marcar «Ya me ha pagado» aquí, se ofrece https://micuentario.web.app/?mrpag=<{id:'mr:<regalo>', c, debe, p}>
+// (allí abre «✔ te lo ha pagado» para poner cómo y a qué cuenta). Lo que llega de allí no se vuelve a ofrecer.
+async function recibirPagoCF(d) {
+  const g = d?.id?.startsWith('mr:') && db.items.get(d.id.slice(3));
+  if (!g || g.kind !== 'gift') return toast('No encuentro ese regalo en Mi Regalario (¿lo borraste?)', 4000);
+  if (g.reimbursed) return toast(`✔ «${g.title}» ya estaba marcado como pagado`, 3500);
+  await db.save({ ...g, reimbursed: true });
+  toast(`✔ Marcado: ${d.n || giverName(g)} ya te ha pagado «${g.title}»`, 4000);
+}
+function ofrecerCobroCF(g) {
+  const d = document.createElement('dialog'), n = esc(giverName(g)); d.className = 'mini-dialog';
+  d.innerHTML = `<p style="margin-top:0"><b>✔ ${n} ya te ha pagado «${esc(g.title)}»</b></p>
+    <p class="muted small">¿Apuntas también el cobro en Mi Cuentario? Allí pones cómo te lo pagó y a qué cuenta entra.</p>
+    <button type="button" class="btn" data-v="si" style="width:100%">💸 Apuntar el cobro en Mi Cuentario</button>
+    <button type="button" class="btn secondary" data-x style="width:100%;margin-top:8px">Ahora no</button>`;
+  document.body.append(d);
+  let hecho = false; const fin = () => { if (hecho) return; hecho = true; if (d.open) d.close(); d.remove(); };
+  d.querySelector('[data-v]').onclick = () => { fin();
+    const url = 'https://micuentario.web.app/?mrpag=' + cfEnc({ id: 'mr:' + g.id, c: g.title || 'Regalo', debe: giverName(g), p: num(g.price) });
+    openOtherApp(`✔ ${giverName(g)} ya me ha pagado «${g.title}»\n💸 Apuntar el cobro en Mi Cuentario: ${url}`, url); };
+  d.querySelector('[data-x]').onclick = fin; d.addEventListener('close', fin);
+  d.showModal();
 }
