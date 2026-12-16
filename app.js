@@ -620,7 +620,7 @@ function giftRow(g, showPerson = true, showEvent = true) {
         ${g.status === 'pedido' ? (g.track ? `<button type="button" class="chip track" data-act="track-go" data-id="${g.id}" title="Abrir el seguimiento del envío">🚚 Ver seguimiento</button><button type="button" class="chip" data-act="track" data-id="${g.id}" title="Cambiar o quitar el enlace de seguimiento">✏️</button>${pedTarde(g)}`
           : `<button type="button" class="chip" data-act="track" data-id="${g.id}" title="Pegar el enlace de seguimiento del envío">＋ 🚚 Seguimiento</button>${preguntale(g)}${pedTarde(g)}`) : ''}
         ${!isIdea(g) && !hasPrice(g) ? `<button type="button" class="chip falta-precio" data-act="poner-precio" data-id="${g.id}" title="Poner el precio al que lo compraste">💶 Falta el precio</button>` : ''}
-        ${hasShop(g) ? `<button type="button" class="chip" data-act="map" data-id="${g.id}" title="Ver en Google Maps">${shopTxt(g)}${(g.shop || '').trim() ? ' ' + mapTag : ''}</button>` : ''}
+        ${hasShop(g) ? `<button type="button" class="chip shop-chip" data-act="map" data-id="${g.id}" title="Ver en Google Maps"><span class="shop-n">${shopTxt(g)}</span>${(g.shop || '').trim() ? ' ' + mapTag : ''}</button>` : ''}
         ${g.links?.length ? `<span class="chip">🔗 ${g.links.length}</span>` : ''}
         ${shareN(g) > 1 && !showPerson ? `<span class="chip" title="Regalo para varias personas: el precio se reparte">👫 Para ${esc(forNames(g))}</span>` : ''}
         ${g.fromWish?.gone ? '<span class="chip" title="Ya no está en la lista de deseos de donde lo sacaste">⚠️ ya no está en su lista</span>' : ''}
