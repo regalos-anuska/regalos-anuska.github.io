@@ -1312,8 +1312,9 @@ function newPasswordForm(fromEmail) {
 
 // 🎁 Novedades: se enseñan una vez al abrir cuando hay algo nuevo desde la última vez (localStorage.newsSeen).
 // Al cambiar la app con algo que se note, añadir una entrada arriba con el número de versión nuevo.
-const WEB_V = 126;
+const WEB_V = 127;
 const NEWS = [
+  [127, ['🧑‍🎄 Si compras un regalo de parte de otra persona, marca «Es un encargo» y pon su nombre: no cuenta en tus gastos ni presupuestos. Cuando lo compres, el botón «💸 Apuntar en Mi Cuentario que me lo debe…» lo apunta allí como algo que te tiene que pagar.']],
   [126, ['💶 Si marcas un regalo como comprado y no recuerdas el precio, pulsa «🤷 Aún no lo sé»: se guarda igual y sale con «💶 Falta el precio» para ponerlo cuando quieras.', '🎁 Al añadir un regalo, en «Para» puedes elegir «＋ Persona nueva…» y escribir su nombre (o cogerla de tus contactos): se añade a tus personas al guardar, sin tener que ir antes a Personas.']],
   [125, ['🎲 Al crear o editar un evento puedes marcar «Sus regalos son sin destinatario» (por ejemplo, un juego navideño): mientras no tenga ningún regalo, te lo recordará en «Te falta pensar algo». Los eventos sin personas ya no avisan si no lo marcas.']],
   [124, ['🤔 En Personas, si en un evento próximo hay alguien sin ningún regalo (ni una idea), sale «Te falta pensar algo para…». Al tocarlo ves quién y para qué evento, y apuntas la idea en el momento. Y si al crear un evento marcas «🎲 Sus regalos son sin destinatario» (por ejemplo, un juego navideño), te avisa mientras no tenga ningún regalo.']],
@@ -4148,8 +4149,9 @@ function giftForm(g = {}, defaults = {}, opts = {}) {
       <label class="field" id="payerRow" hidden><span>Lo pagó</span><select name="payer"></select></label>
       <details class="field" id="splitRow" hidden ${g.split ? 'open' : ''}><summary class="small" style="cursor:pointer;color:var(--green)">⚖️ Reparto: <span id="splitTxt">${g.split ? 'personalizado' : 'a partes iguales'}</span></summary>
         <div class="muted small" style="margin:6px 0">Qué parte pone cada uno, en %. Déjalo igual para todos si es a partes iguales.</div><div id="splitBox"></div></details>
-      <label class="field" id="giverRow"><span>Lo regala (si lo compras de parte de otra persona, pon su nombre)</span>
-        <input name="giver" list="giversList" value="${esc(g.giver)}"><datalist id="giversList">${givers.map(x => `<option value="${esc(x)}">`).join('')}</datalist></label>
+      <div id="giverRow"><label class="check"><input type="checkbox" name="esEnc" ${isMine(g) ? '' : 'checked'}> 🧑‍🎄 Es un encargo: lo compro de parte de otra persona</label>
+        <label class="field" id="encName" ${isMine(g) ? 'hidden' : ''}><span>¿De parte de quién? (no cuenta en tus gastos: te lo tiene que pagar)</span>
+        <input name="giver" list="giversList" value="${isMine(g) ? '' : esc(g.giver)}" placeholder="Su nombre"><datalist id="giversList">${givers.filter(x => x !== 'Yo').map(x => `<option value="${esc(x)}">`).join('')}</datalist></label></div>
       <label class="check" id="reimbRow"><input type="checkbox" name="reimbursed" ${g.reimbursed ? 'checked' : ''}> Ya me ha pagado este regalo</label>
 ${shopField(g)}
       <div class="field"><span class="muted small">Dónde comprarlo (enlaces)</span>
@@ -4159,7 +4161,7 @@ ${shopField(g)}
         ${compareRow()}
       </div>
       <label class="field" style="margin-top:12px"><span>Notas (talla, color, nº de pedido…)</span><textarea name="notes">${esc(g.notes)}</textarea></label>
-      ${g.id && bought(g) && g.groupId ? cfGiftButton(g) : ''}${g.id && bought(g) && !g.groupId ? `<button type="button" class="btn secondary" id="toCuentas" style="width:100%;margin-top:10px">🛒 Apuntarlo como gasto (Mi Cuentario)</button>` : ''}
+      ${g.id && bought(g) && g.groupId ? cfGiftButton(g) : ''}${g.id && bought(g) && !g.groupId ? `<button type="button" class="btn secondary" id="toCuentas" style="width:100%;margin-top:10px">${isMine(g) ? '🛒 Apuntarlo como gasto (Mi Cuentario)' : `💸 Apuntar en Mi Cuentario que me lo debe ${esc(giverName(g))}`}</button>` : ''}
       ${g.id ? `<button type="button" class="btn danger" id="delGift" style="width:100%;margin-top:10px">Borrar regalo</button>` : ''}`,
     onOpen: form => {
       form.querySelector('#toCuentas')?.addEventListener('click', () => shareGiftToCuentas(g));
@@ -4223,6 +4225,7 @@ ${shopField(g)}
       // Compartido: casilla para compartir (si esa persona y evento tienen grupo) y quién lo pagó
       const shareRow = form.querySelector('#shareRow'), payerRow = form.querySelector('#payerRow');
       const giverRow = form.querySelector('#giverRow'), reimbRow0 = form.querySelector('#reimbRow');
+      const encOn = () => form.esEnc.checked && !isMine({ giver: form.giver.value });
       const curGroup = () => g.groupId || (form.shared.checked ? glinkFor(form.personId.value, sel.value)?.groupId : null);
       const updShare = () => {
         const l = !g.groupId && glinkFor(form.personId.value, sel.value);
@@ -4240,7 +4243,7 @@ ${shopField(g)}
           const cur = form.payer.value || g.payer || db.userId();
           form.payer.innerHTML = members(gid).map(m => `<option value="${m.user_id}">${esc(m.user_id === db.userId() ? m.name + ' (yo)' : m.guest ? m.name + ' (sin app)' : m.name)}</option>`).join('') || `<option value="${db.userId()}">Yo</option>`;
           form.payer.value = cur;
-        } else reimbRow0.hidden = isMine({ giver: form.giver.value });
+        } else reimbRow0.hidden = !encOn();
       };
       if (g.groupId) { form.personId.disabled = true; sel.disabled = true; }
       form.personId.addEventListener('change', updShare); sel.addEventListener('change', updShare); form.shared.addEventListener('change', updShare);
@@ -4272,9 +4275,9 @@ ${shopField(g)}
       });
       const firstLink = (g.links || []).find(Boolean);
       if (!g.id && firstLink && !st.photo) fillFromLink(form, st, show, firstLink);
-      const giver = form.giver, row = form.querySelector('#reimbRow');
-      const upd = () => { row.hidden = isMine({ giver: giver.value }); };
-      giver.addEventListener('input', upd); upd();
+      const giver = form.giver, row = form.querySelector('#reimbRow'), encName = form.querySelector('#encName');
+      const upd = () => { encName.hidden = !form.esEnc.checked; row.hidden = !encOn(); if (form.esEnc.checked && !giver.value.trim() && document.activeElement === form.esEnc) giver.focus(); };
+      giver.addEventListener('input', upd); form.esEnc.addEventListener('change', upd); upd();
       const links = form.querySelector('#links');
       form.querySelector('#addLink').onclick = () => { links.insertAdjacentHTML('beforeend', linkRow()); links.lastElementChild.querySelector('input').focus(); };
       links.addEventListener('click', e => {
@@ -4297,7 +4300,8 @@ ${shopField(g)}
       }
       const shareLink = !g.groupId && fd.get('shared') === 'on' && glinkFor(fd.get('personId') || '', fd.get('eventId') || '');
       const groupId = g.groupId || shareLink?.groupId || null;
-      const giverVal = groupId ? 'Yo' : (fd.get('giver').trim() || 'Yo');
+      if (!groupId && fd.get('esEnc') === 'on' && isMine({ giver: fd.get('giver') })) throw new Error('Escribe de parte de quién es el encargo (o quita la marca 🧑‍🎄).');
+      const giverVal = groupId || fd.get('esEnc') !== 'on' ? 'Yo' : fd.get('giver').trim();
       // Si «Para» se deja sin decidir pero se marcan personas en «Es para más personas», la primera pasa a ser la principal (versión 106)
       let personId = g.groupId ? g.personId : (fd.get('personId') || fd.getAll('alsoFor').find(Boolean) || '');
       const eventId = g.groupId ? g.eventId : (fd.get('eventId') || '');
@@ -5576,6 +5580,10 @@ async function shareText(t) {
 function shareGiftToCuentas(g) {
   const p = Math.round(myCost(g) * 100) / 100, para = forNames(g);
   const d = { id: 'mr:' + g.id, c: g.title || 'Regalo', p, f: todayISO(), para };
+  // 🧑‍🎄 Encargo (16 dic 2026): lo compré de parte de otra persona → en Mi Cuentario, «me lo tiene que pagar» (debe = su nombre)
+  if (!g.groupId && !isMine(g)) { d.debe = giverName(g);
+    return shareText(`🎁 ${d.c}${para ? ' para ' + para : ''}${p ? ' · ' + eur(p) : ''} · de parte de ${d.debe}
+💸 Apuntar en Mi Cuentario que me lo debe ${d.debe}: https://micuentario.web.app/?gasto=${cfEnc(d)}`); }
   shareText(`🎁 ${d.c}${para ? ' para ' + para : ''}${p ? ' · ' + eur(p) : ''}
 🛒 Apuntarlo como gasto en Mi Cuentario: https://micuentario.web.app/?gasto=${cfEnc(d)}`);
 }
