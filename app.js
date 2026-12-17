@@ -1209,23 +1209,32 @@ function showGroup(gid) {
   const balance = u => groupBalance(gid, u);
   const owner = info.owner === uid;
   const l = glinkOf(gid);
+  // Versión 130: con invitaciones personales pendientes, el código general va plegado abajo (confundía: se mandaba a todos)
+  const hayPend = ms.some(m => m.pending);
+  const codeCard = `<div class="card" style="text-align:center">
+        <div class="muted small">Código del grupo</div>
+        <div style="font-size:1.9rem;font-weight:700;letter-spacing:4px;margin:4px 0">${esc(info.code)}</div>
+        <div class="btn-row"><button type="button" class="btn${hayPend ? ' secondary' : ''}" id="sendCode">📤 Enviar por WhatsApp</button><button type="button" class="btn secondary" id="copyCode">Copiar</button></div>
+      </div>`;
+  // 🔗 Unir una pendiente (o sin app) con alguien que ya entró con cuenta
+  const conCuenta = ms.filter(m => !m.guest && m.user_id !== uid);
+  const mismo = m => conCuenta.find(x => normName(x.name) === normName(m.name));
   const msg = `Te invito a compartir los regalos de ${info.person_name} (${info.event_name}) en la app Mi Regalario 🎁\n👉 Pulsa aquí para unirte: ${codeLink('unirse', info.code)}\n\nO a mano, código: ${info.code}\n(En la app: Eventos → 🤝 Unirme con un código.)`;
   openSheet({
     title: '🤝 Compartido', cancelLabel: 'Cerrar',
     body: `
       <div class="card"><b>${esc(info.person_name)}</b> · ${esc(info.event_name)}${info.event_date ? ` · ${fmtDate(info.event_date)}` : ''}
         ${l ? `<div class="muted small">En tu lista: ${esc(person(l.personId)?.name || '¿?')} · ${esc(eventOf(l.eventId) ? evName(eventOf(l.eventId)) : '¿?')} <button type="button" class="link" id="linkIt">Cambiar</button></div>` : `<div class="btn-row"><button type="button" class="btn small" id="linkIt">Elegir dónde verlo en mi lista</button></div>`}</div>
-      <div class="card" style="text-align:center">
-        <div class="muted small">Código para invitar</div>
-        <div style="font-size:1.9rem;font-weight:700;letter-spacing:4px;margin:4px 0">${esc(info.code)}</div>
-        <div class="btn-row"><button type="button" class="btn" id="sendCode">📤 Enviar por WhatsApp</button><button type="button" class="btn secondary" id="copyCode">Copiar</button></div>
-      </div>
+      ${hayPend ? '' : codeCard}
       <h2>Quiénes participan (${ms.length})</h2>
-      <div class="card">${ms.map(m => `<div class="money-line"><span>${m.guest ? `<button type="button" class="chip" data-guest="${m.guestId}" title="Quitar" style="padding:0 7px">✕</button> ` : owner && m.user_id !== uid ? `<button type="button" class="chip" data-kick="${m.user_id}" title="Quitar del grupo" style="padding:0 7px">✕</button> ` : ''}${esc(m.name || '¿?')}${m.user_id === uid ? ' <span class="muted small">(tú)</span>' : m.guest ? ` <span class="muted small" ${m.declined ? 'style="color:var(--red)"' : ''}>${guestTag(m).trim()}</span>` : ''}${m.pending ? ` <button type="button" class="chip" data-inv="${m.guestId}" title="Enviarle la invitación" style="padding:0 7px">📤 Invitación</button>` : ''}</span>
+      ${hayPend ? `<p class="small" style="margin:-4px 0 8px">📤 Manda a cada persona pendiente <b>su</b> invitación (botón «📤 Invitación» junto a su nombre): así, al aceptar, su parte pasa a su cuenta.</p>` : ''}
+      <div class="card">${ms.map(m => `<div class="money-line"><span>${m.guest ? `<button type="button" class="chip" data-guest="${m.guestId}" title="Quitar" style="padding:0 7px">✕</button> ` : owner && m.user_id !== uid ? `<button type="button" class="chip" data-kick="${m.user_id}" title="Quitar del grupo" style="padding:0 7px">✕</button> ` : ''}${esc(m.name || '¿?')}${m.user_id === uid ? ' <span class="muted small">(tú)</span>' : m.guest ? ` <span class="muted small" ${m.declined ? 'style="color:var(--red)"' : ''}>${guestTag(m).trim()}</span>` : ''}${m.pending ? ` <button type="button" class="chip" data-inv="${m.guestId}" title="Enviarle la invitación" style="padding:0 7px">📤 Invitación</button>` : ''}${m.guest && conCuenta.length ? ` <button type="button" class="chip" data-merge="${m.guestId}" title="Ya está en el grupo con su cuenta" style="padding:0 7px">🔗 ${mismo(m) ? 'Es ' + esc(mismo(m).name) : 'Ya está en el grupo'}</button>` : ''}</span>
         <span class="small">${total ? `pagado ${eur(paidBy(m.user_id))} · ${Math.abs(balance(m.user_id)) < 0.01 ? 'al día ✔' : balance(m.user_id) > 0 ? `<b style="color:var(--green-2)">le deben ${eur(balance(m.user_id))}</b>` : `<b style="color:var(--red)">debe ${eur(-balance(m.user_id))}</b>`}` : ''}</span></div>`).join('')}
-        ${ms.length < 2 ? '<p class="muted small" style="margin-bottom:0">Aún no se ha unido nadie más. Mándales el código.</p>' : ''}
+        ${ms.length < 2 ? '<p class="muted small" style="margin-bottom:0">Aún no se ha unido nadie más. Añádelos abajo con «📤 Invitar» o mándales el código.</p>' : ''}
         <div class="row" style="gap:8px;margin-top:10px;flex-wrap:wrap"><input id="guestName" placeholder="Nombre de quien añades" maxlength="40" style="flex:1;min-width:140px;padding:9px 10px;border-radius:10px;border:1px solid var(--line);background:#fff"><button type="button" class="btn small" id="invGuest">📤 Invitar</button><button type="button" class="btn small secondary" id="addGuest">＋ Sin app</button></div>
         <p class="muted small" style="margin:6px 0 0"><b>📤 Invitar</b>: sale ya en el reparto como «pendiente de aceptar», así puedes ponerle su parte en cada regalo; luego le mandas su enlace con lo que le toca. <b>＋ Sin app</b>: solo cuenta en el reparto. Cualquiera del grupo puede añadirlas o quitarlas.</p></div>
+      ${hayPend ? `<details class="card"><summary class="small" style="cursor:pointer">🔑 Otra forma de unirse: el código del grupo (sin su parte)</summary>
+        <p class="muted small" style="margin:6px 0 0">Ojo: quien entre con este código entra como persona nueva y no recibe la parte que pusiste a las pendientes. Si pasa, usa «🔗 Es…» junto a la pendiente.</p>${codeCard}</details>` : ''}
       <h2>Cuentas</h2>
       <div class="card">
         <div class="money-line"><span>Comprado entre todos</span><b>${eur(total)}</b></div>
@@ -1283,6 +1292,18 @@ function showGroup(gid) {
         if (m && confirm(`${name} ya está en el reparto como «pendiente de aceptar».\n\nSi no pagáis a partes iguales, pon antes su parte en cada regalo (✏️ el regalo → ⚖️ Reparto).\n\n¿Le mandas ya la invitación? (Aceptar = mandarla ahora · Cancelar = más tarde, con 📤 Invitación)`)) await sendInvite(gid, m);
         showGroup(gid);
       };
+      f.querySelectorAll('[data-merge]').forEach(b => b.onclick = () => {
+        const m = ms.find(x => x.guestId === b.dataset.merge), igual = mismo(m);
+        if (igual) { if (confirm(`¿«${m.name}${guestTag(m)}» es ${igual.name}, que ya ha entrado con su cuenta?\n\nSu parte en cada regalo, lo que pagó y sus pagos pasarán a ${igual.name}, y «${m.name}${guestTag(m)}» desaparecerá.`)) unirInvitado(gid, m, igual).then(ok => ok && showGroup(gid)); return; }
+        openSheet({
+          title: '🔗 ¿Quién es?', saveLabel: 'Unir', cancelLabel: '‹ Volver',
+          body: `<p style="margin-top:0">«${esc(m.name)}${esc(guestTag(m))}» ya está en el grupo con su cuenta. ¿Quién es?</p>
+            ${conCuenta.map((x, i) => `<label class="check"><input type="radio" name="quien" value="${esc(x.user_id)}" ${i ? '' : 'checked'}> ${esc(x.name)}</label>`).join('')}
+            <p class="muted small">Su parte en cada regalo, lo que pagó y sus pagos pasarán a esa persona, y «${esc(m.name)}» desaparecerá de la lista.</p>`,
+          onSave: async fd => { const x = conCuenta.find(y => y.user_id === fd.get('quien')); if (x && await unirInvitado(gid, m, x)) showGroup(gid); return false; },
+          onOpen: f2 => f2.closest('#sheetBody').querySelector('[data-close]').addEventListener('click', e => { e.stopImmediatePropagation(); showGroup(gid); }, true),
+        });
+      });
       f.querySelectorAll('[data-inv]').forEach(b => b.onclick = () => { const m = ms.find(x => x.guestId === b.dataset.inv); if (m) sendInvite(gid, m); });
       f.querySelector('#guestName').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); f.querySelector('#invGuest').click(); } });
       f.querySelectorAll('[data-guest]').forEach(b => b.onclick = async () => {
@@ -1356,8 +1377,9 @@ function newPasswordForm(fromEmail) {
 
 // 🎁 Novedades: se enseñan una vez al abrir cuando hay algo nuevo desde la última vez (localStorage.newsSeen).
 // Al cambiar la app con algo que se note, añadir una entrada arriba con el número de versión nuevo.
-const WEB_V = 130;
+const WEB_V = 131;
 const NEWS = [
+  [131, ['🔗 Regalos a medias: si alguien entró con el código del grupo y salía dos veces (una como «pendiente»), pulsa «🔗 Es…» junto a la pendiente: su parte, lo que pagó y sus pagos pasan a su cuenta. Y si hay invitaciones pendientes, el código del grupo queda plegado abajo, para no mandarlo por error en lugar de la invitación de cada persona.']],
   [130, ['📤 Regalos a medias: en 🤝 Compartido escribe un nombre y pulsa «📤 Invitar». Esa persona sale ya en el reparto como «pendiente de aceptar», así le pones su parte antes de mandarle nada. La invitación le dice lo que le toca, y puede apuntarse o decir «No me apunto» (te llega un aviso para que decidas qué hacer con su parte).', '☑ En el reparto de cada regalo puedes quitar la marca a quien no participa en ese regalo (no paga nada de él) y añadir a alguien sin salir del regalo: «📤 Invitar» o «＋ Sin app».']],
   [129, ['⚖️ Regalos a medias: al repartir puedes elegir «Iguales», «En %» o «En euros». En euros, pon lo que paga quien pone una cantidad fija y los demás se reparten el resto a partes iguales (por ejemplo, de 72 €: una persona 50 € y las otras tres 7,34 + 7,33 + 7,33). Las partes siempre suman el precio exacto.']],
   [128, ['🧑‍🎄 Encargos: cuando marques «Ya me ha pagado», puedes apuntar el cobro en Mi Cuentario con un toque. Y si lo marcas como pagado en Mi Cuentario, desde allí lo marcas aquí también.']],
@@ -1596,6 +1618,26 @@ async function inviteSheet(tok) {
       return false;
     },
   });
+}
+
+// 🔗 «Es la misma persona» (versión 130): lo del invitado (guest:…) pasa a quien ya entró con su cuenta.
+// Manda lo del invitado: su parte sustituye a la que tuviera esa persona. Luego se borra el invitado (y su enlace deja de valer).
+async function unirInvitado(gid, m, x) {
+  const gk = m.user_id, uk = x.user_id;
+  const mover = obj => { if (!obj) return obj; const o = { ...obj }; delete o[uk]; if (gk in o) { o[uk] = o[gk]; delete o[gk]; } return Object.keys(o).length ? o : null; };
+  try {
+    for (const g of db.list('gift').filter(g => g.groupId === gid)) {
+      const n = { ...g, payer: g.payer === gk ? uk : g.payer, split: mover(g.split), splitEur: mover(g.splitEur) };
+      if (g.fuera) { const fz = g.fuera.filter(u => u !== uk && u !== gk); if (g.fuera.includes(gk)) fz.push(uk); n.fuera = fz.length ? fz : null; }
+      if (JSON.stringify(n) !== JSON.stringify(g)) await db.save(n);
+    }
+    for (const p of db.list('gpay').filter(p => p.groupId === gid && (p.from === gk || p.to === gk)))
+      await db.save({ ...p, from: p.from === gk ? uk : p.from, to: p.to === gk ? uk : p.to });
+    await db.api('group_guests?id=eq.' + encodeURIComponent(m.guestId), { method: 'DELETE', headers: { Prefer: 'return=minimal' } });
+  } catch (e) { toast('No se ha podido unir: ' + e.message, 6000); return false; }
+  await refreshGroups(); render();
+  toast(`Hecho: lo de «${m.name}» ahora es de ${x.name}`, 4000);
+  return true;
 }
 
 function joinGroupForm(code = '') {
