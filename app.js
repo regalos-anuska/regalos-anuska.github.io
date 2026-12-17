@@ -159,7 +159,7 @@ const people = () => db.list('person').sort((a, b) => a.name.localeCompare(b.nam
 // Un regalo compartido (groupId) no guarda persona ni evento: cada cuenta los toma de su 'glink'
 const viewGift = g => {
   if (!g?.groupId) return g;
-  const l = db.list('glink').find(x => x.groupId === g.groupId);
+  const l = glinkOf(g.groupId);
   return { ...g, personId: l?.personId || '', eventId: l?.eventId || '', _map: ['personId', 'eventId'] };
 };
 const gifts = () => db.list('gift').map(viewGift);
@@ -1079,7 +1079,10 @@ async function repeatEvent(ev) {
 // En el servidor: tablas groups (código, nombres) y group_members (ver compartir.sql).
 // Cada cuenta guarda en un 'glink' privado a qué persona y evento suyos corresponde el grupo.
 let groupInfo = (() => { try { return JSON.parse(localStorage.groupInfo || '{}'); } catch { return {}; } })();
-const glinkOf = gid => db.list('glink').find(l => l.groupId === gid);
+// OJO (versión 132): el glink lleva groupId, así que el servidor también lo manda a los demás del grupo.
+// El mío es el que apunta a una persona que existe en esta cuenta; los de los demás se ignoran (y nunca se borran).
+const isMyGlink = l => !!person(l.personId);
+const glinkOf = gid => db.list('glink').find(l => l.groupId === gid && isMyGlink(l));
 const glinkFor = (pid, evId) => pid && evId ? db.list('glink').find(l => l.personId === pid && l.eventId === evId && groupInfo[l.groupId]) : null;
 const members = gid => [...(groupInfo[gid]?.members || []),
   ...(groupInfo[gid]?.guests || []).map(x => ({ user_id: 'guest:' + x.id, name: x.name, guestId: x.id, guest: true,
@@ -1143,6 +1146,7 @@ async function refreshGroups() {
     const changed = JSON.stringify(info) !== JSON.stringify(groupInfo);
     groupInfo = info; localStorage.groupInfo = JSON.stringify(info);
     await dedupeLinks('glink', 'groupId');
+    await recoverGlinks();
     await detectGroupChanges();
     if (changed && !sheet.open) render();
   } catch (e) { /* sin compartir.sql en Supabase o sin conexión */ }
@@ -1377,7 +1381,7 @@ function newPasswordForm(fromEmail) {
 
 // 🎁 Novedades: se enseñan una vez al abrir cuando hay algo nuevo desde la última vez (localStorage.newsSeen).
 // Al cambiar la app con algo que se note, añadir una entrada arriba con el número de versión nuevo.
-const WEB_V = 131;
+const WEB_V = 132;
 const NEWS = [
   [131, ['🔗 Regalos a medias: si alguien entró con el código del grupo y salía dos veces (una como «pendiente»), pulsa «🔗 Es…» junto a la pendiente: su parte, lo que pagó y sus pagos pasan a su cuenta. Y si hay invitaciones pendientes, el código del grupo queda plegado abajo, para no mandarlo por error en lugar de la invitación de cada persona.']],
   [130, ['📤 Regalos a medias: en 🤝 Compartido escribe un nombre y pulsa «📤 Invitar». Esa persona sale ya en el reparto como «pendiente de aceptar», así le pones su parte antes de mandarle nada. La invitación le dice lo que le toca, y puede apuntarse o decir «No me apunto» (te llega un aviso para que decidas qué hacer con su parte).', '☑ En el reparto de cada regalo puedes quitar la marca a quien no participa en ese regalo (no paga nada de él) y añadir a alguien sin salir del regalo: «📤 Invitar» o «＋ Sin app».']],
@@ -1797,9 +1801,19 @@ const wlinkOf = lid => db.list('wlink').find(l => l.listId === lid);
 const listsOfPerson = pid => db.list('wlink').filter((l, i, all) => l.personId === pid && listInfo.lists?.[l.listId] && all.findIndex(x => x.listId === l.listId && x.personId === pid) === i);
 // Enlaces repetidos (mismo grupo o misma lista, creados en dos dispositivos): se deja uno y se borran los demás.
 // Todos los dispositivos eligen el mismo (primero el que apunta a una persona que existe, luego por id).
+// Versión 132: hasta ahora, al entrar alguien en un grupo, su móvil podía borrar mi glink (creía que estaba repetido)
+// y mis regalos compartidos se quedaban sin persona. Si no tengo glink activo de un grupo, recupero el último mío borrado.
+async function recoverGlinks() {
+  for (const gid of Object.keys(groupInfo)) {
+    if (glinkOf(gid)) continue;
+    const c = [...db.items.values()].filter(i => i.kind === 'glink' && i.groupId === gid && i.deleted && isMyGlink(i) && eventOf(i.eventId))
+      .sort((a, b) => (b.updated_at || '').localeCompare(a.updated_at || ''))[0];
+    if (c) { await db.save({ ...c, deleted: false }); diag('Enlace de grupo recuperado: ' + (groupInfo[gid].person_name || gid)); }
+  }
+}
 async function dedupeLinks(kind, key) {
   const by = {};
-  for (const l of db.list(kind)) (by[l[key]] ||= []).push(l);
+  for (const l of db.list(kind)) if (kind !== 'glink' || isMyGlink(l)) (by[l[key]] ||= []).push(l);   // los glink de otras cuentas no se tocan
   for (const ls of Object.values(by)) {
     if (ls.length < 2) continue;
     ls.sort((a, b) => (!!person(b.personId) - !!person(a.personId)) || a.id.localeCompare(b.id));
