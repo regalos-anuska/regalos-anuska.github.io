@@ -1386,8 +1386,9 @@ function newPasswordForm(fromEmail) {
 
 // 🎁 Novedades: se enseñan una vez al abrir cuando hay algo nuevo desde la última vez (localStorage.newsSeen).
 // Al cambiar la app con algo que se note, añadir una entrada arriba con el número de versión nuevo.
-const WEB_V = 134;
+const WEB_V = 135;
 const NEWS = [
+  [135, ['🤝 En la ficha de un regalo a medias (⚖️ Reparto) puedes hacer lo mismo que en 🤝 Compartido: apuntar «💸 Ya me lo ha pagado» (se ve si ya ha pagado su parte), mandar la 📤 Invitación y decir «🔗 Es la misma persona». En 🤝 Compartido, cada pago dice de qué regalo es.']],
   [134, ['✔ «Me ha dicho que sí» también sale en el reparto del regalo (⚖️ Reparto), junto a quien está pendiente de aceptar.']],
   [133, ['⏳ Regalos a medias y Mi Cuentario: quien aún no ha aceptado la invitación no se apunta en Mi Cuentario; cuando acepte, te sale un aviso para pasar su parte. Y si alguien te ha dicho que sí por teléfono, en 🤝 Compartido pulsa «✔ Me ha dicho que sí» junto a su nombre.']],
   [131, ['🔗 Regalos a medias: si alguien entró con el código del grupo y salía dos veces (una como «pendiente»), pulsa «🔗 Es…» junto a la pendiente: su parte, lo que pagó y sus pagos pasan a su cuenta. Y si hay invitaciones pendientes, el código del grupo queda plegado abajo, para no mandarlo por error en lugar de la invitación de cada persona.']],
@@ -4464,22 +4465,23 @@ ${shopField(g)}
         payerRow.hidden = !gid || idea; giverRow.hidden = !!gid;
         const spRow = form.querySelector('#splitRow'); spRow.hidden = !gid;
         if (gid && !spRow.dataset.gid) { spRow.dataset.gid = gid; spRows(gid, true); spRow.dataset.mode = form.querySelector('[name="spMode"]:checked').value; }
-        if (gid) spLive();
         if (gid) {
           reimbRow0.hidden = true;
           const cur = form.payer.value || g.payer || db.userId();
           form.payer.innerHTML = members(gid).map(m => `<option value="${m.user_id}">${esc(m.user_id === db.userId() ? m.name + ' (yo)' : m.name + guestTag(m))}</option>`).join('') || `<option value="${db.userId()}">Yo</option>`;
           form.payer.value = cur;
+          spLive();   // después de poner quién pagó (lo necesita la línea de pagos)
         } else reimbRow0.hidden = !encOn();
       };
       // ⚖️ Filas del reparto: ☑ participa · nombre · % o € · lo que paga. Al rehacerlas (alguien nuevo), se conserva lo escrito.
       function spRows(gid, first) {
         const ms2 = members(gid), eq = Math.round(10000 / Math.max(1, ms2.length - (g.fuera || []).length)) / 100;
+        const conCta = ms2.filter(m => !m.guest && m.user_id !== db.userId()), mismoN = m => conCta.find(x => normName(x.name) === normName(m.name));
         const prevV = {}, prevIn = {};
         if (!first) form.querySelectorAll('#splitBox [data-u]').forEach(i => { if (i.name?.startsWith('sp_')) prevV[i.dataset.u] = i.value; if (i.name?.startsWith('in_')) prevIn[i.dataset.u] = i.checked; });
         const ini = u => !first ? (prevV[u] ?? '') : g.splitEur ? (g.splitEur[u] != null ? String(g.splitEur[u]).replace('.', ',') : '') : String(g.split?.[u] ?? eq).replace('.', ',');
         const on = u => !first ? (prevIn[u] ?? true) : !(g.fuera || []).includes(u);
-        form.querySelector('#splitBox').innerHTML = '<input type="hidden" name="spBuilt" value="1">' + ms2.map(m => `<div class="row" style="gap:8px;margin-bottom:4px;align-items:center"><input type="checkbox" name="in_${esc(m.user_id)}" data-u="${esc(m.user_id)}" ${on(m.user_id) ? 'checked' : ''} title="Participa en este regalo" style="width:20px;height:20px;flex:none"><span class="grow sp-name" data-u="${esc(m.user_id)}">${esc(m.user_id === db.userId() ? m.name + ' (yo)' : m.name + guestTag(m))}${sinAceptar(m) ? ` <button type="button" class="chip sp-ok" data-ok="${esc(m.guestId)}" title="Te ha dicho que sí (por teléfono, en persona…)" style="padding:0 7px;font-size:.8rem">✔ Me ha dicho que sí</button>` : ''}</span><span class="sp-in"><input name="sp_${esc(m.user_id)}" data-u="${esc(m.user_id)}" inputmode="decimal" value="${esc(ini(m.user_id))}" style="width:70px"> <span class="sp-unit"></span></span><b class="sp-amt small" data-u="${esc(m.user_id)}" style="min-width:64px;text-align:right"></b></div>`).join('');
+        form.querySelector('#splitBox').innerHTML = '<input type="hidden" name="spBuilt" value="1">' + ms2.map(m => `<div class="row" style="gap:8px;margin-bottom:4px;align-items:center"><input type="checkbox" name="in_${esc(m.user_id)}" data-u="${esc(m.user_id)}" ${on(m.user_id) ? 'checked' : ''} title="Participa en este regalo" style="width:20px;height:20px;flex:none"><span class="grow sp-name" data-u="${esc(m.user_id)}">${esc(m.user_id === db.userId() ? m.name + ' (yo)' : m.name + guestTag(m))}${sinAceptar(m) ? ` <button type="button" class="chip sp-ok" data-ok="${esc(m.guestId)}" title="Te ha dicho que sí (por teléfono, en persona…)" style="padding:0 7px;font-size:.8rem">✔ Me ha dicho que sí</button>` : ''}${m.pending ? ` <button type="button" class="chip sp-inv" data-g="${esc(m.guestId)}" title="Enviarle la invitación" style="padding:0 7px;font-size:.8rem">📤 Invitación</button>` : ''}${m.guest && conCta.length ? ` <button type="button" class="chip sp-merge" data-g="${esc(m.guestId)}" title="Ya está en el grupo con su cuenta" style="padding:0 7px;font-size:.8rem">🔗 ${mismoN(m) ? 'Es ' + esc(mismoN(m).name) : 'Ya está en el grupo'}</button>` : ''}<span class="sp-pay small" data-u="${esc(m.user_id)}" style="display:block"></span></span><span class="sp-in"><input name="sp_${esc(m.user_id)}" data-u="${esc(m.user_id)}" inputmode="decimal" value="${esc(ini(m.user_id))}" style="width:70px"> <span class="sp-unit"></span></span><b class="sp-amt small" data-u="${esc(m.user_id)}" style="min-width:64px;text-align:right"></b></div>`).join('');
         const info = groupInfo[gid] || {};
         form.querySelector('#spNewTxt').textContent = `Quien añadas entra en el grupo de ${info.person_name || '¿?'}${info.event_name ? ' · ' + info.event_name : ''}: en los demás regalos del grupo también pagará su parte, salvo que le quites la marca ☑ en cada uno.`;
       }
@@ -4498,10 +4500,32 @@ ${shopField(g)}
         spRows(gid); updShare(); spLive();
         toast(inv ? `${name} está en el reparto (pendiente de aceptar). Al guardar te pregunto si le mandas la invitación.` : `${name} añadida al reparto`, 5000);
       };
-      form.querySelector('#splitBox').addEventListener('click', async e => {   // ✔ Me ha dicho que sí, también desde aquí (versión 134)
-        const b = e.target.closest('.sp-ok'); if (!b) return; e.preventDefault();
-        const gid = curGroup(); if (await dijoQueSi(gid, members(gid).find(m => m.guestId === b.dataset.ok))) { spRows(gid); spLive(); }
+      // Lo mismo que en 🤝 Compartido, también desde el regalo (versiones 134-135): ✔ Me ha dicho que sí, 📤 Invitación, 🔗 Es la misma persona, 💸 pagos
+      form.querySelector('#splitBox').addEventListener('click', async e => {
+        const b = e.target.closest('.sp-ok,.sp-inv,.sp-merge,.sp-paybtn'); if (!b) return; e.preventDefault();
+        const gid = curGroup(), ms2 = members(gid);
+        if (b.classList.contains('sp-ok')) { if (await dijoQueSi(gid, ms2.find(m => m.guestId === b.dataset.ok))) { spRows(gid); spLive(); } return; }
+        if (b.classList.contains('sp-inv')) { const m = ms2.find(x => x.guestId === b.dataset.g); if (m) sendInvite(gid, m); return; }
+        if (b.classList.contains('sp-merge')) {
+          const m = ms2.find(x => x.guestId === b.dataset.g); if (!m) return;
+          const cands = ms2.filter(x => !x.guest && x.user_id !== db.userId()).sort((a, c) => (normName(c.name) === normName(m.name)) - (normName(a.name) === normName(m.name)));
+          const x = cands.find(c => confirm(`¿«${m.name}${guestTag(m)}» es ${c.name}, que ya ha entrado con su cuenta?\n\nSu parte en cada regalo, lo que pagó y sus pagos pasarán a ${c.name}, y «${m.name}${guestTag(m)}» desaparecerá.${g.id ? '\n\n(Si has cambiado algo en este regalo sin guardar, se perderá.)' : ''}`));
+          if (!x || !await unirInvitado(gid, m, x)) return;
+          if (g.id) return giftForm(viewGift(db.items.get(g.id)), {}, opts);
+          spRows(gid); spLive(); return;
+        }
+        // 💸 Pago de su parte de este regalo (se apunta en «Pagos entre vosotros», unido al regalo con giftId)
+        const u = b.dataset.u, payer = form.payer.value, falta = num(b.dataset.falta);
+        const tit = `«${g.title || form.title?.value || 'este regalo'}»`;
+        const r = prompt(payer === db.userId() ? `¿Cuánto te ha pagado ${memberName(gid, u)} por ${tit}? (€)` : u === db.userId() ? `¿Cuánto le has pagado a ${memberName(gid, payer)} por ${tit}? (€)`
+          : `¿Cuánto le ha pagado ${memberName(gid, u)} a ${memberName(gid, payer)} por ${tit}? (€)`, String(falta).replace('.', ','));
+        if (r == null) return;
+        const amount = Math.round(num(String(r).replace(',', '.')) * 100) / 100;
+        if (!(amount > 0)) return toast('Pon la cantidad');
+        await db.save({ kind: 'gpay', groupId: gid, from: u, to: payer, amount, date: todayISO(), note: '', giftId: g.id });
+        render(); spLive(); toast('Pago apuntado (sale también en 🤝 Compartido)');
       });
+      form.payer?.addEventListener('change', () => spLive());
       form.querySelector('#spInv').onclick = () => spAdd(true);
       form.querySelector('#spGuest').onclick = () => spAdd(false);
       form.querySelector('#spNew').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); spAdd(true); } });
@@ -4536,6 +4560,16 @@ ${shopField(g)}
           : 'Escribe cuánto pone quien paga una cantidad fija. Deja en blanco a los demás: se reparten el resto a partes iguales.';
         const c = price > 0 ? repartoCent(price, ms2, def) : null;
         form.querySelectorAll('.sp-amt').forEach(x => { x.textContent = c ? eur((c[x.dataset.u] || 0) / 100) : ''; });
+        // 💸 Lo que ya ha pagado cada uno de este regalo (solo en un regalo guardado y comprado)
+        const payer = form.payer?.value, st = form.querySelector('[name="status"]:checked')?.value || 'idea';
+        form.querySelectorAll('.sp-pay').forEach(x => {
+          const u = x.dataset.u, parte = c ? (c[u] || 0) / 100 : 0;
+          if (!g.id || st === 'idea' || !payer || u === payer || !(parte > 0)) { x.innerHTML = ''; return; }
+          const pagado = Math.round(sum(db.list('gpay').filter(p => p.giftId === g.id && p.from === u && p.to === payer).map(p => num(p.amount))) * 100) / 100;
+          const falta = Math.round((parte - pagado) * 100) / 100;
+          x.innerHTML = falta <= 0.005 ? '<span style="color:var(--green)">✔ Ya ha pagado su parte</span>'
+            : `${pagado > 0 ? `<span class="muted">Ha pagado ${eur(pagado)} · </span>` : ''}<button type="button" class="chip sp-paybtn" data-u="${esc(u)}" data-falta="${falta}" style="padding:0 7px;font-size:.8rem">💸 ${payer === db.userId() ? 'Ya me lo ha pagado' : u === db.userId() ? 'Ya le he pagado' : 'Ya ha pagado'}</button>`;
+        });
         const sumEl = form.querySelector('#spSum'), total = Math.round(price * 100);
         let msg = '', bad = false;
         if (mode === 'pc') { const t = sum(Object.values(def.split)); if (Math.abs(t - 100) > 0.6) { msg = `Ahora suma ${t.toLocaleString('es-ES')} %: tiene que sumar 100 %.`; bad = true; } }
@@ -6094,7 +6128,7 @@ function paysSection(gid) {
   const cfMark = p => p.origen ? '<span class="chip" title="Está también en Mi Cuentario">✔ Mi Cuentario</span>'
     : `<button type="button" class="chip" data-paycf="${p.id}" title="Apuntarlo también en Mi Cuentario">📤${p.enCF ? '✔' : ''}</button>`;
   return `<h2>💸 Pagos entre vosotros</h2><div class="card">
-    ${pays.map(p => `<div class="money-line" style="gap:8px"><span class="grow clickable" data-pay="${p.id}">${esc(payName(gid, p.from))} → ${esc(payName(gid, p.to))} <span class="muted small">· ${fmtDate(p.date)}${p.note ? ' · ' + esc(p.note) : ''}</span></span><b>${eur(num(p.amount))}</b>${cfMark(p)}</div>`).join('')
+    ${pays.map(p => `<div class="money-line" style="gap:8px"><span class="grow clickable" data-pay="${p.id}">${esc(payName(gid, p.from))} → ${esc(payName(gid, p.to))} <span class="muted small">· ${fmtDate(p.date)}${p.giftId && db.items.get(p.giftId) && !db.items.get(p.giftId).deleted ? ' · 🎁 ' + esc(db.items.get(p.giftId).title) : ''}${p.note ? ' · ' + esc(p.note) : ''}</span></span><b>${eur(num(p.amount))}</b>${cfMark(p)}</div>`).join('')
       || '<p class="muted small" style="margin:0 0 6px">Cuando alguien pague su parte (un Bizum, en mano…), apúntalo aquí y las cuentas se ponen al día.</p>'}
     <div class="btn-row"><button type="button" class="btn small secondary" id="newPay">＋ Apuntar un pago</button></div></div>`;
 }
