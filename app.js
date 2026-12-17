@@ -1390,8 +1390,9 @@ function newPasswordForm(fromEmail) {
 
 // 🎁 Novedades: se enseñan una vez al abrir cuando hay algo nuevo desde la última vez (localStorage.newsSeen).
 // Al cambiar la app con algo que se note, añadir una entrada arriba con el número de versión nuevo.
-const WEB_V = 138;
+const WEB_V = 139;
 const NEWS = [
+  [139, ['🎁 Al apuntar un pago en 🤝 Compartido, te pregunta de qué regalos es (con lo que falta de cada uno) y, si alguno está en Mi Cuentario, te ofrece marcarlo allí también.']],
   [138, ['✔ Los pagos que apuntas en 🤝 Compartido ya se ven también en la ficha de cada regalo (se reparten del regalo más antiguo al más nuevo).']],
   [137, ['💸 Regalos a medias y Mi Cuentario: si marcas en la ficha del regalo que alguien te ha pagado su parte, te ofrece marcarlo también en Mi Cuentario. Y si lo marcas allí, te ofrece marcarlo aquí.']],
   [136, ['✔ Si marcas que alguien te ha dicho que sí, su nombre sale normal y el botón pasa a «✔ Aceptado por ti» (tócalo para desmarcarlo). Y si luego dice que no se apunta, el aviso te recuerda borrar su parte en Mi Cuentario.']],
@@ -6168,23 +6169,67 @@ function payForm(gid, p = null, pre = {}) {
       <label class="field"><span>¿A quién?</span><select name="to">${opt(v.to)}</select></label></div>
       <div class="two"><label class="field"><span>¿Cuánto? (€)</span><input name="amount" inputmode="decimal" value="${v.amount ? String(Math.round(num(v.amount) * 100) / 100).replace('.', ',') : ''}" placeholder="0,00"></label>
       <label class="field"><span>Fecha</span><input type="date" name="date" value="${esc(v.date || todayISO())}"></label></div>
+      ${p ? (p.giftId && db.items.get(p.giftId) ? `<p class="muted small">🎁 De «${esc(db.items.get(p.giftId).title)}»</p>` : '') : '<div id="payGifts"></div>'}
       <label class="field"><span>Nota (opcional)</span><input name="note" value="${esc(v.note || '')}" placeholder="Bizum, en mano…"></label>
       ${p ? `<button type="button" class="btn danger" id="delPay" style="width:100%;margin-top:10px">Borrar pago</button>` : ''}`,
-    onOpen: f => f.querySelector('#delPay')?.addEventListener('click', async () => {
-      if (!confirm('¿Borrar este pago? Se borra para todo el grupo.')) return;
-      await db.remove(p.id); closeSheet(); toast('Pago borrado'); setTimeout(() => showGroup(gid), 250);
-    }),
+    onOpen: f => {
+      f.querySelector('#delPay')?.addEventListener('click', async () => {
+        if (!confirm('¿Borrar este pago? Se borra para todo el grupo.')) return;
+        await db.remove(p.id); closeSheet(); toast('Pago borrado'); setTimeout(() => showGroup(gid), 250);
+      });
+      // 🎁 ¿De qué regalos es? (versión 139): lo que «from» aún debe a «to», regalo a regalo
+      const box = f.querySelector('#payGifts'); if (!box) return;
+      let manual = !!pre.amount;
+      const pinta = () => {
+        const l = payDebeGifts(gid, f.from.value, f.to.value);
+        box.innerHTML = l.length ? `<div class="field"><span>🎁 ¿De qué regalos es?</span>${l.map(x => `<label class="check" style="display:flex;gap:8px;align-items:center">
+          <input type="checkbox" name="pg_${esc(x.g.id)}" data-falta="${x.falta}" ${l.length === 1 ? 'checked' : ''} style="width:20px;height:20px;flex:none">
+          <span class="grow">${esc(x.g.title || 'Regalo')}${eventOf(x.g.eventId) ? ` <span class="muted small">(${esc(eventOf(x.g.eventId).name)})</span>` : ''}<br><span class="muted small">le toca ${eur(x.parte)}${x.falta < x.parte - 0.005 ? ` · falta ${eur(x.falta)}` : ''}</span></span></label>`).join('')}
+          <p class="muted small" style="margin:4px 0 0">Marca lo que paga: la cantidad se pone sola. Si no marcas ninguno, cuenta para el grupo en general.</p></div>` : '';
+        suma();
+      };
+      const suma = () => { if (manual) return; const t = [...box.querySelectorAll('[name^="pg_"]:checked')].reduce((a, c) => a + num(c.dataset.falta), 0);
+        if (t > 0) f.amount.value = String(Math.round(t * 100) / 100).replace('.', ','); };
+      f.from.addEventListener('change', pinta); f.to.addEventListener('change', pinta);
+      box.addEventListener('change', () => { manual = false; suma(); });
+      f.amount.addEventListener('input', () => { manual = true; });
+      pinta();
+    },
     onSave: async fd => {
       const amount = Math.round(num(fd.get('amount')) * 100) / 100;
       if (!(amount > 0)) throw new Error('Pon la cantidad.');
       if (fd.get('from') === fd.get('to')) throw new Error('Quien paga y quien recibe tienen que ser distintos.');
-      await db.save({ ...(p ? db.items.get(p.id) : {}), kind: 'gpay', groupId: gid, from: fd.get('from'), to: fd.get('to'), amount, date: fd.get('date') || todayISO(),
-        note: (fd.get('note') || '').trim(), ...(pre.origen ? { origen: pre.origen } : {}) });
+      const base = { kind: 'gpay', groupId: gid, from: fd.get('from'), to: fd.get('to'), date: fd.get('date') || todayISO(), note: (fd.get('note') || '').trim(), ...(pre.origen ? { origen: pre.origen } : {}) };
+      if (p) await db.save({ ...db.items.get(p.id), ...base, amount });
+      else {
+        // un pago por regalo marcado (del más antiguo al más nuevo); si sobra, el resto va al grupo en general
+        const marc = payDebeGifts(gid, base.from, base.to).filter(x => fd.get('pg_' + x.g.id));
+        let resto = amount; const hechos = [];
+        for (const x of marc) { const a = Math.round(Math.min(resto, x.falta) * 100) / 100; if (!(a > 0)) break; await db.save({ ...base, amount: a, giftId: x.g.id }); hechos.push({ g: x.g, a }); resto = Math.round((resto - a) * 100) / 100; }
+        if (resto > 0.005) await db.save({ ...base, amount: resto });
+        // Si alguno ya estaba en Mi Cuentario (lo pasé yo y el dinero es para mí), ofrecer marcarlo allí también
+        if (base.to === db.userId()) for (const h of hechos) {
+          const g = h.g; if (!(g.enCF && g.cfBy === db.userId() && !(g.cfPend || []).includes(base.from))) continue;
+          const n = memberName(gid, base.from);
+          if (!confirm(`La parte de ${n} de «${g.title}» también está en Mi Cuentario.\n\n¿Lo marcas allí como pagado (${eur(h.a)})?`)) continue;
+          const id = String(g.origen || '').startsWith('cfg:') ? g.origen : 'mr:' + g.id;
+          const url = 'https://micuentario.web.app/?mrpag=' + cfEnc({ id, c: g.title || 'Regalo', debe: n, p: h.a, sp: 1 });
+          openOtherApp(`✔ ${n} ya me ha pagado ${eur(h.a)} de «${g.title}»\n💸 Marcarlo en Mi Cuentario: ${url}`, url);
+        }
+      }
       toast(p ? 'Pago cambiado' : 'Pago apuntado'); setTimeout(() => { render(); showGroup(gid); }, 250);
     },
   });
 }
 
+// Regalos del grupo comprados por «to» en los que «from» aún tiene algo que pagar (del más antiguo al más nuevo). Versión 139
+function payDebeGifts(gid, from, to) {
+  if (!from || !to || from === to) return [];
+  return gifts().filter(g => g.groupId === gid && bought(g) && (g.payer || db.userId()) === to && splitOf(g, from) > 0)
+    .sort((a, b) => (a.created || a.updated_at || '').localeCompare(b.created || b.updated_at || ''))
+    .map(g => { const parte = Math.round(splitOf(g, from) * num(g.price) * 100) / 100; return { g, parte, falta: Math.round((parte - pagadoDe(g, from, to)) * 100) / 100 }; })
+    .filter(x => x.falta > 0.005);
+}
 // ---- De Mi Regalario a Mi Cuentario ----
 function cfGiftButton(g) {
   // Ya está allí (lo pasé yo o vino de allí): se puede volver a mandar y Mi Cuentario cambia el precio en vez de duplicarlo (versión 120)
