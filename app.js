@@ -6292,6 +6292,14 @@ async function sendPayToCF(x) {
     de: cfNm(gid, x.from), a: cfNm(gid, x.to) };
   await db.save({ ...db.items.get(x.id), enCF: todayISO() });
   closeSheet();
+  // 🎁 Pago de un regalo que ya está en Mi Cuentario (versión 140): allí decide. Si lo apuntaste «sin grupo», marca pagada esa parte;
+  // si lo apuntaste en un grupo, se apunta como pago del grupo (como antes, con «pago»).
+  const g = x.giftId && db.items.get(x.giftId), me = db.userId();
+  if (g && !g.deleted && (g.enCF || String(g.origen || '').startsWith('cfg:')) && (x.from === me || x.to === me)) {
+    const id = String(g.origen || '').startsWith('cfg:') ? g.origen : 'mr:' + g.id;
+    const u2 = 'https://micuentario.web.app/?mrpag=' + cfEnc({ id, c: g.title || 'Regalo', debe: cfNm(gid, x.from).n, a: cfNm(gid, x.to).n, p: num(x.amount), sp: 1, yo: x.from === me ? 'pago' : 'cobro', pago: d });
+    return openOtherApp(`💸 ${d.de.n} → ${d.a.n} · ${eur(d.p)} de «${g.title}»\nMarcarlo en Mi Cuentario: ${u2}`, u2);
+  }
   const url = 'https://micuentario.web.app/?mr=' + cfEnc(d);
   openOtherApp(`💸 ${d.de.n} → ${d.a.n} · ${eur(d.p)}\nApuntarlo en Mi Cuentario: ${url}`, url);
 }
