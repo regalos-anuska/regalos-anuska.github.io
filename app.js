@@ -1312,16 +1312,7 @@ function showGroup(gid) {
         });
       });
       // ✔ Me ha dicho que sí (versión 133): cuenta como aceptada para Mi Cuentario; su enlace sigue valiendo
-      f.querySelectorAll('[data-ok]').forEach(b => b.onclick = async () => {
-        const m = ms.find(x => x.guestId === b.dataset.ok);
-        if (!confirm(`¿${m.name} te ha dicho que sí (por teléfono, en persona…)?\n\nSu parte contará como aceptada y podrás pasarla a Mi Cuentario. Su invitación sigue valiendo: cuando la abra, todo pasa a su cuenta.`)) return;
-        try { await db.api('group_guests?id=eq.' + encodeURIComponent(m.guestId), { method: 'PATCH', headers: { Prefer: 'return=minimal' }, body: JSON.stringify({ agreed_at: new Date().toISOString(), agreed_by: uid }) }); }
-        catch (e) { return toast('No se ha podido marcar. ¿Has ejecutado invitar-acuerdo.sql en Supabase? (' + e.message + ')', 6000); }
-        await refreshGroups(); render();
-        const gs2 = cfConPendiente(gid, m.user_id);
-        if (gs2.length && confirm(`${m.name} ya cuenta como aceptada.\n\n¿Pasas ahora a Mi Cuentario su parte de ${gs2.map(g => '«' + g.title + '»').join(', ')}?`)) { for (const g of gs2) await sendGiftToCF(viewGift(g)); }
-        showGroup(gid);
-      });
+      f.querySelectorAll('[data-ok]').forEach(b => b.onclick = async () => { if (await dijoQueSi(gid, ms.find(x => x.guestId === b.dataset.ok))) showGroup(gid); });
       f.querySelectorAll('[data-inv]').forEach(b => b.onclick = () => { const m = ms.find(x => x.guestId === b.dataset.inv); if (m) sendInvite(gid, m); });
       f.querySelector('#guestName').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); f.querySelector('#invGuest').click(); } });
       f.querySelectorAll('[data-guest]').forEach(b => b.onclick = async () => {
@@ -1395,8 +1386,9 @@ function newPasswordForm(fromEmail) {
 
 // 🎁 Novedades: se enseñan una vez al abrir cuando hay algo nuevo desde la última vez (localStorage.newsSeen).
 // Al cambiar la app con algo que se note, añadir una entrada arriba con el número de versión nuevo.
-const WEB_V = 133;
+const WEB_V = 134;
 const NEWS = [
+  [134, ['✔ «Me ha dicho que sí» también sale en el reparto del regalo (⚖️ Reparto), junto a quien está pendiente de aceptar.']],
   [133, ['⏳ Regalos a medias y Mi Cuentario: quien aún no ha aceptado la invitación no se apunta en Mi Cuentario; cuando acepte, te sale un aviso para pasar su parte. Y si alguien te ha dicho que sí por teléfono, en 🤝 Compartido pulsa «✔ Me ha dicho que sí» junto a su nombre.']],
   [131, ['🔗 Regalos a medias: si alguien entró con el código del grupo y salía dos veces (una como «pendiente»), pulsa «🔗 Es…» junto a la pendiente: su parte, lo que pagó y sus pagos pasan a su cuenta. Y si hay invitaciones pendientes, el código del grupo queda plegado abajo, para no mandarlo por error en lugar de la invitación de cada persona.']],
   [130, ['📤 Regalos a medias: en 🤝 Compartido escribe un nombre y pulsa «📤 Invitar». Esa persona sale ya en el reparto como «pendiente de aceptar», así le pones su parte antes de mandarle nada. La invitación le dice lo que le toca, y puede apuntarse o decir «No me apunto» (te llega un aviso para que decidas qué hacer con su parte).', '☑ En el reparto de cada regalo puedes quitar la marca a quien no participa en ese regalo (no paga nada de él) y añadir a alguien sin salir del regalo: «📤 Invitar» o «＋ Sin app».']],
@@ -4487,7 +4479,7 @@ ${shopField(g)}
         if (!first) form.querySelectorAll('#splitBox [data-u]').forEach(i => { if (i.name?.startsWith('sp_')) prevV[i.dataset.u] = i.value; if (i.name?.startsWith('in_')) prevIn[i.dataset.u] = i.checked; });
         const ini = u => !first ? (prevV[u] ?? '') : g.splitEur ? (g.splitEur[u] != null ? String(g.splitEur[u]).replace('.', ',') : '') : String(g.split?.[u] ?? eq).replace('.', ',');
         const on = u => !first ? (prevIn[u] ?? true) : !(g.fuera || []).includes(u);
-        form.querySelector('#splitBox').innerHTML = '<input type="hidden" name="spBuilt" value="1">' + ms2.map(m => `<div class="row" style="gap:8px;margin-bottom:4px;align-items:center"><input type="checkbox" name="in_${esc(m.user_id)}" data-u="${esc(m.user_id)}" ${on(m.user_id) ? 'checked' : ''} title="Participa en este regalo" style="width:20px;height:20px;flex:none"><span class="grow sp-name" data-u="${esc(m.user_id)}">${esc(m.user_id === db.userId() ? m.name + ' (yo)' : m.name + guestTag(m))}</span><span class="sp-in"><input name="sp_${esc(m.user_id)}" data-u="${esc(m.user_id)}" inputmode="decimal" value="${esc(ini(m.user_id))}" style="width:70px"> <span class="sp-unit"></span></span><b class="sp-amt small" data-u="${esc(m.user_id)}" style="min-width:64px;text-align:right"></b></div>`).join('');
+        form.querySelector('#splitBox').innerHTML = '<input type="hidden" name="spBuilt" value="1">' + ms2.map(m => `<div class="row" style="gap:8px;margin-bottom:4px;align-items:center"><input type="checkbox" name="in_${esc(m.user_id)}" data-u="${esc(m.user_id)}" ${on(m.user_id) ? 'checked' : ''} title="Participa en este regalo" style="width:20px;height:20px;flex:none"><span class="grow sp-name" data-u="${esc(m.user_id)}">${esc(m.user_id === db.userId() ? m.name + ' (yo)' : m.name + guestTag(m))}${sinAceptar(m) ? ` <button type="button" class="chip sp-ok" data-ok="${esc(m.guestId)}" title="Te ha dicho que sí (por teléfono, en persona…)" style="padding:0 7px;font-size:.8rem">✔ Me ha dicho que sí</button>` : ''}</span><span class="sp-in"><input name="sp_${esc(m.user_id)}" data-u="${esc(m.user_id)}" inputmode="decimal" value="${esc(ini(m.user_id))}" style="width:70px"> <span class="sp-unit"></span></span><b class="sp-amt small" data-u="${esc(m.user_id)}" style="min-width:64px;text-align:right"></b></div>`).join('');
         const info = groupInfo[gid] || {};
         form.querySelector('#spNewTxt').textContent = `Quien añadas entra en el grupo de ${info.person_name || '¿?'}${info.event_name ? ' · ' + info.event_name : ''}: en los demás regalos del grupo también pagará su parte, salvo que le quites la marca ☑ en cada uno.`;
       }
@@ -4506,6 +4498,10 @@ ${shopField(g)}
         spRows(gid); updShare(); spLive();
         toast(inv ? `${name} está en el reparto (pendiente de aceptar). Al guardar te pregunto si le mandas la invitación.` : `${name} añadida al reparto`, 5000);
       };
+      form.querySelector('#splitBox').addEventListener('click', async e => {   // ✔ Me ha dicho que sí, también desde aquí (versión 134)
+        const b = e.target.closest('.sp-ok'); if (!b) return; e.preventDefault();
+        const gid = curGroup(); if (await dijoQueSi(gid, members(gid).find(m => m.guestId === b.dataset.ok))) { spRows(gid); spLive(); }
+      });
       form.querySelector('#spInv').onclick = () => spAdd(true);
       form.querySelector('#spGuest').onclick = () => spAdd(false);
       form.querySelector('#spNew').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); spAdd(true); } });
@@ -6148,6 +6144,18 @@ function cfGiftButton(g) {
 const cfNm = (gid, u) => { const me = db.userId(); return { n: u === me ? (members(gid).find(m => m.user_id === me)?.name || localStorage.myName || 'Yo') : (members(gid).find(m => m.user_id === u)?.name || '?'), ...(u === me ? { yo: 1 } : {}) }; };
 const cfGn = gid => [groupInfo[gid]?.person_name, groupInfo[gid]?.event_name].filter(Boolean).join(' · ');
 function openOtherApp(text, url) { if (NATIVE) return shareText(text); window.open(url, '_blank'); }
+// ✔ «Me ha dicho que sí» (versión 133; desde 🤝 Compartido o desde el reparto del regalo, versión 134). Devuelve true si se marcó.
+async function dijoQueSi(gid, m) {
+  if (!m) return false;
+  if (!confirm(`¿${m.name} te ha dicho que sí (por teléfono, en persona…)?\n\nSu parte contará como aceptada y podrás pasarla a Mi Cuentario. Su invitación sigue valiendo: cuando la abra, todo pasa a su cuenta.`)) return false;
+  try { await db.api('group_guests?id=eq.' + encodeURIComponent(m.guestId), { method: 'PATCH', headers: { Prefer: 'return=minimal' }, body: JSON.stringify({ agreed_at: new Date().toISOString(), agreed_by: db.userId() }) }); }
+  catch (e) { toast('No se ha podido marcar: ' + e.message, 6000); return false; }
+  await refreshGroups(); render();
+  const gs2 = cfConPendiente(gid, m.user_id);
+  if (gs2.length && confirm(`${m.name} ya cuenta como aceptada.\n\n¿Pasas ahora a Mi Cuentario su parte de ${gs2.map(g => '«' + g.title + '»').join(', ')}?`)) { for (const g of gs2) await sendGiftToCF(viewGift(g)); }
+  else toast(`✔ ${m.name} cuenta como aceptada`);
+  return true;
+}
 // Regalos ya pasados a Mi Cuentario (por mí) en los que esa persona estaba pendiente
 const cfConPendiente = (gid, u) => db.list('gift').filter(g => g.groupId === gid && g.cfBy === db.userId() && (g.cfPend || []).includes(u));
 async function sendGiftToCF(g) {
