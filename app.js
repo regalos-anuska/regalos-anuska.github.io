@@ -1087,7 +1087,32 @@ const nMembers = gid => Math.max(1, members(gid).length);
 const memberName = (gid, uid) => uid === db.userId() ? 'yo' : (members(gid).find(m => m.user_id === uid)?.name || 'otra persona');
 // Lo que me toca pagar de un regalo: si es compartido, a partes iguales
 // Parte de cada uno en un regalo compartido: a partes iguales o, si el regalo tiene reparto (split, en %), según él (versión 105)
-const splitOf = (g, uid) => g.split && g.split[uid] != null ? num(g.split[uid]) / 100 : 1 / nMembers(g.groupId);
+// Versión 129: también en euros (splitEur = { user_id: € fijos }; los demás se reparten el resto a partes iguales).
+// Las partes se calculan en céntimos y siempre suman el precio exacto (22 € entre 3 = 7,34 + 7,33 + 7,33).
+// `split` (%) se sigue guardando para las versiones antiguas de la web.
+function repartoCent(price, ms, { split = null, splitEur = null } = {}) {
+  const total = Math.round(num(price) * 100), ids = ms.map(m => m.user_id), out = {};
+  if (!ids.length) return out;
+  const reparte = (quienes, cent, peso) => {   // por pesos, con los céntimos sueltos a los que más fracción tienen
+    const tw = sum(quienes.map(peso)); if (!quienes.length) return;
+    const raw = quienes.map(u => tw > 0 ? cent * peso(u) / tw : cent / quienes.length);
+    const base = raw.map(Math.floor); let falta = cent - sum(base);
+    raw.map((r, i) => [r - base[i], i]).sort((a, b) => b[0] - a[0] || a[1] - b[1]).forEach(([, i]) => { if (falta > 0) { base[i]++; falta--; } });
+    quienes.forEach((u, i) => { out[u] = base[i]; });
+  };
+  if (splitEur && Object.keys(splitEur).length) {
+    const fijos = ids.filter(u => splitEur[u] != null && splitEur[u] !== '');
+    fijos.forEach(u => { out[u] = Math.round(num(splitEur[u]) * 100); });
+    reparte(ids.filter(u => !fijos.includes(u)), Math.max(0, total - sum(fijos.map(u => out[u]))), () => 1);
+  } else if (split) reparte(ids, total, u => split[u] != null ? num(split[u]) : 100 / ids.length);
+  else reparte(ids, total, () => 1);
+  return out;
+}
+const splitOf = (g, uid) => {
+  const total = Math.round(num(g.price) * 100), ms = members(g.groupId);
+  if (total > 0 && ms.some(m => m.user_id === uid)) return (repartoCent(g.price, ms, g)[uid] || 0) / total;
+  return g.split && g.split[uid] != null ? num(g.split[uid]) / 100 : 1 / nMembers(g.groupId);
+};
 const myCost = g => g.groupId ? num(g.price) * splitOf(g, db.userId()) : num(g.price);
 // Lo que me deben (+) o debo (−) en un grupo: lo que pagué menos mi parte de lo comprado
 const groupBalance = (gid, u = db.userId()) => { const bg = gifts().filter(g => g.groupId === gid && bought(g));
@@ -1172,7 +1197,7 @@ function showGroup(gid) {
   const gs = gifts().filter(g => g.groupId === gid);
   const boughtGs = gs.filter(bought);
   const total = sum(boughtGs.map(g => num(g.price)));
-  const ms = members(gid), n = nMembers(gid), share = total / n, uneven = boughtGs.some(g => g.split);
+  const ms = members(gid), n = nMembers(gid), share = total / n, uneven = boughtGs.some(g => g.split || g.splitEur);
   const paidBy = u => sum(boughtGs.filter(g => g.payer === u).map(g => num(g.price)));
   const balance = u => groupBalance(gid, u);
   const owner = info.owner === uid;
@@ -1312,8 +1337,9 @@ function newPasswordForm(fromEmail) {
 
 // 🎁 Novedades: se enseñan una vez al abrir cuando hay algo nuevo desde la última vez (localStorage.newsSeen).
 // Al cambiar la app con algo que se note, añadir una entrada arriba con el número de versión nuevo.
-const WEB_V = 128;
+const WEB_V = 129;
 const NEWS = [
+  [129, ['⚖️ Regalos a medias: al repartir puedes elegir «Iguales», «En %» o «En euros». En euros, pon lo que paga quien pone una cantidad fija y los demás se reparten el resto a partes iguales (por ejemplo, de 72 €: una persona 50 € y las otras tres 7,34 + 7,33 + 7,33). Las partes siempre suman el precio exacto.']],
   [128, ['🧑‍🎄 Encargos: cuando marques «Ya me ha pagado», puedes apuntar el cobro en Mi Cuentario con un toque. Y si lo marcas como pagado en Mi Cuentario, desde allí lo marcas aquí también.']],
   [127, ['🧑‍🎄 Si compras un regalo de parte de otra persona, marca «Es un encargo» y pon su nombre: no cuenta en tus gastos ni presupuestos. Cuando lo compres, el botón «💸 Apuntar en Mi Cuentario que me lo debe…» lo apunta allí como algo que te tiene que pagar.']],
   [126, ['💶 Si marcas un regalo como comprado y no recuerdas el precio, pulsa «🤷 Aún no lo sé»: se guarda igual y sale con «💶 Falta el precio» para ponerlo cuando quieras.', '🎁 Al añadir un regalo, en «Para» puedes elegir «＋ Persona nueva…» y escribir su nombre (o cogerla de tus contactos): se añade a tus personas al guardar, sin tener que ir antes a Personas.']],
@@ -4103,14 +4129,31 @@ function findDuplicate({ id, personId, title, links = [] }) {
     (similarTitles(o.title, title) || (o.links || []).some(l => myLinks.has(normLink(l)))));
 }
 
-// Reparto del formulario: null si es a partes iguales; si no, { user_id: % } (tiene que sumar 100)
-function splitIn(fd, gid) {
-  const ms = members(gid); if (ms.length < 2) return null;
-  const v = Object.fromEntries(ms.map(m => [m.user_id, num(String(fd.get('sp_' + m.user_id) ?? '').replace(',', '.'))]));
-  const tot = sum(Object.values(v)), eq = 100 / ms.length;
-  if (Object.values(v).every(x => Math.abs(x - eq) < 0.6)) return null;
-  if (Math.abs(tot - 100) > 0.6) throw new Error(`El reparto suma ${tot.toLocaleString('es-ES')} %: tiene que sumar 100 %.`);
-  return v;
+// Reparto del formulario (versión 129): a partes iguales, en % o en € (fijos para algunos; el resto, a partes iguales).
+// Devuelve { split, splitEur } para guardar en el regalo; lanza un error si no cuadra.
+function splitIn(fd, gid, price) {
+  const ms = members(gid), none = { split: null, splitEur: null };
+  if (ms.length < 2) return none;
+  const mode = fd.get('spMode') || 'eq', val = u => String(fd.get('sp_' + u) ?? '').trim().replace(',', '.');
+  if (mode === 'pc') {
+    const v = Object.fromEntries(ms.map(m => [m.user_id, num(val(m.user_id))]));
+    const tot = sum(Object.values(v)), eq = 100 / ms.length;
+    if (Object.values(v).every(x => Math.abs(x - eq) < 0.6)) return none;
+    if (Object.values(v).some(x => x < 0)) throw new Error('El reparto no puede tener partes negativas.');
+    if (Math.abs(tot - 100) > 0.6) throw new Error(`El reparto suma ${tot.toLocaleString('es-ES')} %: tiene que sumar 100 %.`);
+    return { split: v, splitEur: null };
+  }
+  if (mode !== 'eur') return none;
+  const fijos = ms.filter(m => val(m.user_id) !== '');
+  if (!fijos.length) return none;
+  if (fijos.some(m => !/^\d+(\.\d{1,2})?$/.test(val(m.user_id)))) throw new Error('Escribe las cantidades en euros con números (por ejemplo 50 o 7,50).');
+  const splitEur = Object.fromEntries(fijos.map(m => [m.user_id, num(val(m.user_id))]));
+  const total = Math.round(num(price) * 100), fijo = Math.round(sum(Object.values(splitEur)) * 100);
+  if (!(total > 0)) throw new Error('Para repartir en euros, pon primero el precio del regalo.');
+  if (fijo > total) throw new Error(`Las cantidades fijas suman ${eur(fijo / 100)} y el regalo cuesta ${eur(total / 100)}.`);
+  if (fijos.length === ms.length && fijo !== total) throw new Error(`Las cantidades suman ${eur(fijo / 100)} y el regalo cuesta ${eur(total / 100)}: tienen que sumar lo mismo (o deja a alguien en blanco para que pague el resto).`);
+  const c = repartoCent(price, ms, { splitEur });
+  return { split: Object.fromEntries(ms.map(m => [m.user_id, Math.round(c[m.user_id] * 10000 / total) / 100])), splitEur };
 }
 function giftForm(g = {}, defaults = {}, opts = {}) {
   g = { status: 'idea', giver: 'Yo', links: [], ...defaults, ...g };
@@ -4148,8 +4191,9 @@ function giftForm(g = {}, defaults = {}, opts = {}) {
       ${g.groupId ? `<p class="muted small" style="margin:-6px 0 12px">🤝 Regalo compartido: la persona y el evento no se pueden cambiar.</p>` : ''}
       <label class="check" id="shareRow" hidden><input type="checkbox" name="shared" ${g.id ? '' : 'checked'}> <span id="shareTxt">🤝 Compartirlo con el grupo</span></label>
       <label class="field" id="payerRow" hidden><span>Lo pagó</span><select name="payer"></select></label>
-      <details class="field" id="splitRow" hidden ${g.split ? 'open' : ''}><summary class="small" style="cursor:pointer;color:var(--green)">⚖️ Reparto: <span id="splitTxt">${g.split ? 'personalizado' : 'a partes iguales'}</span></summary>
-        <div class="muted small" style="margin:6px 0">Qué parte pone cada uno, en %. Déjalo igual para todos si es a partes iguales.</div><div id="splitBox"></div></details>
+      <details class="field" id="splitRow" hidden ${g.split || g.splitEur ? 'open' : ''}><summary class="small" style="cursor:pointer;color:var(--green)">⚖️ Reparto: <span id="splitTxt">${g.splitEur ? 'en euros' : g.split ? 'personalizado' : 'a partes iguales'}</span></summary>
+        <div class="seg" style="margin:6px 0">${[['eq', '⚖️', 'Iguales'], ['pc', '%', 'En %'], ['eur', '€', 'En euros']].map(([v, i, t]) => `<label><input type="radio" name="spMode" value="${v}" ${(g.splitEur ? 'eur' : g.split ? 'pc' : 'eq') === v ? 'checked' : ''}><span>${i}<br>${t}</span></label>`).join('')}</div>
+        <div class="muted small" id="spHelp" style="margin:6px 0"></div><div id="splitBox"></div><p class="small" id="spSum" style="margin:6px 0 0"></p></details>
       <div id="giverRow"><label class="check"><input type="checkbox" name="esEnc" ${isMine(g) ? '' : 'checked'}> 🧑‍🎄 Es un encargo: lo compro de parte de otra persona</label>
         <label class="field" id="encName" ${isMine(g) ? 'hidden' : ''}><span>¿De parte de quién? (no cuenta en tus gastos: te lo tiene que pagar)</span>
         <input name="giver" list="giversList" value="${isMine(g) ? '' : esc(g.giver)}" placeholder="Su nombre"><datalist id="giversList">${givers.filter(x => x !== 'Yo').map(x => `<option value="${esc(x)}">`).join('')}</datalist></label></div>
@@ -4238,7 +4282,10 @@ ${shopField(g)}
         payerRow.hidden = !gid || idea; giverRow.hidden = !!gid;
         const spRow = form.querySelector('#splitRow'); spRow.hidden = !gid || members(gid).length < 2;
         if (gid && !spRow.dataset.gid) { spRow.dataset.gid = gid; const ms2 = members(gid), eq = Math.round(10000 / ms2.length) / 100;
-          form.querySelector('#splitBox').innerHTML = ms2.map(m => `<div class="row" style="gap:8px;margin-bottom:4px"><span class="grow">${esc(m.user_id === db.userId() ? m.name + ' (yo)' : m.name)}</span><input name="sp_${esc(m.user_id)}" inputmode="decimal" value="${g.split?.[m.user_id] ?? eq}" style="width:70px"> %</div>`).join(''); }
+          const ini = g.splitEur ? (u => g.splitEur[u] != null ? String(g.splitEur[u]).replace('.', ',') : '') : (u => String(g.split?.[u] ?? eq).replace('.', ','));
+          form.querySelector('#splitBox').innerHTML = ms2.map(m => `<div class="row" style="gap:8px;margin-bottom:4px;align-items:center"><span class="grow">${esc(m.user_id === db.userId() ? m.name + ' (yo)' : m.guest ? m.name + ' (sin app)' : m.name)}</span><span class="sp-in"><input name="sp_${esc(m.user_id)}" data-u="${esc(m.user_id)}" inputmode="decimal" value="${esc(ini(m.user_id))}" style="width:70px"> <span class="sp-unit"></span></span><b class="sp-amt small" data-u="${esc(m.user_id)}" style="min-width:64px;text-align:right"></b></div>`).join('');
+          spRow.dataset.mode = form.querySelector('[name="spMode"]:checked').value; }
+        if (gid) spLive();
         if (gid) {
           reimbRow0.hidden = true;
           const cur = form.payer.value || g.payer || db.userId();
@@ -4246,6 +4293,44 @@ ${shopField(g)}
           form.payer.value = cur;
         } else reimbRow0.hidden = !encOn();
       };
+      // ⚖️ Reparto en vivo (versión 129): lo que pone cada uno, en euros, con el precio que haya escrito
+      function spLive() {
+        const spRow = form.querySelector('#splitRow'), gid = curGroup(); if (!gid || !spRow.dataset.gid) return;
+        const ms2 = members(gid), mode = form.querySelector('[name="spMode"]:checked').value;
+        const ins = [...form.querySelectorAll('#splitBox input')];
+        if (spRow.dataset.mode !== mode) {   // al cambiar de tipo, se parte de lo que se ve ahora
+          const prev = spRow.dataset.mode; spRow.dataset.mode = mode;
+          if (mode === 'pc' && prev !== 'pc') { const t = ms2.length; ins.forEach(i => { i.value = String(Math.round(10000 / t) / 100).replace('.', ','); }); }
+          if (mode === 'eur') ins.forEach(i => { i.value = ''; });
+        }
+        let price = 0; try { price = num(parsePrice(priceInput(new FormData(form))).price); } catch {}
+        const v = u => String(form.querySelector(`[name="sp_${CSS.escape(u)}"]`)?.value || '').trim().replace(',', '.');
+        const def = mode === 'pc' ? { split: Object.fromEntries(ms2.map(m => [m.user_id, num(v(m.user_id))])) }
+          : mode === 'eur' ? { splitEur: Object.fromEntries(ms2.filter(m => v(m.user_id) !== '').map(m => [m.user_id, num(v(m.user_id))])) } : {};
+        form.querySelectorAll('.sp-in').forEach(x => { x.hidden = mode === 'eq'; });
+        form.querySelectorAll('.sp-unit').forEach(x => { x.textContent = mode === 'pc' ? '%' : '€'; });
+        ins.forEach(i => { i.placeholder = mode === 'eur' ? 'resto' : ''; });
+        form.querySelector('#spHelp').textContent = mode === 'eq' ? 'Todos ponen lo mismo.' : mode === 'pc' ? 'Qué parte pone cada uno, en %. Tiene que sumar 100 %.'
+          : 'Escribe cuánto pone quien paga una cantidad fija. Deja en blanco a los demás: se reparten el resto a partes iguales.';
+        const c = price > 0 ? repartoCent(price, ms2, def) : null;
+        form.querySelectorAll('.sp-amt').forEach(x => { x.textContent = c ? eur((c[x.dataset.u] || 0) / 100) : ''; });
+        const sumEl = form.querySelector('#spSum'), total = Math.round(price * 100);
+        let msg = '', bad = false;
+        if (mode === 'pc') { const t = sum(Object.values(def.split)); if (Math.abs(t - 100) > 0.6) { msg = `Ahora suma ${t.toLocaleString('es-ES')} %: tiene que sumar 100 %.`; bad = true; } }
+        if (mode === 'eur') {
+          const f = Math.round(sum(Object.values(def.splitEur)) * 100), libres = ms2.length - Object.keys(def.splitEur).length;
+          if (!(total > 0)) { msg = 'Pon el precio del regalo para repartir en euros.'; bad = true; }
+          else if (f > total) { msg = `Las cantidades fijas suman ${eur(f / 100)} y el regalo cuesta ${eur(total / 100)}.`; bad = true; }
+          else if (!libres && f !== total) { msg = `Suman ${eur(f / 100)} y el regalo cuesta ${eur(total / 100)}.`; bad = true; }
+          else if (libres && f) msg = `Quedan ${eur((total - f) / 100)} para ${libres === 1 ? '1 persona' : libres + ' personas'}.`;
+        }
+        if (!msg && c) msg = `Total: ${eur(total / 100)}`;
+        sumEl.textContent = msg; sumEl.style.color = bad ? 'var(--red, #c0392b)' : '';
+        form.querySelector('#splitTxt').textContent = mode === 'eur' ? 'en euros' : mode === 'pc' ? 'en %' : 'a partes iguales';
+      }
+      form.querySelectorAll('[name="spMode"]').forEach(r => r.addEventListener('change', spLive));
+      form.querySelector('#splitBox').addEventListener('input', spLive);
+      ['price', 'price2'].forEach(n => form[n]?.addEventListener('input', spLive));
       if (g.groupId) { form.personId.disabled = true; sel.disabled = true; }
       form.personId.addEventListener('change', updShare); sel.addEventListener('change', updShare); form.shared.addEventListener('change', updShare);
       form.querySelectorAll('[name="status"]').forEach(r => r.addEventListener('change', updShare));
@@ -4332,7 +4417,7 @@ ${shopField(g)}
         ...pr,
         status,
         eventId,
-        ...(groupId ? { groupId, payer: status === 'idea' ? null : (fd.get('payer') || g.payer || db.userId()), split: splitIn(fd, groupId), _map: ['personId', 'eventId'] } : {}),
+        ...(groupId ? { groupId, payer: status === 'idea' ? null : (fd.get('payer') || g.payer || db.userId()), ...splitIn(fd, groupId, pr.price), _map: ['personId', 'eventId'] } : {}),
         giver: giverVal,
         reimbursed: !isMine({ giver: giverVal }) && fd.get('reimbursed') === 'on',
         links: fd.getAll('link').map(s => s.trim()).filter(Boolean),
