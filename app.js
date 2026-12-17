@@ -1390,8 +1390,9 @@ function newPasswordForm(fromEmail) {
 
 // 🎁 Novedades: se enseñan una vez al abrir cuando hay algo nuevo desde la última vez (localStorage.newsSeen).
 // Al cambiar la app con algo que se note, añadir una entrada arriba con el número de versión nuevo.
-const WEB_V = 137;
+const WEB_V = 138;
 const NEWS = [
+  [138, ['✔ Los pagos que apuntas en 🤝 Compartido ya se ven también en la ficha de cada regalo (se reparten del regalo más antiguo al más nuevo).']],
   [137, ['💸 Regalos a medias y Mi Cuentario: si marcas en la ficha del regalo que alguien te ha pagado su parte, te ofrece marcarlo también en Mi Cuentario. Y si lo marcas allí, te ofrece marcarlo aquí.']],
   [136, ['✔ Si marcas que alguien te ha dicho que sí, su nombre sale normal y el botón pasa a «✔ Aceptado por ti» (tócalo para desmarcarlo). Y si luego dice que no se apunta, el aviso te recuerda borrar su parte en Mi Cuentario.']],
   [135, ['🤝 En la ficha de un regalo a medias (⚖️ Reparto) puedes hacer lo mismo que en 🤝 Compartido: apuntar «💸 Ya me lo ha pagado» (se ve si ya ha pagado su parte), mandar la 📤 Invitación y decir «🔗 Es la misma persona». En 🤝 Compartido, cada pago dice de qué regalo es.']],
@@ -4581,7 +4582,7 @@ ${shopField(g)}
         form.querySelectorAll('.sp-pay').forEach(x => {
           const u = x.dataset.u, parte = c ? (c[u] || 0) / 100 : 0;
           if (!g.id || st === 'idea' || !payer || u === payer || !(parte > 0)) { x.innerHTML = ''; return; }
-          const pagado = Math.round(sum(db.list('gpay').filter(p => p.giftId === g.id && p.from === u && p.to === payer).map(p => num(p.amount))) * 100) / 100;
+          const pagado = pagadoDe(g, u, payer, c);
           const falta = Math.round((parte - pagado) * 100) / 100;
           x.innerHTML = falta <= 0.005 ? '<span style="color:var(--green)">✔ Ya ha pagado su parte</span>'
             : `${pagado > 0 ? `<span class="muted">Ha pagado ${eur(pagado)} · </span>` : ''}<button type="button" class="chip sp-paybtn" data-u="${esc(u)}" data-falta="${falta}" style="padding:0 7px;font-size:.8rem">💸 ${payer === db.userId() ? 'Ya me lo ha pagado' : u === db.userId() ? 'Ya le he pagado' : 'Ya ha pagado'}</button>`;
@@ -6213,6 +6214,19 @@ async function dijoQueSi(gid, m) {
   else toast(`✔ ${m.name} cuenta como aceptada`);
   return true;
 }
+// 💸 Cuánto ha pagado u a payer de SU parte de este regalo (versión 138): los pagos unidos al regalo (giftId) y, además,
+// los pagos sueltos de 🤝 Compartido (sin regalo), que van cubriendo sus regalos con ese pagador del más antiguo al más nuevo.
+function pagadoDe(g, u, payer, cAqui) {
+  const ps = db.list('gpay').filter(p => p.groupId === g.groupId && p.from === u && p.to === payer);
+  const unido = id => sum(ps.filter(p => p.giftId === id).map(p => num(p.amount)));
+  let bolsa = sum(ps.filter(p => !p.giftId || !db.items.get(p.giftId) || db.items.get(p.giftId).deleted).map(p => num(p.amount)));
+  const gs = gifts().filter(x => x.groupId === g.groupId && bought(x) && (x.payer || db.userId()) === payer && x.id !== g.id && splitOf(x, u) > 0)
+    .sort((a, b) => (a.created || a.updated_at || '').localeCompare(b.created || b.updated_at || ''));
+  const parteAqui = cAqui ? (cAqui[u] || 0) / 100 : splitOf(g, u) * num(g.price), clave = x => x.created || x.updated_at || '';
+  for (const x of gs) if (clave(x) <= clave(g)) bolsa -= Math.min(Math.max(0, bolsa), Math.max(0, splitOf(x, u) * num(x.price) - unido(x.id)));   // los más antiguos se cubren antes
+  const mio = unido(g.id);
+  return Math.round((mio + Math.min(Math.max(0, bolsa), Math.max(0, parteAqui - mio))) * 100) / 100;
+}
 // Regalos ya pasados a Mi Cuentario (por mí) en los que esa persona estaba pendiente
 const cfConPendiente = (gid, u) => db.list('gift').filter(g => g.groupId === gid && g.cfBy === db.userId() && (g.cfPend || []).includes(u));
 async function sendGiftToCF(g) {
@@ -6699,7 +6713,7 @@ async function recibirPagoCF(d) {
     if (!g || g.kind !== 'gift' || !g.groupId) return toast('No encuentro ese regalo compartido en Mi Regalario (¿lo borraste?)', 4000);
     const gid = g.groupId, m = members(gid).find(x => normName(x.name) === normName(d.n || '')), payer = g.payer || db.userId();
     if (!m) return toast(`No encuentro a ${d.n} en el grupo de «${g.title}». Apúntalo a mano en la ficha del regalo (💸).`, 6000);
-    const parte = splitOf(g, m.user_id) * num(g.price), pagado = sum(db.list('gpay').filter(p => p.giftId === g.id && p.from === m.user_id && p.to === payer).map(p => num(p.amount)));
+    const parte = splitOf(g, m.user_id) * num(g.price), pagado = pagadoDe(g, m.user_id, payer);
     if (pagado >= parte - 0.005) return toast(`✔ ${m.name} ya tenía pagada su parte de «${g.title}»`, 4000);
     const amount = Math.round(Math.min(num(d.a) || parte - pagado, parte - pagado) * 100) / 100;
     await db.save({ kind: 'gpay', groupId: gid, from: m.user_id, to: payer, amount, date: d.f || todayISO(), note: 'Marcado desde Mi Cuentario', giftId: g.id, origen: d.id });
