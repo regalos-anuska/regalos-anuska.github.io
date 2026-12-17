@@ -1391,8 +1391,9 @@ function newPasswordForm(fromEmail) {
 
 // 🎁 Novedades: se enseñan una vez al abrir cuando hay algo nuevo desde la última vez (localStorage.newsSeen).
 // Al cambiar la app con algo que se note, añadir una entrada arriba con el número de versión nuevo.
-const WEB_V = 141;
+const WEB_V = 142;
 const NEWS = [
+  [142, ['🧳 En «¿Dónde lo has guardado?», ✏️ Mis sitios: cambia el icono de cada sitio o bórralo. Tus sitios se ven igual en el móvil y en el PC.', '💻 En el ordenador, las filas de botones que no caben bajan a otra línea en vez de cortarse.']],
   [141, ['🧳 «Guardado en…»: «Maleta» y «Bolsa» salen siempre, y cada sitio lleva su icono según el nombre (🧳 maleta, 🛍️ bolsa, 📦 caja, 🚗 coche, 🚪 armario; los demás 📍).']],
   [140, ['🧳 Nuevo: «Guardado en…» (maleta, bolsa…). Es una marca aparte del estado: vale para regalos en casa o ya envueltos. Solo la ves tú. Ponla en la ficha del regalo o con el botón 🧳 de la lista, y filtra por sitio o por «Sin guardar» para ver qué te falta meter.']],
   [139, ['🎁 Al apuntar un pago en 🤝 Compartido, te pregunta de qué regalos es (con lo que falta de cada uno) y, si alguno está en Mi Cuentario, te ofrece marcarlo allí también.']],
@@ -5623,7 +5624,7 @@ document.addEventListener('click', async e => {
     case 'f-event': ui.fEvent = el.dataset.v; render(); break;
     case 'c-event': ui.cEvent = el.dataset.v; render(); break;
     case 'f-person': ui.fPerson = el.dataset.v; render(); break;
-    case 'f-place': ui.fPlace = el.dataset.v; render(); break;
+    case 'f-place': ui.fPlace = el.dataset.v; if (ui.fPlace && ui.fStatus && !puedeGuardar(ui.fStatus)) ui.fStatus = ''; render(); break;
     case 'guardar': guardarVentana(db.items.get(id)); break;
     case 'faltan': faltanVentana(); break;
     case 'falta-add': closeSheet(); giftForm({}, { personId: el.dataset.person || '', eventId: el.dataset.event }); break;
@@ -6806,25 +6807,40 @@ function ofrecerCobroCF(g) {
 // Marca aparte del estado (se puede guardar antes o después de envolver). Es solo mía: elemento 'gsave' sin groupId,
 // así no lo ve el grupo aunque el regalo sea compartido. { kind:'gsave', giftId, place }
 // Icono según el nombre del sitio (v141)
-const icoSitio = n => { const t = String(n || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
-  return /maleta|equipaje/.test(t) ? '🧳' : /bolsa|bolso/.test(t) ? '🛍️' : /caja/.test(t) ? '📦' : /coche/.test(t) ? '🚗' : /armario|cajon|altillo/.test(t) ? '🚪' : '📍'; };
+const ICOS_SITIO = ['🧳', '🛍️', '🎒', '📦', '🏠', '🚗', '🚪', '🗄️', '🧺', '🎄', '📍'];
+const icoSitio = n => { const e = gsitiosItem()?.list?.find(x => x.n === n); if (e?.i) return e.i;
+  const t = String(n || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  return /maleta|equipaje/.test(t) ? '🧳' : /bolsa|bolso/.test(t) ? '🛍️' : /mochila/.test(t) ? '🎒' : /caja|trastero/.test(t) ? '📦' : /casa|piso|habitacion/.test(t) ? '🏠' : /coche|garaje/.test(t) ? '🚗' : /armario|cajon|altillo/.test(t) ? '🚪' : '📍'; };
 const puedeGuardar = st => st === 'casa' || st === 'envuelto';
 const gsaveOf = id => db.list('gsave').find(x => x.giftId === id && !x.deleted);
 const guardadoDe = g => (g?.id && gsaveOf(g.id)?.place) || '';
-function sitiosGuardado(extra = '') {
-  const s = new Set();
-  db.list('gsave').forEach(x => x.place && !x.deleted && s.add(x.place));
+// Mis sitios (v142): un elemento 'gsitios' por cuenta, sin groupId (solo mío, igual en todos mis aparatos): { list: [{ n, i }] }
+const gsitiosItem = () => db.list('gsitios').find(x => !x.deleted);
+function sitiosBase() {
+  const it = gsitiosItem(); if (it) return (it.list || []).map(x => x.n);
+  const s = new Set(['Maleta', 'Bolsa']);
   try { JSON.parse(localStorage.sitiosGuardado || '[]').forEach(x => s.add(x)); } catch {}
-  ['Maleta', 'Bolsa'].forEach(x => s.add(x));   // siempre de ejemplo (v141)
+  return [...s];
+}
+function sitiosGuardado(extra = '') {
+  const s = new Set(sitiosBase());
+  db.list('gsave').forEach(x => x.place && !x.deleted && s.add(x.place));
   if (extra) s.add(extra);
   return [...s].sort((a, b) => a.localeCompare(b, 'es'));
 }
+async function guardarSitios(fn) {
+  const it = gsitiosItem();
+  const list = it ? (it.list || []).map(x => ({ ...x })) : sitiosGuardado().map(n => ({ n }));
+  fn(list);
+  await db.save({ ...(it || {}), id: it?.id || await uuidMine('gsitios'), kind: 'gsitios', list, deleted: false });
+}
+const addSitio = n => sitiosBase().includes(n) ? null : guardarSitios(l => { if (!l.some(x => x.n === n)) l.push({ n }); });
 async function setGuardado(giftId, place) {
   place = String(place || '').trim().slice(0, 40);
   const old = gsaveOf(giftId);
   if (!place) { if (old) await db.remove(old.id); return; }
   if (old?.place === place) return;
-  try { const l = JSON.parse(localStorage.sitiosGuardado || '[]'); if (!l.includes(place)) localStorage.sitiosGuardado = JSON.stringify([...l, place].slice(-12)); } catch {}
+  await addSitio(place);
   await db.save({ id: old?.id || await uuidMine('gsave:' + giftId), kind: 'gsave', giftId, place, deleted: false });
 }
 function guardChip(g) {
@@ -6852,8 +6868,21 @@ function guardarVentana(g) {
     body: `<p class="muted small" style="margin-top:0">${esc(g.title)} · solo lo ves tú</p>
       <div class="chips wrap">${sitiosGuardado(cur).map(x => `<button type="button" class="chip ${x === cur ? 'on' : ''}" data-sitio="${esc(x)}">${icoSitio(x)} ${esc(x)}</button>`).join('')}</div>
       <label class="field" style="margin-top:10px"><span>U otro sitio</span><input name="nuevo" placeholder="Nombre del sitio" maxlength="40" autocomplete="off"></label>
-      ${cur ? `<button type="button" class="btn danger" id="guardQuitar" style="width:100%">Ya no está guardado</button>` : ''}`,
+      ${cur ? `<button type="button" class="btn danger" id="guardQuitar" style="width:100%">Ya no está guardado</button>` : ''}
+      <details style="margin-top:14px" ${guardarVentana.abierto ? 'open' : ''}><summary class="small" style="cursor:pointer;color:var(--green)">✏️ Mis sitios (cambiar el icono o borrar)</summary>
+        ${sitiosGuardado().map(x => `<div class="row" style="gap:8px;align-items:center;margin-top:8px">
+          <select data-ico="${esc(x)}" style="width:auto;padding:4px">${[...new Set([icoSitio(x), ...ICOS_SITIO])].map(i => `<option ${i === icoSitio(x) ? 'selected' : ''}>${i}</option>`).join('')}</select>
+          <span class="grow">${esc(x)}</span><button type="button" class="btn small danger" data-borra="${esc(x)}" title="Borrar este sitio">🗑</button></div>`).join('')}</details>`,
     onOpen: form => {
+      const reabrir = () => { guardarVentana.abierto = true; closeSheet(); setTimeout(() => { guardarVentana(db.items.get(g.id)); guardarVentana.abierto = false; }, 60); };
+      form.querySelectorAll('[data-ico]').forEach(sel => sel.addEventListener('change', async () => {
+        const n = sel.dataset.ico; await guardarSitios(l => { const e = l.find(x => x.n === n); if (e) e.i = sel.value; else l.push({ n, i: sel.value }); }); reabrir(); }));
+      form.querySelectorAll('[data-borra]').forEach(b => b.addEventListener('click', async () => {
+        const n = b.dataset.borra, usan = db.list('gsave').filter(x => !x.deleted && x.place === n && db.items.get(x.giftId) && !db.items.get(x.giftId).deleted);
+        if (!confirm(usan.length ? `Hay ${usan.length === 1 ? '1 regalo guardado' : usan.length + ' regalos guardados'} en «${n}». Si lo borras, se les quita la marca. ¿Borrarlo?` : `¿Borrar «${n}» de tus sitios?`)) return;
+        for (const x of db.list('gsave').filter(x => !x.deleted && x.place === n)) await db.remove(x.id);
+        await guardarSitios(l => { const k = l.findIndex(x => x.n === n); if (k >= 0) l.splice(k, 1); });
+        if (ui.fPlace === n) ui.fPlace = ''; toast('Sitio borrado'); reabrir(); }));
       form.querySelectorAll('[data-sitio]').forEach(b => b.addEventListener('click', async () => { await setGuardado(g.id, b.dataset.sitio); closeSheet(); toast(icoSitio(b.dataset.sitio) + ' Guardado en ' + b.dataset.sitio); }));
       form.querySelector('#guardQuitar')?.addEventListener('click', async () => { await setGuardado(g.id, ''); closeSheet(); toast('Marca quitada'); });
     },

@@ -94,6 +94,7 @@ button.chip { cursor: pointer; }
 .chip.on { background: var(--green); border-color: var(--green); color: #fff; }
 .chips { display: flex; gap: 6px; overflow-x: auto; padding: 2px 2px 8px; scrollbar-width: none; }
 .chips.wrap { flex-wrap: wrap; overflow: visible; }
+@media (min-width: 700px) { .chips { flex-wrap: wrap; overflow: visible; } }
 .st-idea { background: #fff7e0; border-color: #f0dca0; }
 .st-pedido { background: #e8f0ff; border-color: #bcd0f5; }
 .st-casa { background: #e6f5ec; border-color: #b4dcc3; }
