@@ -1390,8 +1390,9 @@ function newPasswordForm(fromEmail) {
 
 // 🎁 Novedades: se enseñan una vez al abrir cuando hay algo nuevo desde la última vez (localStorage.newsSeen).
 // Al cambiar la app con algo que se note, añadir una entrada arriba con el número de versión nuevo.
-const WEB_V = 136;
+const WEB_V = 137;
 const NEWS = [
+  [137, ['💸 Regalos a medias y Mi Cuentario: si marcas en la ficha del regalo que alguien te ha pagado su parte, te ofrece marcarlo también en Mi Cuentario. Y si lo marcas allí, te ofrece marcarlo aquí.']],
   [136, ['✔ Si marcas que alguien te ha dicho que sí, su nombre sale normal y el botón pasa a «✔ Aceptado por ti» (tócalo para desmarcarlo). Y si luego dice que no se apunta, el aviso te recuerda borrar su parte en Mi Cuentario.']],
   [135, ['🤝 En la ficha de un regalo a medias (⚖️ Reparto) puedes hacer lo mismo que en 🤝 Compartido: apuntar «💸 Ya me lo ha pagado» (se ve si ya ha pagado su parte), mandar la 📤 Invitación y decir «🔗 Es la misma persona». En 🤝 Compartido, cada pago dice de qué regalo es.']],
   [134, ['✔ «Me ha dicho que sí» también sale en el reparto del regalo (⚖️ Reparto), junto a quien está pendiente de aceptar.']],
@@ -4532,6 +4533,13 @@ ${shopField(g)}
         if (!(amount > 0)) return toast('Pon la cantidad');
         await db.save({ kind: 'gpay', groupId: gid, from: u, to: payer, amount, date: todayISO(), note: '', giftId: g.id });
         render(); spLive(); toast('Pago apuntado (sale también en 🤝 Compartido)');
+        // Su parte ya estaba en Mi Cuentario (la pasé yo, sin estar pendiente) → ofrecer marcarlo allí también (versión 137)
+        if (g.enCF && g.cfBy === db.userId() && payer === db.userId() && !(g.cfPend || []).includes(u)
+          && confirm(`Su parte de «${g.title}» también está en Mi Cuentario.\n\n¿Lo marcas allí como pagado? (pondrás cómo te pagó y a qué cuenta entra)`)) {
+          const n = memberName(gid, u), id = String(g.origen || '').startsWith('cfg:') ? g.origen : 'mr:' + g.id;
+          const url = 'https://micuentario.web.app/?mrpag=' + cfEnc({ id, c: g.title || 'Regalo', debe: n, p: amount, sp: 1 });
+          openOtherApp(`✔ ${n} ya me ha pagado ${eur(amount)} de «${g.title}»\n💸 Marcarlo en Mi Cuentario: ${url}`, url);
+        }
       });
       form.payer?.addEventListener('change', () => spLive());
       form.querySelector('#spInv').onclick = () => spAdd(true);
@@ -6686,6 +6694,17 @@ async function enviarListaPdf(lid) {
 // Al revés: al marcar «Ya me ha pagado» aquí, se ofrece https://micuentario.web.app/?mrpag=<{id:'mr:<regalo>', c, debe, p}>
 // (allí abre «✔ te lo ha pagado» para poner cómo y a qué cuenta). Lo que llega de allí no se vuelve a ofrecer.
 async function recibirPagoCF(d) {
+  if (d?.sp) {   // 🎁 parte de un regalo compartido, pagada en Mi Cuentario (versión 137) → pago en el grupo, unido al regalo
+    const g = d.id?.startsWith('mr:') ? db.items.get(d.id.slice(3)) : db.list('gift').find(x => x.origen === d.id);
+    if (!g || g.kind !== 'gift' || !g.groupId) return toast('No encuentro ese regalo compartido en Mi Regalario (¿lo borraste?)', 4000);
+    const gid = g.groupId, m = members(gid).find(x => normName(x.name) === normName(d.n || '')), payer = g.payer || db.userId();
+    if (!m) return toast(`No encuentro a ${d.n} en el grupo de «${g.title}». Apúntalo a mano en la ficha del regalo (💸).`, 6000);
+    const parte = splitOf(g, m.user_id) * num(g.price), pagado = sum(db.list('gpay').filter(p => p.giftId === g.id && p.from === m.user_id && p.to === payer).map(p => num(p.amount)));
+    if (pagado >= parte - 0.005) return toast(`✔ ${m.name} ya tenía pagada su parte de «${g.title}»`, 4000);
+    const amount = Math.round(Math.min(num(d.a) || parte - pagado, parte - pagado) * 100) / 100;
+    await db.save({ kind: 'gpay', groupId: gid, from: m.user_id, to: payer, amount, date: d.f || todayISO(), note: 'Marcado desde Mi Cuentario', giftId: g.id, origen: d.id });
+    render(); return toast(`✔ Apuntado: ${m.name} ha pagado ${eur(amount)} de «${g.title}»`, 4500);
+  }
   const g = d?.id?.startsWith('mr:') && db.items.get(d.id.slice(3));
   if (!g || g.kind !== 'gift') return toast('No encuentro ese regalo en Mi Regalario (¿lo borraste?)', 4000);
   if (g.reimbursed) return toast(`✔ «${g.title}» ya estaba marcado como pagado`, 3500);
