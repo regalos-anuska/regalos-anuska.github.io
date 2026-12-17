@@ -1086,9 +1086,11 @@ const glinkOf = gid => db.list('glink').find(l => l.groupId === gid && isMyGlink
 const glinkFor = (pid, evId) => pid && evId ? db.list('glink').find(l => l.personId === pid && l.eventId === evId && groupInfo[l.groupId]) : null;
 const members = gid => [...(groupInfo[gid]?.members || []),
   ...(groupInfo[gid]?.guests || []).map(x => ({ user_id: 'guest:' + x.id, name: x.name, guestId: x.id, guest: true,
-    invite: x.invite || null, pending: !!x.invite && !x.declined_at, declined: !!x.declined_at, invitedBy: x.invited_by || null }))];
+    invite: x.invite || null, pending: !!x.invite && !x.declined_at, declined: !!x.declined_at, invitedBy: x.invited_by || null, agreed: !!x.agreed_at, agreedBy: x.agreed_by || null }))];
+// ¿Su parte aún no cuenta en Mi Cuentario? (pendiente de aceptar y nadie ha marcado «✔ Me ha dicho que sí»; versión 133)
+const sinAceptar = m => !!m && m.pending && !m.agreed;
 // Etiqueta de quien no tiene cuenta en el grupo (versión 130: invitados pendientes)
-const guestTag = m => m.declined ? ' (no se apunta)' : m.pending ? ' (pendiente de aceptar)' : m.guest ? ' (sin app)' : '';
+const guestTag = m => m.declined ? ' (no se apunta)' : m.pending && m.agreed ? ' (ha dicho que sí)' : m.pending ? ' (pendiente de aceptar)' : m.guest ? ' (sin app)' : '';
 const nMembers = gid => Math.max(1, members(gid).length);
 const memberName = (gid, uid) => uid === db.userId() ? 'yo' : (members(gid).find(m => m.user_id === uid)?.name || 'otra persona');
 // Lo que me toca pagar de un regalo: si es compartido, a partes iguales
@@ -1137,7 +1139,8 @@ async function refreshGroups() {
       db.api('groups?select=id,code,person_name,event_name,event_date,owner'),
       db.api('group_members?select=group_id,user_id,name&order=joined_at.asc'),
       // Participantes sin app (si aún no se ha ejecutado compartir-sin-app.sql, no hay)
-      db.api('group_guests?select=id,group_id,name,invite,share,declined_at,invited_by&order=created_at.asc')
+      db.api('group_guests?select=id,group_id,name,invite,share,declined_at,invited_by,agreed_at,agreed_by&order=created_at.asc')   // agreed_at: invitar-acuerdo.sql
+        .catch(() => db.api('group_guests?select=id,group_id,name,invite,share,declined_at,invited_by&order=created_at.asc'))
         .catch(() => db.api('group_guests?select=id,group_id,name&order=created_at.asc')).catch(() => []),
     ]);
     const info = {};
@@ -1232,7 +1235,7 @@ function showGroup(gid) {
       ${hayPend ? '' : codeCard}
       <h2>Quiénes participan (${ms.length})</h2>
       ${hayPend ? `<p class="small" style="margin:-4px 0 8px">📤 Manda a cada persona pendiente <b>su</b> invitación (botón «📤 Invitación» junto a su nombre): así, al aceptar, su parte pasa a su cuenta.</p>` : ''}
-      <div class="card">${ms.map(m => `<div class="money-line"><span>${m.guest ? `<button type="button" class="chip" data-guest="${m.guestId}" title="Quitar" style="padding:0 7px">✕</button> ` : owner && m.user_id !== uid ? `<button type="button" class="chip" data-kick="${m.user_id}" title="Quitar del grupo" style="padding:0 7px">✕</button> ` : ''}${esc(m.name || '¿?')}${m.user_id === uid ? ' <span class="muted small">(tú)</span>' : m.guest ? ` <span class="muted small" ${m.declined ? 'style="color:var(--red)"' : ''}>${guestTag(m).trim()}</span>` : ''}${m.pending ? ` <button type="button" class="chip" data-inv="${m.guestId}" title="Enviarle la invitación" style="padding:0 7px">📤 Invitación</button>` : ''}${m.guest && conCuenta.length ? ` <button type="button" class="chip" data-merge="${m.guestId}" title="Ya está en el grupo con su cuenta" style="padding:0 7px">🔗 ${mismo(m) ? 'Es ' + esc(mismo(m).name) : 'Ya está en el grupo'}</button>` : ''}</span>
+      <div class="card">${ms.map(m => `<div class="money-line"><span>${m.guest ? `<button type="button" class="chip" data-guest="${m.guestId}" title="Quitar" style="padding:0 7px">✕</button> ` : owner && m.user_id !== uid ? `<button type="button" class="chip" data-kick="${m.user_id}" title="Quitar del grupo" style="padding:0 7px">✕</button> ` : ''}${esc(m.name || '¿?')}${m.user_id === uid ? ' <span class="muted small">(tú)</span>' : m.guest ? ` <span class="muted small" ${m.declined ? 'style="color:var(--red)"' : ''}>${guestTag(m).trim()}</span>` : ''}${m.pending ? ` <button type="button" class="chip" data-inv="${m.guestId}" title="Enviarle la invitación" style="padding:0 7px">📤 Invitación</button>` : ''}${sinAceptar(m) ? ` <button type="button" class="chip" data-ok="${m.guestId}" title="Te ha dicho que sí (por teléfono, en persona…)" style="padding:0 7px">✔ Me ha dicho que sí</button>` : ''}${m.guest && conCuenta.length ? ` <button type="button" class="chip" data-merge="${m.guestId}" title="Ya está en el grupo con su cuenta" style="padding:0 7px">🔗 ${mismo(m) ? 'Es ' + esc(mismo(m).name) : 'Ya está en el grupo'}</button>` : ''}</span>
         <span class="small">${total ? `pagado ${eur(paidBy(m.user_id))} · ${Math.abs(balance(m.user_id)) < 0.01 ? 'al día ✔' : balance(m.user_id) > 0 ? `<b style="color:var(--green-2)">le deben ${eur(balance(m.user_id))}</b>` : `<b style="color:var(--red)">debe ${eur(-balance(m.user_id))}</b>`}` : ''}</span></div>`).join('')}
         ${ms.length < 2 ? '<p class="muted small" style="margin-bottom:0">Aún no se ha unido nadie más. Añádelos abajo con «📤 Invitar» o mándales el código.</p>' : ''}
         <div class="row" style="gap:8px;margin-top:10px;flex-wrap:wrap"><input id="guestName" placeholder="Nombre de quien añades" maxlength="40" style="flex:1;min-width:140px;padding:9px 10px;border-radius:10px;border:1px solid var(--line);background:#fff"><button type="button" class="btn small" id="invGuest">📤 Invitar</button><button type="button" class="btn small secondary" id="addGuest">＋ Sin app</button></div>
@@ -1308,6 +1311,17 @@ function showGroup(gid) {
           onOpen: f2 => f2.closest('#sheetBody').querySelector('[data-close]').addEventListener('click', e => { e.stopImmediatePropagation(); showGroup(gid); }, true),
         });
       });
+      // ✔ Me ha dicho que sí (versión 133): cuenta como aceptada para Mi Cuentario; su enlace sigue valiendo
+      f.querySelectorAll('[data-ok]').forEach(b => b.onclick = async () => {
+        const m = ms.find(x => x.guestId === b.dataset.ok);
+        if (!confirm(`¿${m.name} te ha dicho que sí (por teléfono, en persona…)?\n\nSu parte contará como aceptada y podrás pasarla a Mi Cuentario. Su invitación sigue valiendo: cuando la abra, todo pasa a su cuenta.`)) return;
+        try { await db.api('group_guests?id=eq.' + encodeURIComponent(m.guestId), { method: 'PATCH', headers: { Prefer: 'return=minimal' }, body: JSON.stringify({ agreed_at: new Date().toISOString(), agreed_by: uid }) }); }
+        catch (e) { return toast('No se ha podido marcar. ¿Has ejecutado invitar-acuerdo.sql en Supabase? (' + e.message + ')', 6000); }
+        await refreshGroups(); render();
+        const gs2 = cfConPendiente(gid, m.user_id);
+        if (gs2.length && confirm(`${m.name} ya cuenta como aceptada.\n\n¿Pasas ahora a Mi Cuentario su parte de ${gs2.map(g => '«' + g.title + '»').join(', ')}?`)) { for (const g of gs2) await sendGiftToCF(viewGift(g)); }
+        showGroup(gid);
+      });
       f.querySelectorAll('[data-inv]').forEach(b => b.onclick = () => { const m = ms.find(x => x.guestId === b.dataset.inv); if (m) sendInvite(gid, m); });
       f.querySelector('#guestName').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); f.querySelector('#invGuest').click(); } });
       f.querySelectorAll('[data-guest]').forEach(b => b.onclick = async () => {
@@ -1381,8 +1395,9 @@ function newPasswordForm(fromEmail) {
 
 // 🎁 Novedades: se enseñan una vez al abrir cuando hay algo nuevo desde la última vez (localStorage.newsSeen).
 // Al cambiar la app con algo que se note, añadir una entrada arriba con el número de versión nuevo.
-const WEB_V = 132;
+const WEB_V = 133;
 const NEWS = [
+  [133, ['⏳ Regalos a medias y Mi Cuentario: quien aún no ha aceptado la invitación no se apunta en Mi Cuentario; cuando acepte, te sale un aviso para pasar su parte. Y si alguien te ha dicho que sí por teléfono, en 🤝 Compartido pulsa «✔ Me ha dicho que sí» junto a su nombre.']],
   [131, ['🔗 Regalos a medias: si alguien entró con el código del grupo y salía dos veces (una como «pendiente»), pulsa «🔗 Es…» junto a la pendiente: su parte, lo que pagó y sus pagos pasan a su cuenta. Y si hay invitaciones pendientes, el código del grupo queda plegado abajo, para no mandarlo por error en lugar de la invitación de cada persona.']],
   [130, ['📤 Regalos a medias: en 🤝 Compartido escribe un nombre y pulsa «📤 Invitar». Esa persona sale ya en el reparto como «pendiente de aceptar», así le pones su parte antes de mandarle nada. La invitación le dice lo que le toca, y puede apuntarse o decir «No me apunto» (te llega un aviso para que decidas qué hacer con su parte).', '☑ En el reparto de cada regalo puedes quitar la marca a quien no participa en ese regalo (no paga nada de él) y añadir a alguien sin salir del regalo: «📤 Invitar» o «＋ Sin app».']],
   [129, ['⚖️ Regalos a medias: al repartir puedes elegir «Iguales», «En %» o «En euros». En euros, pon lo que paga quien pone una cantidad fija y los demás se reparten el resto a partes iguales (por ejemplo, de 72 €: una persona 50 € y las otras tres 7,34 + 7,33 + 7,33). Las partes siempre suman el precio exacto.']],
@@ -1633,6 +1648,7 @@ async function unirInvitado(gid, m, x) {
     for (const g of db.list('gift').filter(g => g.groupId === gid)) {
       const n = { ...g, payer: g.payer === gk ? uk : g.payer, split: mover(g.split), splitEur: mover(g.splitEur) };
       if (g.fuera) { const fz = g.fuera.filter(u => u !== uk && u !== gk); if (g.fuera.includes(gk)) fz.push(uk); n.fuera = fz.length ? fz : null; }
+      if (g.cfPend?.includes(gk)) n.cfPend = [...new Set(g.cfPend.map(u => u === gk ? uk : u))];
       if (JSON.stringify(n) !== JSON.stringify(g)) await db.save(n);
     }
     for (const p of db.list('gpay').filter(p => p.groupId === gid && (p.from === gk || p.to === gk)))
@@ -2881,6 +2897,12 @@ async function detectGroupChanges() {
     for (const g of db.list('gift')) if (g.groupId === gid) cur[g.id] = giftSig(g);
     next[gid] = cur;
     const old = snap[gid];
+    // ✔ Versión 133: alguien que estaba pendiente al pasar un regalo a Mi Cuentario ya ha aceptado (o «me ha dicho que sí») → pasar su parte
+    for (const g of db.list('gift')) if (g.groupId === gid && g.cfBy === me && g.cfPend?.length) {
+      const ya = g.cfPend.filter(u => { const m = members(gid).find(x => x.user_id === u); return m && !sinAceptar(m) && m.agreedBy !== me; });   // si lo marqué yo, ya se me ofreció en ese momento
+      if (ya.length && await addNotice(`cfacc:${g.id}:${ya.sort().join(',')}`, { src: 'group', gid, giftId: g.id, cfAcc: true,
+        text: `✔ ${ya.map(u => memberName(gid, u)).map(cap).join(', ')} ya ha aceptado «${g.title}»: toca para pasar su parte a Mi Cuentario` })) added++;
+    }
     // 🙅 Alguien a quien invité dice que no se apunta (versión 130): que decida yo qué hacer con su parte
     for (const x of groupInfo[gid].guests || []) if (x.declined_at && x.invited_by === me
       && await addNotice(`group:${gid}:decl:${x.id}`, { src: 'group', gid, text: `🙅 ${x.name} no se apunta a los regalos de ${groupInfo[gid].person_name || '¿?'}. Decide qué hacer con su parte: quítala del grupo (✕) y el resto se reparte entre los demás, o cámbiala en cada regalo.` })) added++;
@@ -2955,6 +2977,7 @@ async function openNotice(id) {
   }
   if (n.src === 'gift') { const g = db.items.get(n.giftId); return g && !g.deleted ? giftForm(viewGift(g)) : toast('Ese regalo ya no está', 3000); }
   if (n.src === 'bday') { const p = person(n.personId); if (!p) return toast('Esa persona ya no está', 3000); const nx = nextBday(p), ev = nx && bdayEvent(p, nx.iso); return ev ? go('evento', ev.id) : bdayEventForm(p); }
+  if (n.src === 'group' && n.cfAcc) { const g = n.giftId && db.items.get(n.giftId); if (g && !g.deleted) return sendGiftToCF(viewGift(g)); }
   if (n.src === 'group') { const g = n.giftId && db.items.get(n.giftId); return g && !g.deleted ? giftForm(viewGift(g)) : showGroup(n.gid); }
   if (n.src === 'apk') return go('ajustes');
   if (n.src === 'amigo-gone') { const e = db.items.get(n.eventId); return e && !e.deleted ? go('evento', e.id) : toast('Ese evento ya se borró', 3000); }
@@ -6125,12 +6148,16 @@ function cfGiftButton(g) {
 const cfNm = (gid, u) => { const me = db.userId(); return { n: u === me ? (members(gid).find(m => m.user_id === me)?.name || localStorage.myName || 'Yo') : (members(gid).find(m => m.user_id === u)?.name || '?'), ...(u === me ? { yo: 1 } : {}) }; };
 const cfGn = gid => [groupInfo[gid]?.person_name, groupInfo[gid]?.event_name].filter(Boolean).join(' · ');
 function openOtherApp(text, url) { if (NATIVE) return shareText(text); window.open(url, '_blank'); }
+// Regalos ya pasados a Mi Cuentario (por mí) en los que esa persona estaba pendiente
+const cfConPendiente = (gid, u) => db.list('gift').filter(g => g.groupId === gid && g.cfBy === db.userId() && (g.cfPend || []).includes(u));
 async function sendGiftToCF(g) {
   const gid = g.groupId, p = Math.round(num(g.price) * 100) / 100, alli = !!(g.enCF || g.origen);
   if (!(p > 0)) return toast('Pon antes el precio del regalo');
   const d = { v: 1, id: String(g.origen || '').startsWith('cfg:') ? g.origen : 'mr:' + g.id, t: 'gasto', g: gid, gn: cfGn(gid), c: (g.title || 'Regalo') + (forNames(g) ? ' (para ' + forNames(g) + ')' : ''), p, f: todayISO(),
-    pag: cfNm(gid, g.payer || db.userId()), partes: members(gid).map(m => ({ ...cfNm(gid, m.user_id), pc: Math.round(splitOf(g, m.user_id) * 10000) / 100 })) };
-  const raw = db.items.get(g.id); if (raw) await db.save({ ...raw, enCF: todayISO(), enCFp: p });
+    pag: cfNm(gid, g.payer || db.userId()), partes: members(gid).map(m => ({ ...cfNm(gid, m.user_id), pc: Math.round(splitOf(g, m.user_id) * 10000) / 100, ...(sinAceptar(m) ? { pend: 1 } : {}) })) };
+  // ⏳ Versión 133: quien aún no ha aceptado va marcado (pend) y Mi Cuentario no lo apunta; cuando acepte, aviso para pasar su parte
+  const pend = members(gid).filter(m => sinAceptar(m) && splitOf(g, m.user_id) > 0).map(m => m.user_id);
+  const raw = db.items.get(g.id); if (raw) await db.save({ ...raw, enCF: todayISO(), enCFp: p, cfBy: db.userId(), cfPend: pend.length ? pend : null });
   const url = 'https://micuentario.web.app/?mr=' + cfEnc(d);
   openOtherApp(`🎁 ${d.c} · ${eur(p)}\n💸 ${alli ? 'Actualizarlo' : 'Repartirlo'} en Mi Cuentario: ${url}`, url);
 }
