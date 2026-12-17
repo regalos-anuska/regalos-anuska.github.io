@@ -267,7 +267,7 @@ const rangeField = (label, min, max, names = ['bmin', 'bmax']) => `<div class="f
 
 // ---------- Estado de la pantalla ----------
 // personId: en la vista 'persona' es la persona; en la vista 'evento', el evento
-const ui = { view: 'personas', personId: null, fStatus: '', fEvent: 'next', cEvent: '', fPerson: '', search: '', showDiscarded: false };
+const ui = { view: 'personas', personId: null, fStatus: '', fPlace: '', fEvent: 'next', cEvent: '', fPerson: '', search: '', showDiscarded: false };
 
 function go(view, personId = null, push = true) {
   ui.view = view; ui.personId = personId;
@@ -619,6 +619,7 @@ function giftRow(g, showPerson = true, showEvent = true) {
         ${g.groupId ? `<span class="chip giver">🤝 ${bought(g) && g.payer ? 'pagó ' + esc(memberName(g.groupId, g.payer)) : 'compartido'}</span>` : isMine(g) ? '' : `<span class="chip giver">de ${esc(giverName(g))}${g.reimbursed ? ' ✔' : ''}</span>`}
         ${g.status === 'pedido' ? (g.track ? `<button type="button" class="chip track" data-act="track-go" data-id="${g.id}" title="Abrir el seguimiento del envío">🚚 Ver seguimiento</button><button type="button" class="chip" data-act="track" data-id="${g.id}" title="Cambiar o quitar el enlace de seguimiento">✏️</button>${pedTarde(g)}`
           : `<button type="button" class="chip" data-act="track" data-id="${g.id}" title="Pegar el enlace de seguimiento del envío">＋ 🚚 Seguimiento</button>${preguntale(g)}${pedTarde(g)}`) : ''}
+        ${guardChip(g)}
         ${!isIdea(g) && !hasPrice(g) ? `<button type="button" class="chip falta-precio" data-act="poner-precio" data-id="${g.id}" title="Poner el precio al que lo compraste">💶 Falta el precio</button>` : ''}
         ${hasShop(g) ? `<button type="button" class="chip shop-chip" data-act="map" data-id="${g.id}" title="Ver en Google Maps"><span class="shop-n">${shopTxt(g)}</span>${(g.shop || '').trim() ? ' ' + mapTag : ''}</button>` : ''}
         ${g.links?.length ? `<span class="chip">🔗 ${g.links.length}</span>` : ''}
@@ -1390,8 +1391,9 @@ function newPasswordForm(fromEmail) {
 
 // 🎁 Novedades: se enseñan una vez al abrir cuando hay algo nuevo desde la última vez (localStorage.newsSeen).
 // Al cambiar la app con algo que se note, añadir una entrada arriba con el número de versión nuevo.
-const WEB_V = 139;
+const WEB_V = 140;
 const NEWS = [
+  [140, ['🧳 Nuevo: «Guardado en…» (maleta, bolsa…). Es una marca aparte del estado: vale para regalos en casa o ya envueltos. Solo la ves tú. Ponla en la ficha del regalo o con el botón 🧳 de la lista, y filtra por sitio o por «Sin guardar» para ver qué te falta meter.']],
   [139, ['🎁 Al apuntar un pago en 🤝 Compartido, te pregunta de qué regalos es (con lo que falta de cada uno) y, si alguno está en Mi Cuentario, te ofrece marcarlo allí también.']],
   [138, ['✔ Los pagos que apuntas en 🤝 Compartido ya se ven también en la ficha de cada regalo (se reparten del regalo más antiguo al más nuevo).']],
   [137, ['💸 Regalos a medias y Mi Cuentario: si marcas en la ficha del regalo que alguien te ha pagado su parte, te ofrece marcarlo también en Mi Cuentario. Y si lo marcas allí, te ofrece marcarlo aquí.']],
@@ -3119,6 +3121,7 @@ function viewRegalos() {
     ${STATUS.map(s => `<button class="chip ${ui.fStatus === s[0] ? 'on' : ''}" data-act="f-status" data-v="${s[0]}">${s[2]} ${s[1]} (${cnt(s[0])})</button>`).join('')}
     ${sortChip()}
   </div>
+  ${guardFiltro(all)}
   <div class="chips">
     ${ui.fEvent === 'all' ? chip('all', 'Todos los eventos') : ''}${chip('next', 'Próximos eventos')}
     ${activeEvents().map(e => chip(e.id, esc(evName(e)))).join('')}
@@ -3146,7 +3149,7 @@ function renderGiftList() {
   const q = ui.search.trim().toLowerCase();
   const list = gifts().filter(g =>
     (!ui.fStatus || (g.status || 'idea') === ui.fStatus) &&
-    evFilter(g) &&
+    evFilter(g) && placeOk(g) &&
     (!ui.fPerson || isFor(g, ui.fPerson)) &&
     (!q || (g.title + ' ' + (g.notes || '') + ' ' + (g.giver || '') + ' ' + (person(g.personId)?.name || '')).toLowerCase().includes(q))
   ).sort((a, b) => (sortByStatus() ? statusIdx(a) - statusIdx(b) : 0) || (person(a.personId)?.name || '~').localeCompare(person(b.personId)?.name || '~', 'es') || a.title.localeCompare(b.title, 'es'));
@@ -4379,6 +4382,7 @@ function giftForm(g = {}, defaults = {}, opts = {}) {
       <div class="field" id="trackRow" ${g.status === 'pedido' ? '' : 'hidden'}><label class="field" style="margin:0"><span>🚚 Enlace de seguimiento (opcional)</span>
         <input name="track" value="${esc(g.track || '')}" placeholder="Pega aquí el enlace del envío" inputmode="url" autocomplete="off"></label>
         ${g.track ? `<button type="button" class="link small" id="trackGo" style="margin-top:4px">🚚 Ver seguimiento ↗</button>` : ''}</div>
+      ${guardField(g)}
       <label class="field"><span>¿Para qué evento?</span><select name="eventId" id="evSel"></select></label>
       ${g.groupId ? `<p class="muted small" style="margin:-6px 0 12px">🤝 Regalo compartido: la persona y el evento no se pueden cambiar.</p>` : ''}
       <label class="check" id="shareRow" hidden><input type="checkbox" name="shared" ${g.id ? '' : 'checked'}> <span id="shareTxt">🤝 Compartirlo con el grupo</span></label>
@@ -4611,6 +4615,7 @@ ${shopField(g)}
       form.querySelectorAll('[name="status"]').forEach(r => r.addEventListener('change', updShare));
       const trk = () => { form.querySelector('#trackRow').hidden = (form.querySelector('[name="status"]:checked')?.value) !== 'pedido'; };
       form.querySelectorAll('[name="status"]').forEach(r => r.addEventListener('change', trk));
+      guardBind(form);
       form.querySelector('#trackGo')?.addEventListener('click', () => openExternal(g.track));
       setTimeout(updShare);
       form.querySelector('.photo-pick').insertAdjacentHTML('afterend', '<p class="muted small" id="linkInfo" hidden style="margin:-4px 0 12px"></p>');
@@ -4707,6 +4712,7 @@ ${shopField(g)}
       // Si la persona aún no estaba en ese evento, se añade
       const ev = eventOf(eventId);
       for (const pid of forPids(saved)) { const e2 = eventOf(eventId); if (e2 && pid && !inEvent(e2, pid)) await db.save({ ...e2, people: [...(e2.people || []), pid] }); }
+      if (puedeGuardar(saved.status)) await setGuardado(saved.id, guardIn(fd));
       await opts.onSaved?.(saved);
       setTimeout(() => offerUnmark(db.items.get(saved.id)), 300);
       if (!CAN_READ && !saved.photo && saved.links.length) toast('Guardado. La foto se completará sola al abrir la app en el móvil.', 4000);
@@ -5616,6 +5622,8 @@ document.addEventListener('click', async e => {
     case 'f-event': ui.fEvent = el.dataset.v; render(); break;
     case 'c-event': ui.cEvent = el.dataset.v; render(); break;
     case 'f-person': ui.fPerson = el.dataset.v; render(); break;
+    case 'f-place': ui.fPlace = el.dataset.v; render(); break;
+    case 'guardar': guardarVentana(db.items.get(id)); break;
     case 'faltan': faltanVentana(); break;
     case 'falta-add': closeSheet(); giftForm({}, { personId: el.dataset.person || '', eventId: el.dataset.event }); break;
     case 'pedidos': ui.fStatus = 'pedido'; ui.fEvent = 'all'; ui.fPerson = ''; ui.search = ''; go('regalos'); break;
@@ -6791,4 +6799,78 @@ function ofrecerCobroCF(g) {
     openOtherApp(`✔ ${giverName(g)} ya me ha pagado «${g.title}»\n💸 Apuntar el cobro en Mi Cuentario: ${url}`, url); };
   d.querySelector('[data-x]').onclick = fin; d.addEventListener('close', fin);
   d.showModal();
+}
+
+// ---------- 🧳 Guardado en… (versión 140) ----------
+// Marca aparte del estado (se puede guardar antes o después de envolver). Es solo mía: elemento 'gsave' sin groupId,
+// así no lo ve el grupo aunque el regalo sea compartido. { kind:'gsave', giftId, place }
+const puedeGuardar = st => st === 'casa' || st === 'envuelto';
+const gsaveOf = id => db.list('gsave').find(x => x.giftId === id && !x.deleted);
+const guardadoDe = g => (g?.id && gsaveOf(g.id)?.place) || '';
+function sitiosGuardado(extra = '') {
+  const s = new Set();
+  db.list('gsave').forEach(x => x.place && !x.deleted && s.add(x.place));
+  try { JSON.parse(localStorage.sitiosGuardado || '[]').forEach(x => s.add(x)); } catch {}
+  if (!s.size) ['Maleta', 'Bolsa'].forEach(x => s.add(x));
+  if (extra) s.add(extra);
+  return [...s].sort((a, b) => a.localeCompare(b, 'es'));
+}
+async function setGuardado(giftId, place) {
+  place = String(place || '').trim().slice(0, 40);
+  const old = gsaveOf(giftId);
+  if (!place) { if (old) await db.remove(old.id); return; }
+  if (old?.place === place) return;
+  try { const l = JSON.parse(localStorage.sitiosGuardado || '[]'); if (!l.includes(place)) localStorage.sitiosGuardado = JSON.stringify([...l, place].slice(-12)); } catch {}
+  await db.save({ id: old?.id || await uuidMine('gsave:' + giftId), kind: 'gsave', giftId, place, deleted: false });
+}
+function guardChip(g) {
+  if (!puedeGuardar(g.status)) return '';
+  const p = guardadoDe(g);
+  return p ? `<button type="button" class="chip guardado" data-act="guardar" data-id="${g.id}" title="Dónde lo tienes guardado (solo lo ves tú). Toca para cambiarlo">🧳 ${esc(p)}</button>`
+    : `<button type="button" class="chip" data-act="guardar" data-id="${g.id}" title="Marcar dónde lo has guardado (maleta, bolsa…)">＋ 🧳</button>`;
+}
+const guardOpts = cur => `<option value="">— No está guardado —</option>${sitiosGuardado(cur).map(x => `<option ${x === cur ? 'selected' : ''}>${esc(x)}</option>`).join('')}<option value="__new">＋ Otro sitio…</option>`;
+const guardField = g => `<div class="field" id="guardRow" ${puedeGuardar(g.status) ? '' : 'hidden'}><label class="field" style="margin:0"><span>🧳 ¿Dónde lo has guardado? (solo lo ves tú)</span>
+    <select name="guardado">${guardOpts(guardadoDe(g))}</select></label>
+    <input name="guardNuevo" placeholder="Nombre del sitio (p. ej. Maleta de Navidad)" maxlength="40" hidden style="margin-top:6px"></div>`;
+function guardBind(form) {
+  const sel = form.elements.guardado, inp = form.elements.guardNuevo; if (!sel) return;
+  sel.addEventListener('change', () => { inp.hidden = sel.value !== '__new'; if (!inp.hidden) inp.focus(); });
+  const upd = () => { form.querySelector('#guardRow').hidden = !puedeGuardar(form.querySelector('[name="status"]:checked')?.value); };
+  form.querySelectorAll('[name="status"]').forEach(r => r.addEventListener('change', upd));
+}
+const guardIn = fd => { const v = fd.get('guardado') || ''; return v === '__new' ? String(fd.get('guardNuevo') || '').trim() : v; };
+function guardarVentana(g) {
+  if (!g) return;
+  const cur = guardadoDe(g);
+  openSheet({
+    title: '🧳 ¿Dónde lo has guardado?',
+    body: `<p class="muted small" style="margin-top:0">${esc(g.title)} · solo lo ves tú</p>
+      <div class="chips wrap">${sitiosGuardado(cur).map(x => `<button type="button" class="chip ${x === cur ? 'on' : ''}" data-sitio="${esc(x)}">🧳 ${esc(x)}</button>`).join('')}</div>
+      <label class="field" style="margin-top:10px"><span>U otro sitio</span><input name="nuevo" placeholder="Nombre del sitio" maxlength="40" autocomplete="off"></label>
+      ${cur ? `<button type="button" class="btn danger" id="guardQuitar" style="width:100%">Ya no está guardado</button>` : ''}`,
+    onOpen: form => {
+      form.querySelectorAll('[data-sitio]').forEach(b => b.addEventListener('click', async () => { await setGuardado(g.id, b.dataset.sitio); closeSheet(); toast('🧳 Guardado en ' + b.dataset.sitio); }));
+      form.querySelector('#guardQuitar')?.addEventListener('click', async () => { await setGuardado(g.id, ''); closeSheet(); toast('Marca quitada'); });
+    },
+    onSave: async fd => {
+      const v = String(fd.get('nuevo') || '').trim();
+      if (!v) throw new Error('Toca uno de los sitios o escribe uno nuevo.');
+      await setGuardado(g.id, v); toast('🧳 Guardado en ' + v);
+    },
+  });
+}
+function placeOk(g) {
+  if (!ui.fPlace) return true;
+  if (!puedeGuardar(g.status)) return false;
+  return ui.fPlace === '__none' ? !guardadoDe(g) : guardadoDe(g) === ui.fPlace;
+}
+function guardFiltro(all) {
+  const gs = all.filter(g => puedeGuardar(g.status));
+  if (!db.list('gsave').some(x => !x.deleted) && !ui.fPlace) return '';
+  const n = k => gs.filter(g => k === '__none' ? !guardadoDe(g) : guardadoDe(g) === k).length;
+  const sitios = sitiosGuardado().filter(x => n(x) || ui.fPlace === x);
+  const c = (v, l) => `<button class="chip ${ui.fPlace === v ? 'on' : ''}" data-act="f-place" data-v="${esc(v)}">${l}</button>`;
+  return `<div class="chips"><span class="muted small" style="align-self:center">🧳 Dónde está:</span>${c('', 'Da igual')}${sitios.map(x => c(x, `🧳 ${esc(x)} (${n(x)})`)).join('')}${c('__none', `Sin guardar (${n('__none')})`)}</div>
+    ${ui.fPlace === '__none' ? `<p class="muted small" style="margin:-4px 4px 8px">En casa o envueltos que aún no has guardado${ui.fEvent !== 'all' ? ' (de los eventos elegidos abajo)' : ''}.</p>` : ''}`;
 }
