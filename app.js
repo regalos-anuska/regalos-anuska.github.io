@@ -1391,8 +1391,9 @@ function newPasswordForm(fromEmail) {
 
 // 🎁 Novedades: se enseñan una vez al abrir cuando hay algo nuevo desde la última vez (localStorage.newsSeen).
 // Al cambiar la app con algo que se note, añadir una entrada arriba con el número de versión nuevo.
-const WEB_V = 140;
+const WEB_V = 141;
 const NEWS = [
+  [141, ['🧳 «Guardado en…»: «Maleta» y «Bolsa» salen siempre, y cada sitio lleva su icono según el nombre (🧳 maleta, 🛍️ bolsa, 📦 caja, 🚗 coche, 🚪 armario; los demás 📍).']],
   [140, ['🧳 Nuevo: «Guardado en…» (maleta, bolsa…). Es una marca aparte del estado: vale para regalos en casa o ya envueltos. Solo la ves tú. Ponla en la ficha del regalo o con el botón 🧳 de la lista, y filtra por sitio o por «Sin guardar» para ver qué te falta meter.']],
   [139, ['🎁 Al apuntar un pago en 🤝 Compartido, te pregunta de qué regalos es (con lo que falta de cada uno) y, si alguno está en Mi Cuentario, te ofrece marcarlo allí también.']],
   [138, ['✔ Los pagos que apuntas en 🤝 Compartido ya se ven también en la ficha de cada regalo (se reparten del regalo más antiguo al más nuevo).']],
@@ -6804,6 +6805,9 @@ function ofrecerCobroCF(g) {
 // ---------- 🧳 Guardado en… (versión 140) ----------
 // Marca aparte del estado (se puede guardar antes o después de envolver). Es solo mía: elemento 'gsave' sin groupId,
 // así no lo ve el grupo aunque el regalo sea compartido. { kind:'gsave', giftId, place }
+// Icono según el nombre del sitio (v141)
+const icoSitio = n => { const t = String(n || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  return /maleta|equipaje/.test(t) ? '🧳' : /bolsa|bolso/.test(t) ? '🛍️' : /caja/.test(t) ? '📦' : /coche/.test(t) ? '🚗' : /armario|cajon|altillo/.test(t) ? '🚪' : '📍'; };
 const puedeGuardar = st => st === 'casa' || st === 'envuelto';
 const gsaveOf = id => db.list('gsave').find(x => x.giftId === id && !x.deleted);
 const guardadoDe = g => (g?.id && gsaveOf(g.id)?.place) || '';
@@ -6811,7 +6815,7 @@ function sitiosGuardado(extra = '') {
   const s = new Set();
   db.list('gsave').forEach(x => x.place && !x.deleted && s.add(x.place));
   try { JSON.parse(localStorage.sitiosGuardado || '[]').forEach(x => s.add(x)); } catch {}
-  if (!s.size) ['Maleta', 'Bolsa'].forEach(x => s.add(x));
+  ['Maleta', 'Bolsa'].forEach(x => s.add(x));   // siempre de ejemplo (v141)
   if (extra) s.add(extra);
   return [...s].sort((a, b) => a.localeCompare(b, 'es'));
 }
@@ -6826,10 +6830,10 @@ async function setGuardado(giftId, place) {
 function guardChip(g) {
   if (!puedeGuardar(g.status)) return '';
   const p = guardadoDe(g);
-  return p ? `<button type="button" class="chip guardado" data-act="guardar" data-id="${g.id}" title="Dónde lo tienes guardado (solo lo ves tú). Toca para cambiarlo">🧳 ${esc(p)}</button>`
+  return p ? `<button type="button" class="chip guardado" data-act="guardar" data-id="${g.id}" title="Dónde lo tienes guardado (solo lo ves tú). Toca para cambiarlo">${icoSitio(p)} ${esc(p)}</button>`
     : `<button type="button" class="chip" data-act="guardar" data-id="${g.id}" title="Marcar dónde lo has guardado (maleta, bolsa…)">＋ 🧳</button>`;
 }
-const guardOpts = cur => `<option value="">— No está guardado —</option>${sitiosGuardado(cur).map(x => `<option ${x === cur ? 'selected' : ''}>${esc(x)}</option>`).join('')}<option value="__new">＋ Otro sitio…</option>`;
+const guardOpts = cur => `<option value="">— No está guardado —</option>${sitiosGuardado(cur).map(x => `<option value="${esc(x)}" ${x === cur ? 'selected' : ''}>${icoSitio(x)} ${esc(x)}</option>`).join('')}<option value="__new">＋ Otro sitio…</option>`;
 const guardField = g => `<div class="field" id="guardRow" ${puedeGuardar(g.status) ? '' : 'hidden'}><label class="field" style="margin:0"><span>🧳 ¿Dónde lo has guardado? (solo lo ves tú)</span>
     <select name="guardado">${guardOpts(guardadoDe(g))}</select></label>
     <input name="guardNuevo" placeholder="Nombre del sitio (p. ej. Maleta de Navidad)" maxlength="40" hidden style="margin-top:6px"></div>`;
@@ -6846,17 +6850,17 @@ function guardarVentana(g) {
   openSheet({
     title: '🧳 ¿Dónde lo has guardado?',
     body: `<p class="muted small" style="margin-top:0">${esc(g.title)} · solo lo ves tú</p>
-      <div class="chips wrap">${sitiosGuardado(cur).map(x => `<button type="button" class="chip ${x === cur ? 'on' : ''}" data-sitio="${esc(x)}">🧳 ${esc(x)}</button>`).join('')}</div>
+      <div class="chips wrap">${sitiosGuardado(cur).map(x => `<button type="button" class="chip ${x === cur ? 'on' : ''}" data-sitio="${esc(x)}">${icoSitio(x)} ${esc(x)}</button>`).join('')}</div>
       <label class="field" style="margin-top:10px"><span>U otro sitio</span><input name="nuevo" placeholder="Nombre del sitio" maxlength="40" autocomplete="off"></label>
       ${cur ? `<button type="button" class="btn danger" id="guardQuitar" style="width:100%">Ya no está guardado</button>` : ''}`,
     onOpen: form => {
-      form.querySelectorAll('[data-sitio]').forEach(b => b.addEventListener('click', async () => { await setGuardado(g.id, b.dataset.sitio); closeSheet(); toast('🧳 Guardado en ' + b.dataset.sitio); }));
+      form.querySelectorAll('[data-sitio]').forEach(b => b.addEventListener('click', async () => { await setGuardado(g.id, b.dataset.sitio); closeSheet(); toast(icoSitio(b.dataset.sitio) + ' Guardado en ' + b.dataset.sitio); }));
       form.querySelector('#guardQuitar')?.addEventListener('click', async () => { await setGuardado(g.id, ''); closeSheet(); toast('Marca quitada'); });
     },
     onSave: async fd => {
       const v = String(fd.get('nuevo') || '').trim();
       if (!v) throw new Error('Toca uno de los sitios o escribe uno nuevo.');
-      await setGuardado(g.id, v); toast('🧳 Guardado en ' + v);
+      await setGuardado(g.id, v); toast(icoSitio(v) + ' Guardado en ' + v);
     },
   });
 }
@@ -6871,6 +6875,6 @@ function guardFiltro(all) {
   const n = k => gs.filter(g => k === '__none' ? !guardadoDe(g) : guardadoDe(g) === k).length;
   const sitios = sitiosGuardado().filter(x => n(x) || ui.fPlace === x);
   const c = (v, l) => `<button class="chip ${ui.fPlace === v ? 'on' : ''}" data-act="f-place" data-v="${esc(v)}">${l}</button>`;
-  return `<div class="chips"><span class="muted small" style="align-self:center">🧳 Dónde está:</span>${c('', 'Da igual')}${sitios.map(x => c(x, `🧳 ${esc(x)} (${n(x)})`)).join('')}${c('__none', `Sin guardar (${n('__none')})`)}</div>
+  return `<div class="chips"><span class="muted small" style="align-self:center">🧳 Dónde está:</span>${c('', 'Da igual')}${sitios.map(x => c(x, `${icoSitio(x)} ${esc(x)} (${n(x)})`)).join('')}${c('__none', `Sin guardar (${n('__none')})`)}</div>
     ${ui.fPlace === '__none' ? `<p class="muted small" style="margin:-4px 4px 8px">En casa o envueltos que aún no has guardado${ui.fEvent !== 'all' ? ' (de los eventos elegidos abajo)' : ''}.</p>` : ''}`;
 }
