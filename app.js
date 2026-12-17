@@ -1082,7 +1082,10 @@ let groupInfo = (() => { try { return JSON.parse(localStorage.groupInfo || '{}')
 const glinkOf = gid => db.list('glink').find(l => l.groupId === gid);
 const glinkFor = (pid, evId) => pid && evId ? db.list('glink').find(l => l.personId === pid && l.eventId === evId && groupInfo[l.groupId]) : null;
 const members = gid => [...(groupInfo[gid]?.members || []),
-  ...(groupInfo[gid]?.guests || []).map(x => ({ user_id: 'guest:' + x.id, name: x.name, guestId: x.id, guest: true }))];
+  ...(groupInfo[gid]?.guests || []).map(x => ({ user_id: 'guest:' + x.id, name: x.name, guestId: x.id, guest: true,
+    invite: x.invite || null, pending: !!x.invite && !x.declined_at, declined: !!x.declined_at, invitedBy: x.invited_by || null }))];
+// Etiqueta de quien no tiene cuenta en el grupo (versión 130: invitados pendientes)
+const guestTag = m => m.declined ? ' (no se apunta)' : m.pending ? ' (pendiente de aceptar)' : m.guest ? ' (sin app)' : '';
 const nMembers = gid => Math.max(1, members(gid).length);
 const memberName = (gid, uid) => uid === db.userId() ? 'yo' : (members(gid).find(m => m.user_id === uid)?.name || 'otra persona');
 // Lo que me toca pagar de un regalo: si es compartido, a partes iguales
@@ -1090,8 +1093,11 @@ const memberName = (gid, uid) => uid === db.userId() ? 'yo' : (members(gid).find
 // Versión 129: también en euros (splitEur = { user_id: € fijos }; los demás se reparten el resto a partes iguales).
 // Las partes se calculan en céntimos y siempre suman el precio exacto (22 € entre 3 = 7,34 + 7,33 + 7,33).
 // `split` (%) se sigue guardando para las versiones antiguas de la web.
-function repartoCent(price, ms, { split = null, splitEur = null } = {}) {
-  const total = Math.round(num(price) * 100), ids = ms.map(m => m.user_id), out = {};
+// Versión 130: `fuera` = [user_id] de quienes no participan en ese regalo (pagan 0).
+function repartoCent(price, ms, { split = null, splitEur = null, fuera = null } = {}) {
+  const total = Math.round(num(price) * 100), out = {};
+  const no = new Set(fuera || []), ids = ms.map(m => m.user_id).filter(u => !no.has(u));
+  ms.forEach(m => { if (no.has(m.user_id)) out[m.user_id] = 0; });
   if (!ids.length) return out;
   const reparte = (quienes, cent, peso) => {   // por pesos, con los céntimos sueltos a los que más fracción tienen
     const tw = sum(quienes.map(peso)); if (!quienes.length) return;
@@ -1128,7 +1134,8 @@ async function refreshGroups() {
       db.api('groups?select=id,code,person_name,event_name,event_date,owner'),
       db.api('group_members?select=group_id,user_id,name&order=joined_at.asc'),
       // Participantes sin app (si aún no se ha ejecutado compartir-sin-app.sql, no hay)
-      db.api('group_guests?select=id,group_id,name&order=created_at.asc').catch(() => []),
+      db.api('group_guests?select=id,group_id,name,invite,share,declined_at,invited_by&order=created_at.asc')
+        .catch(() => db.api('group_guests?select=id,group_id,name&order=created_at.asc')).catch(() => []),
     ]);
     const info = {};
     // Solo los grupos en los que sigo (quien creó un grupo lo seguía viendo después de salir)
@@ -1197,7 +1204,7 @@ function showGroup(gid) {
   const gs = gifts().filter(g => g.groupId === gid);
   const boughtGs = gs.filter(bought);
   const total = sum(boughtGs.map(g => num(g.price)));
-  const ms = members(gid), n = nMembers(gid), share = total / n, uneven = boughtGs.some(g => g.split || g.splitEur);
+  const ms = members(gid), n = nMembers(gid), share = total / n, uneven = boughtGs.some(g => g.split || g.splitEur || g.fuera);
   const paidBy = u => sum(boughtGs.filter(g => g.payer === u).map(g => num(g.price)));
   const balance = u => groupBalance(gid, u);
   const owner = info.owner === uid;
@@ -1214,11 +1221,11 @@ function showGroup(gid) {
         <div class="btn-row"><button type="button" class="btn" id="sendCode">📤 Enviar por WhatsApp</button><button type="button" class="btn secondary" id="copyCode">Copiar</button></div>
       </div>
       <h2>Quiénes participan (${ms.length})</h2>
-      <div class="card">${ms.map(m => `<div class="money-line"><span>${m.guest ? `<button type="button" class="chip" data-guest="${m.guestId}" title="Quitar" style="padding:0 7px">✕</button> ` : owner && m.user_id !== uid ? `<button type="button" class="chip" data-kick="${m.user_id}" title="Quitar del grupo" style="padding:0 7px">✕</button> ` : ''}${esc(m.name || '¿?')}${m.user_id === uid ? ' <span class="muted small">(tú)</span>' : m.guest ? ' <span class="muted small">(sin app)</span>' : ''}</span>
+      <div class="card">${ms.map(m => `<div class="money-line"><span>${m.guest ? `<button type="button" class="chip" data-guest="${m.guestId}" title="Quitar" style="padding:0 7px">✕</button> ` : owner && m.user_id !== uid ? `<button type="button" class="chip" data-kick="${m.user_id}" title="Quitar del grupo" style="padding:0 7px">✕</button> ` : ''}${esc(m.name || '¿?')}${m.user_id === uid ? ' <span class="muted small">(tú)</span>' : m.guest ? ` <span class="muted small" ${m.declined ? 'style="color:var(--red)"' : ''}>${guestTag(m).trim()}</span>` : ''}${m.pending ? ` <button type="button" class="chip" data-inv="${m.guestId}" title="Enviarle la invitación" style="padding:0 7px">📤 Invitación</button>` : ''}</span>
         <span class="small">${total ? `pagado ${eur(paidBy(m.user_id))} · ${Math.abs(balance(m.user_id)) < 0.01 ? 'al día ✔' : balance(m.user_id) > 0 ? `<b style="color:var(--green-2)">le deben ${eur(balance(m.user_id))}</b>` : `<b style="color:var(--red)">debe ${eur(-balance(m.user_id))}</b>`}` : ''}</span></div>`).join('')}
         ${ms.length < 2 ? '<p class="muted small" style="margin-bottom:0">Aún no se ha unido nadie más. Mándales el código.</p>' : ''}
-        <div class="row" style="gap:8px;margin-top:10px"><input id="guestName" placeholder="Alguien sin la app (nombre)" maxlength="40" style="flex:1;min-width:0;padding:9px 10px;border-radius:10px;border:1px solid var(--line);background:#fff"><button type="button" class="btn small secondary" id="addGuest">＋ Añadir</button></div>
-        <p class="muted small" style="margin:6px 0 0">Las personas sin app cuentan en el reparto y pueden figurar en «Lo pagó». Cualquiera del grupo puede añadirlas o quitarlas.</p></div>
+        <div class="row" style="gap:8px;margin-top:10px;flex-wrap:wrap"><input id="guestName" placeholder="Nombre de quien añades" maxlength="40" style="flex:1;min-width:140px;padding:9px 10px;border-radius:10px;border:1px solid var(--line);background:#fff"><button type="button" class="btn small" id="invGuest">📤 Invitar</button><button type="button" class="btn small secondary" id="addGuest">＋ Sin app</button></div>
+        <p class="muted small" style="margin:6px 0 0"><b>📤 Invitar</b>: sale ya en el reparto como «pendiente de aceptar», así puedes ponerle su parte en cada regalo; luego le mandas su enlace con lo que le toca. <b>＋ Sin app</b>: solo cuenta en el reparto. Cualquiera del grupo puede añadirlas o quitarlas.</p></div>
       <h2>Cuentas</h2>
       <div class="card">
         <div class="money-line"><span>Comprado entre todos</span><b>${eur(total)}</b></div>
@@ -1265,7 +1272,19 @@ function showGroup(gid) {
         catch (e) { return toast('No se ha podido añadir. ¿Has ejecutado compartir-sin-app.sql en Supabase? (' + e.message + ')', 6000); }
         toast(`${name} añadida al reparto`); reload();
       };
-      f.querySelector('#guestName').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); f.querySelector('#addGuest').click(); } });
+      f.querySelector('#invGuest').onclick = async () => {
+        const name = f.querySelector('#guestName').value.trim();
+        if (!name) return toast('Escribe su nombre');
+        const invite = newInviteToken();
+        try { await db.api('group_guests', { method: 'POST', headers: { Prefer: 'return=minimal' }, body: JSON.stringify({ group_id: gid, name, invite }) }); }
+        catch (e) { return toast('No se ha podido invitar. ¿Has ejecutado invitar.sql en Supabase? (' + e.message + ')', 6000); }
+        await refreshGroups(); render();
+        const m = members(gid).find(x => x.invite === invite);
+        if (m && confirm(`${name} ya está en el reparto como «pendiente de aceptar».\n\nSi no pagáis a partes iguales, pon antes su parte en cada regalo (✏️ el regalo → ⚖️ Reparto).\n\n¿Le mandas ya la invitación? (Aceptar = mandarla ahora · Cancelar = más tarde, con 📤 Invitación)`)) await sendInvite(gid, m);
+        showGroup(gid);
+      };
+      f.querySelectorAll('[data-inv]').forEach(b => b.onclick = () => { const m = ms.find(x => x.guestId === b.dataset.inv); if (m) sendInvite(gid, m); });
+      f.querySelector('#guestName').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); f.querySelector('#invGuest').click(); } });
       f.querySelectorAll('[data-guest]').forEach(b => b.onclick = async () => {
         const m = ms.find(x => x.guestId === b.dataset.guest);
         const paid = paidBy(m.user_id);
@@ -1337,8 +1356,9 @@ function newPasswordForm(fromEmail) {
 
 // 🎁 Novedades: se enseñan una vez al abrir cuando hay algo nuevo desde la última vez (localStorage.newsSeen).
 // Al cambiar la app con algo que se note, añadir una entrada arriba con el número de versión nuevo.
-const WEB_V = 129;
+const WEB_V = 130;
 const NEWS = [
+  [130, ['📤 Regalos a medias: en 🤝 Compartido escribe un nombre y pulsa «📤 Invitar». Esa persona sale ya en el reparto como «pendiente de aceptar», así le pones su parte antes de mandarle nada. La invitación le dice lo que le toca, y puede apuntarse o decir «No me apunto» (te llega un aviso para que decidas qué hacer con su parte).', '☑ En el reparto de cada regalo puedes quitar la marca a quien no participa en ese regalo (no paga nada de él) y añadir a alguien sin salir del regalo: «📤 Invitar» o «＋ Sin app».']],
   [129, ['⚖️ Regalos a medias: al repartir puedes elegir «Iguales», «En %» o «En euros». En euros, pon lo que paga quien pone una cantidad fija y los demás se reparten el resto a partes iguales (por ejemplo, de 72 €: una persona 50 € y las otras tres 7,34 + 7,33 + 7,33). Las partes siempre suman el precio exacto.']],
   [128, ['🧑‍🎄 Encargos: cuando marques «Ya me ha pagado», puedes apuntar el cobro en Mi Cuentario con un toque. Y si lo marcas como pagado en Mi Cuentario, desde allí lo marcas aquí también.']],
   [127, ['🧑‍🎄 Si compras un regalo de parte de otra persona, marca «Es un encargo» y pon su nombre: no cuenta en tus gastos ni presupuestos. Cuando lo compres, el botón «💸 Apuntar en Mi Cuentario que me lo debe…» lo apunta allí como algo que te tiene que pagar.']],
@@ -1492,11 +1512,89 @@ async function inviteApp() {
 const codeLink = (kind, code) => `${location.origin}/?${kind}=${encodeURIComponent(code)}`;
 function handleCodeLink() {
   const q = new URLSearchParams(location.search), g = q.get('unirse'), l = q.get('lista');
+  const inv = q.get('inv') || localStorage.pendingInv || '';
+  if (inv) {   // invitación con nombre (versión 130): se puede ver sin cuenta; si se dejó a medias por no tener cuenta, se retoma al entrar
+    if (q.get('inv')) history.replaceState(history.state, '', location.pathname);
+    return whenUnlocked(() => { if (q.get('inv') || db.getSession()) inviteSheet(inv); });
+  }
   if (!g && !l) return;
   history.replaceState(history.state, '', location.pathname);   // que no se vuelva a abrir al recargar
   whenUnlocked(() => {
     if (!db.getSession()) return toast('Para usar el código, primero entra con tu cuenta (⚙️ Ajustes) y vuelve a abrir el enlace.', 6000);
     if (g) joinGroupForm(g); else followListForm(l);
+  });
+}
+
+// ---------- 📤 Invitar con nombre (versión 130, invitar.sql) ----------
+// La persona invitada es un «participante sin app» con su propio enlace (invite): sale en el reparto como
+// «pendiente de aceptar». Al aceptar (join_invite), lo suyo pasa a su cuenta. Si dice «No me apunto», se avisa a quien la invitó.
+const newInviteToken = () => [...crypto.getRandomValues(new Uint8Array(12))].map(b => 'abcdefghjkmnpqrstuvwxyz23456789'[b % 31]).join('');
+// Lo que le toca a una persona en los regalos del grupo: [{ t, c (céntimos), idea }]
+function partesDe(gid, uid) {
+  const ms = members(gid);
+  return gifts().filter(g => g.groupId === gid && num(g.price) > 0)
+    .map(g => ({ t: g.title || 'Regalo', c: repartoCent(g.price, ms, g)[uid] || 0, idea: isIdea(g) }))
+    .filter(x => x.c > 0);
+}
+function parteTxt(gid, uid) {
+  const ps = partesDe(gid, uid);
+  if (!ps.length) return '';
+  return ps.map(x => `• ${x.t}: ${eur(x.c / 100)}${x.idea ? ' (idea, aún sin comprar)' : ''}`).join('\n') + (ps.length > 1 ? `\nTotal: ${eur(sum(ps.map(x => x.c)) / 100)}` : '');
+}
+async function sendInvite(gid, m) {
+  const info = groupInfo[gid] || {}, share = parteTxt(gid, m.user_id);
+  try { await db.api('group_guests?id=eq.' + encodeURIComponent(m.guestId), { method: 'PATCH', headers: { Prefer: 'return=minimal' }, body: JSON.stringify({ share }) }); } catch { }
+  const msg = `Hola, ${m.name} 👋 ${localStorage.myName || 'Te'} ${localStorage.myName ? 'te invita' : 'invito'} a compartir los regalos de ${info.person_name} (${info.event_name}) en la app Mi Regalario 🎁\n\n`
+    + (share ? `💶 Lo que te toca:\n${share}\n\n` : '')
+    + `👉 Pulsa aquí para apuntarte (o para decir que no): ${codeLink('inv', m.invite)}`;
+  const sent = JSON.parse(localStorage.invSent || '{}'); sent[m.invite] = share; localStorage.invSent = JSON.stringify(sent);
+  if (!NATIVE && navigator.share) navigator.share({ text: msg }).catch(() => {}); else window.open('https://wa.me/?text=' + encodeURIComponent(msg), '_blank');
+}
+// Invitados pendientes a los que aún no se ha mandado lo que les toca ahora
+const invPorMandar = gid => { const sent = JSON.parse(localStorage.invSent || '{}');
+  return members(gid).filter(m => m.pending && sent[m.invite] !== parteTxt(gid, m.user_id)); };
+// Lo que ve quien abre el enlace: quién le invita, a qué, lo que le toca; «Me apunto» o «No me apunto»
+async function inviteSheet(tok) {
+  let info = null;
+  try {
+    const c = db.syncConfig();
+    const r = await fetch(c.url + '/rest/v1/rpc/invite_info', { method: 'POST', headers: { apikey: c.key, Authorization: 'Bearer ' + c.key, 'Content-Type': 'application/json' }, body: JSON.stringify({ p_tok: tok }) });
+    if (r.ok) info = await r.json();
+  } catch { }
+  if (!info) { localStorage.removeItem('pendingInv'); return toast('Esta invitación ya no vale: puede que ya la hayas aceptado o que te hayan quitado del grupo.', 6000); }
+  openSheet({
+    title: '🤝 Te invitan', saveLabel: 'Me apunto',
+    body: `
+      <p style="margin-top:0">${info.by ? `<b>${esc(info.by)}</b> te invita` : 'Te invitan'} a compartir los regalos de <b>${esc(info.person)}</b> (${esc(info.event)}${info.date ? ' · ' + fmtDate(info.date) : ''}).</p>
+      ${info.share ? `<div class="card"><b>💶 Lo que te toca</b><div style="white-space:pre-line;margin-top:4px">${esc(info.share)}</div></div>` : ''}
+      ${info.declined ? '<p class="small" style="color:var(--red)">Dijiste que no te apuntabas. Si has cambiado de idea, pulsa «Me apunto».</p>' : ''}
+      <label class="field"><span>Tu nombre (lo verán los demás)</span><input name="me" value="${esc(localStorage.myName || info.name || '')}" required></label>
+      ${db.getSession() ? '' : '<p class="small">Para apuntarte necesitas una cuenta en la app (es gratis). Al pulsar «Me apunto» te lleva a crearla o a entrar; después vuelve a abrir el enlace.</p>'}
+      <div class="btn-row"><button type="button" class="btn danger small" id="noVoy">🙅 No me apunto</button></div>`,
+    onOpen: f => {
+      f.querySelector('#noVoy').onclick = async () => {
+        if (!confirm('¿Seguro que no te apuntas? Se lo diremos a quien te invitó para que reparta tu parte.')) return;
+        try {
+          const c = db.syncConfig();
+          await fetch(c.url + '/rest/v1/rpc/decline_invite', { method: 'POST', headers: { apikey: c.key, Authorization: 'Bearer ' + c.key, 'Content-Type': 'application/json' }, body: JSON.stringify({ p_tok: tok }) });
+        } catch (e) { return toast('No se ha podido enviar: ' + e.message, 5000); }
+        localStorage.removeItem('pendingInv'); closeSheet(); toast('Hecho: se lo diremos.', 4000);
+      };
+    },
+    onSave: async fd => {
+      const me = String(fd.get('me') || '').trim();
+      if (!me) throw new Error('Escribe tu nombre.');
+      localStorage.myName = me;
+      if (!db.getSession()) { localStorage.pendingInv = tok; closeSheet(); toast('Crea tu cuenta o entra en ⚙️ Ajustes. Después, la invitación se abrirá sola.', 7000); go('ajustes'); return false; }
+      let gid;
+      try { gid = await db.rpc('join_invite', { p_tok: tok, p_name: me }); }
+      catch (e) { throw new Error(/no v[aá]lida/i.test(e.message) ? 'Esta invitación ya no vale.' : 'No se ha podido apuntar: ' + e.message); }
+      localStorage.removeItem('pendingInv');
+      await refreshGroups();
+      if (glinkOf(gid)) { showGroup(gid); return false; }
+      linkGroupForm(gid);
+      return false;
+    },
   });
 }
 
@@ -2716,7 +2814,8 @@ async function detectListChanges() {
 // Cambios en los regalos compartidos hechos por otra persona del grupo (versión 88). Igual que con las listas:
 // se compara con lo último que vio este aparato (localStorage.groupSnap, por grupo; grupo nuevo = punto de partida).
 // Quién lo cambió sale de `by` (lo pone db.save); lo que cambio yo (en cualquier aparato) no avisa.
-const giftSig = g => ({ t: g.title || '', st: g.status || 'idea', p: hasPrice(g) ? priceTxt(g) : '', py: g.payer || '', by: g.by || '' });
+const giftSig = g => ({ t: g.title || '', st: g.status || 'idea', p: hasPrice(g) ? priceTxt(g) : '', py: g.payer || '', by: g.by || '',
+  sp: JSON.stringify([g.split || null, g.splitEur || null, g.fuera || null]), mi: g.groupId && num(g.price) > 0 ? Math.round(num(g.price) * splitOf(g, db.userId()) * 100) : 0 });
 const cap = s => s.charAt(0).toUpperCase() + s.slice(1);
 async function detectGroupChanges() {
   const snap = JSON.parse(localStorage.groupSnap || '{}'), next = {}, me = db.userId();
@@ -2726,6 +2825,9 @@ async function detectGroupChanges() {
     for (const g of db.list('gift')) if (g.groupId === gid) cur[g.id] = giftSig(g);
     next[gid] = cur;
     const old = snap[gid];
+    // 🙅 Alguien a quien invité dice que no se apunta (versión 130): que decida yo qué hacer con su parte
+    for (const x of groupInfo[gid].guests || []) if (x.declined_at && x.invited_by === me
+      && await addNotice(`group:${gid}:decl:${x.id}`, { src: 'group', gid, text: `🙅 ${x.name} no se apunta a los regalos de ${groupInfo[gid].person_name || '¿?'}. Decide qué hacer con su parte: quítala del grupo (✕) y el resto se reparte entre los demás, o cámbiala en cada regalo.` })) added++;
     if (!old) continue;
     const info = groupInfo[gid], where = ` (regalos de ${info.person_name || '¿?'}${info.event_name ? ' · ' + info.event_name : ''})`;
     const who = by => cap(by ? memberName(gid, by) : 'alguien');
@@ -2743,6 +2845,7 @@ async function detectGroupChanges() {
         if (o.p !== s.p) ch.push(`💶 ${W} ha cambiado el precio de «${s.t}»: ${o.p || 'sin precio'} → ${s.p || 'sin precio'}`);
         if (o.py !== s.py && s.st !== 'idea' && s.py) ch.push(`💶 ${W} ha cambiado quién pagó «${s.t}»: ${memberName(gid, s.py)}`);
       }
+      if (o.sp !== undefined && o.sp !== s.sp && o.p === s.p && o.mi !== s.mi) ch.push(`⚖️ ${W} ha cambiado tu parte de «${s.t}»: ${eur(o.mi / 100)} → ${eur(s.mi / 100)}`);
       if (o.t !== s.t) ch.push(`✏️ ${W} ha cambiado el nombre de «${o.t}» a «${s.t}»`);
       ch.forEach((text, i) => list.push({ id, key: `group:${id}:${it?.updated_at || todayISO()}:${i}`, text: text + where }));
     }
@@ -4132,28 +4235,34 @@ function findDuplicate({ id, personId, title, links = [] }) {
 // Reparto del formulario (versión 129): a partes iguales, en % o en € (fijos para algunos; el resto, a partes iguales).
 // Devuelve { split, splitEur } para guardar en el regalo; lanza un error si no cuadra.
 function splitIn(fd, gid, price) {
-  const ms = members(gid), none = { split: null, splitEur: null };
-  if (ms.length < 2) return none;
+  const all = members(gid), none = { split: null, splitEur: null, fuera: null };
+  if (all.length < 2) return none;
+  // ☑ Participa (versión 130): quien no tiene la marca no paga nada de este regalo
+  const fuera = fd.get('spBuilt') ? all.filter(m => fd.get('in_' + m.user_id) !== 'on').map(m => m.user_id) : [];
+  const ms = all.filter(m => !fuera.includes(m.user_id)), fz = fuera.length ? fuera : null;
+  if (!ms.length) throw new Error('En el reparto tiene que participar al menos una persona.');
+  const ceros = v => ({ ...Object.fromEntries(fuera.map(u => [u, 0])), ...v });   // para las versiones viejas (solo leen split)
+  const iguales = () => fz ? { split: ceros(Object.fromEntries(ms.map(m => [m.user_id, Math.round(10000 / ms.length) / 100]))), splitEur: null, fuera: fz } : none;
   const mode = fd.get('spMode') || 'eq', val = u => String(fd.get('sp_' + u) ?? '').trim().replace(',', '.');
   if (mode === 'pc') {
     const v = Object.fromEntries(ms.map(m => [m.user_id, num(val(m.user_id))]));
     const tot = sum(Object.values(v)), eq = 100 / ms.length;
-    if (Object.values(v).every(x => Math.abs(x - eq) < 0.6)) return none;
+    if (Object.values(v).every(x => Math.abs(x - eq) < 0.6)) return iguales();
     if (Object.values(v).some(x => x < 0)) throw new Error('El reparto no puede tener partes negativas.');
     if (Math.abs(tot - 100) > 0.6) throw new Error(`El reparto suma ${tot.toLocaleString('es-ES')} %: tiene que sumar 100 %.`);
-    return { split: v, splitEur: null };
+    return { split: ceros(v), splitEur: null, fuera: fz };
   }
-  if (mode !== 'eur') return none;
+  if (mode !== 'eur') return iguales();
   const fijos = ms.filter(m => val(m.user_id) !== '');
-  if (!fijos.length) return none;
+  if (!fijos.length) return iguales();
   if (fijos.some(m => !/^\d+(\.\d{1,2})?$/.test(val(m.user_id)))) throw new Error('Escribe las cantidades en euros con números (por ejemplo 50 o 7,50).');
   const splitEur = Object.fromEntries(fijos.map(m => [m.user_id, num(val(m.user_id))]));
   const total = Math.round(num(price) * 100), fijo = Math.round(sum(Object.values(splitEur)) * 100);
   if (!(total > 0)) throw new Error('Para repartir en euros, pon primero el precio del regalo.');
   if (fijo > total) throw new Error(`Las cantidades fijas suman ${eur(fijo / 100)} y el regalo cuesta ${eur(total / 100)}.`);
   if (fijos.length === ms.length && fijo !== total) throw new Error(`Las cantidades suman ${eur(fijo / 100)} y el regalo cuesta ${eur(total / 100)}: tienen que sumar lo mismo (o deja a alguien en blanco para que pague el resto).`);
-  const c = repartoCent(price, ms, { splitEur });
-  return { split: Object.fromEntries(ms.map(m => [m.user_id, Math.round(c[m.user_id] * 10000 / total) / 100])), splitEur };
+  const c = repartoCent(price, all, { splitEur, fuera: fz });
+  return { split: Object.fromEntries(all.map(m => [m.user_id, Math.round(c[m.user_id] * 10000 / total) / 100])), splitEur, fuera: fz };
 }
 function giftForm(g = {}, defaults = {}, opts = {}) {
   g = { status: 'idea', giver: 'Yo', links: [], ...defaults, ...g };
@@ -4193,7 +4302,9 @@ function giftForm(g = {}, defaults = {}, opts = {}) {
       <label class="field" id="payerRow" hidden><span>Lo pagó</span><select name="payer"></select></label>
       <details class="field" id="splitRow" hidden ${g.split || g.splitEur ? 'open' : ''}><summary class="small" style="cursor:pointer;color:var(--green)">⚖️ Reparto: <span id="splitTxt">${g.splitEur ? 'en euros' : g.split ? 'personalizado' : 'a partes iguales'}</span></summary>
         <div class="seg" style="margin:6px 0">${[['eq', '⚖️', 'Iguales'], ['pc', '%', 'En %'], ['eur', '€', 'En euros']].map(([v, i, t]) => `<label><input type="radio" name="spMode" value="${v}" ${(g.splitEur ? 'eur' : g.split ? 'pc' : 'eq') === v ? 'checked' : ''}><span>${i}<br>${t}</span></label>`).join('')}</div>
-        <div class="muted small" id="spHelp" style="margin:6px 0"></div><div id="splitBox"></div><p class="small" id="spSum" style="margin:6px 0 0"></p></details>
+        <div class="muted small" id="spHelp" style="margin:6px 0"></div><div id="splitBox"></div><p class="small" id="spSum" style="margin:6px 0 0"></p>
+        <div class="row" style="gap:6px;margin-top:8px;flex-wrap:wrap"><input id="spNew" placeholder="＋ Añadir a alguien (nombre)" maxlength="40" style="flex:1;min-width:130px;padding:8px 10px;border-radius:10px;border:1px solid var(--line);background:#fff"><button type="button" class="btn small" id="spInv">📤 Invitar</button><button type="button" class="btn small secondary" id="spGuest">＋ Sin app</button></div>
+        <p class="muted small" id="spNewTxt" style="margin:4px 0 0"></p></details>
       <div id="giverRow"><label class="check"><input type="checkbox" name="esEnc" ${isMine(g) ? '' : 'checked'}> 🧑‍🎄 Es un encargo: lo compro de parte de otra persona</label>
         <label class="field" id="encName" ${isMine(g) ? 'hidden' : ''}><span>¿De parte de quién? (no cuenta en tus gastos: te lo tiene que pagar)</span>
         <input name="giver" list="giversList" value="${isMine(g) ? '' : esc(g.giver)}" placeholder="Su nombre"><datalist id="giversList">${givers.filter(x => x !== 'Yo').map(x => `<option value="${esc(x)}">`).join('')}</datalist></label></div>
@@ -4280,37 +4391,73 @@ ${shopField(g)}
         // Quién lo pagó: solo cuando ya está comprado (en una idea aún no ha pagado nadie; versión 87)
         const idea = (form.querySelector('[name="status"]:checked')?.value || 'idea') === 'idea';
         payerRow.hidden = !gid || idea; giverRow.hidden = !!gid;
-        const spRow = form.querySelector('#splitRow'); spRow.hidden = !gid || members(gid).length < 2;
-        if (gid && !spRow.dataset.gid) { spRow.dataset.gid = gid; const ms2 = members(gid), eq = Math.round(10000 / ms2.length) / 100;
-          const ini = g.splitEur ? (u => g.splitEur[u] != null ? String(g.splitEur[u]).replace('.', ',') : '') : (u => String(g.split?.[u] ?? eq).replace('.', ','));
-          form.querySelector('#splitBox').innerHTML = ms2.map(m => `<div class="row" style="gap:8px;margin-bottom:4px;align-items:center"><span class="grow">${esc(m.user_id === db.userId() ? m.name + ' (yo)' : m.guest ? m.name + ' (sin app)' : m.name)}</span><span class="sp-in"><input name="sp_${esc(m.user_id)}" data-u="${esc(m.user_id)}" inputmode="decimal" value="${esc(ini(m.user_id))}" style="width:70px"> <span class="sp-unit"></span></span><b class="sp-amt small" data-u="${esc(m.user_id)}" style="min-width:64px;text-align:right"></b></div>`).join('');
-          spRow.dataset.mode = form.querySelector('[name="spMode"]:checked').value; }
+        const spRow = form.querySelector('#splitRow'); spRow.hidden = !gid;
+        if (gid && !spRow.dataset.gid) { spRow.dataset.gid = gid; spRows(gid, true); spRow.dataset.mode = form.querySelector('[name="spMode"]:checked').value; }
         if (gid) spLive();
         if (gid) {
           reimbRow0.hidden = true;
           const cur = form.payer.value || g.payer || db.userId();
-          form.payer.innerHTML = members(gid).map(m => `<option value="${m.user_id}">${esc(m.user_id === db.userId() ? m.name + ' (yo)' : m.guest ? m.name + ' (sin app)' : m.name)}</option>`).join('') || `<option value="${db.userId()}">Yo</option>`;
+          form.payer.innerHTML = members(gid).map(m => `<option value="${m.user_id}">${esc(m.user_id === db.userId() ? m.name + ' (yo)' : m.name + guestTag(m))}</option>`).join('') || `<option value="${db.userId()}">Yo</option>`;
           form.payer.value = cur;
         } else reimbRow0.hidden = !encOn();
       };
+      // ⚖️ Filas del reparto: ☑ participa · nombre · % o € · lo que paga. Al rehacerlas (alguien nuevo), se conserva lo escrito.
+      function spRows(gid, first) {
+        const ms2 = members(gid), eq = Math.round(10000 / Math.max(1, ms2.length - (g.fuera || []).length)) / 100;
+        const prevV = {}, prevIn = {};
+        if (!first) form.querySelectorAll('#splitBox [data-u]').forEach(i => { if (i.name?.startsWith('sp_')) prevV[i.dataset.u] = i.value; if (i.name?.startsWith('in_')) prevIn[i.dataset.u] = i.checked; });
+        const ini = u => !first ? (prevV[u] ?? '') : g.splitEur ? (g.splitEur[u] != null ? String(g.splitEur[u]).replace('.', ',') : '') : String(g.split?.[u] ?? eq).replace('.', ',');
+        const on = u => !first ? (prevIn[u] ?? true) : !(g.fuera || []).includes(u);
+        form.querySelector('#splitBox').innerHTML = '<input type="hidden" name="spBuilt" value="1">' + ms2.map(m => `<div class="row" style="gap:8px;margin-bottom:4px;align-items:center"><input type="checkbox" name="in_${esc(m.user_id)}" data-u="${esc(m.user_id)}" ${on(m.user_id) ? 'checked' : ''} title="Participa en este regalo" style="width:20px;height:20px;flex:none"><span class="grow sp-name" data-u="${esc(m.user_id)}">${esc(m.user_id === db.userId() ? m.name + ' (yo)' : m.name + guestTag(m))}</span><span class="sp-in"><input name="sp_${esc(m.user_id)}" data-u="${esc(m.user_id)}" inputmode="decimal" value="${esc(ini(m.user_id))}" style="width:70px"> <span class="sp-unit"></span></span><b class="sp-amt small" data-u="${esc(m.user_id)}" style="min-width:64px;text-align:right"></b></div>`).join('');
+        const info = groupInfo[gid] || {};
+        form.querySelector('#spNewTxt').textContent = `Quien añadas entra en el grupo de ${info.person_name || '¿?'}${info.event_name ? ' · ' + info.event_name : ''}: en los demás regalos del grupo también pagará su parte, salvo que le quites la marca ☑ en cada uno.`;
+      }
+      // ＋ Añadir a alguien desde el propio regalo (versión 130): 📤 invitado pendiente o ＋ sin app
+      const spAdd = async inv => {
+        const gid = curGroup(), name = form.querySelector('#spNew').value.trim();
+        if (!gid) return;
+        if (!name) return toast('Escribe su nombre');
+        if (members(gid).some(m => normName(m.name) === normName(name)) && !confirm(`Ya hay alguien llamado ${name} en el grupo. ¿Añadir otra persona con ese nombre?`)) return;
+        const body = { group_id: gid, name, ...(inv ? { invite: newInviteToken() } : {}) };
+        try { await db.api('group_guests', { method: 'POST', headers: { Prefer: 'return=minimal' }, body: JSON.stringify(body) }); }
+        catch (e) { return toast('No se ha podido añadir: ' + e.message, 6000); }
+        await refreshGroups();
+        form.querySelector('#spNew').value = '';
+        if (form.querySelector('[name="spMode"]:checked').value === 'pc') form.querySelector('[name="spMode"][value="eq"]').click();   // los % ya no cuadran: se vuelve a iguales
+        spRows(gid); updShare(); spLive();
+        toast(inv ? `${name} está en el reparto (pendiente de aceptar). Al guardar te pregunto si le mandas la invitación.` : `${name} añadida al reparto`, 5000);
+      };
+      form.querySelector('#spInv').onclick = () => spAdd(true);
+      form.querySelector('#spGuest').onclick = () => spAdd(false);
+      form.querySelector('#spNew').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); spAdd(true); } });
       // ⚖️ Reparto en vivo (versión 129): lo que pone cada uno, en euros, con el precio que haya escrito
       function spLive() {
         const spRow = form.querySelector('#splitRow'), gid = curGroup(); if (!gid || !spRow.dataset.gid) return;
         const ms2 = members(gid), mode = form.querySelector('[name="spMode"]:checked').value;
-        const ins = [...form.querySelectorAll('#splitBox input')];
+        const ins = [...form.querySelectorAll('#splitBox input[name^="sp_"]')];
+        const fuera = [...form.querySelectorAll('#splitBox input[name^="in_"]')].filter(c => !c.checked).map(c => c.dataset.u);
+        const dentro = ins.filter(i => !fuera.includes(i.dataset.u));
+        const reparto0 = () => dentro.forEach(i => { i.value = String(Math.round(10000 / Math.max(1, dentro.length)) / 100).replace('.', ','); });
         if (spRow.dataset.mode !== mode) {   // al cambiar de tipo, se parte de lo que se ve ahora
           const prev = spRow.dataset.mode; spRow.dataset.mode = mode;
-          if (mode === 'pc' && prev !== 'pc') { const t = ms2.length; ins.forEach(i => { i.value = String(Math.round(10000 / t) / 100).replace('.', ','); }); }
+          if (mode === 'pc' && prev !== 'pc') reparto0();
           if (mode === 'eur') ins.forEach(i => { i.value = ''; });
         }
+        if (spRow.dataset.fuera !== fuera.join()) {   // alguien marca o desmarca «participa»: en % se reparte de nuevo a partes iguales
+          if (spRow.dataset.fuera !== undefined && mode === 'pc') reparto0();
+          spRow.dataset.fuera = fuera.join();
+        }
+        ins.forEach(i => { const no = fuera.includes(i.dataset.u); i.disabled = no; if (no && mode !== 'eq') i.value = ''; });
+        form.querySelectorAll('.sp-name').forEach(x => { x.style.opacity = fuera.includes(x.dataset.u) ? .5 : ''; });
         let price = 0; try { price = num(parsePrice(priceInput(new FormData(form))).price); } catch {}
         const v = u => String(form.querySelector(`[name="sp_${CSS.escape(u)}"]`)?.value || '').trim().replace(',', '.');
-        const def = mode === 'pc' ? { split: Object.fromEntries(ms2.map(m => [m.user_id, num(v(m.user_id))])) }
-          : mode === 'eur' ? { splitEur: Object.fromEntries(ms2.filter(m => v(m.user_id) !== '').map(m => [m.user_id, num(v(m.user_id))])) } : {};
+        const ms3 = ms2.filter(m => !fuera.includes(m.user_id));
+        const def = { fuera, ...(mode === 'pc' ? { split: Object.fromEntries(ms3.map(m => [m.user_id, num(v(m.user_id))])) }
+          : mode === 'eur' ? { splitEur: Object.fromEntries(ms3.filter(m => v(m.user_id) !== '').map(m => [m.user_id, num(v(m.user_id))])) } : {}) };
         form.querySelectorAll('.sp-in').forEach(x => { x.hidden = mode === 'eq'; });
         form.querySelectorAll('.sp-unit').forEach(x => { x.textContent = mode === 'pc' ? '%' : '€'; });
         ins.forEach(i => { i.placeholder = mode === 'eur' ? 'resto' : ''; });
-        form.querySelector('#spHelp').textContent = mode === 'eq' ? 'Todos ponen lo mismo.' : mode === 'pc' ? 'Qué parte pone cada uno, en %. Tiene que sumar 100 %.'
+        form.querySelector('#spHelp').textContent = mode === 'eq' ? 'Quienes tienen ☑ ponen lo mismo. Quita la ☑ a quien no participa en este regalo.' : mode === 'pc' ? 'Qué parte pone cada uno, en %. Tiene que sumar 100 %.'
           : 'Escribe cuánto pone quien paga una cantidad fija. Deja en blanco a los demás: se reparten el resto a partes iguales.';
         const c = price > 0 ? repartoCent(price, ms2, def) : null;
         form.querySelectorAll('.sp-amt').forEach(x => { x.textContent = c ? eur((c[x.dataset.u] || 0) / 100) : ''; });
@@ -4318,13 +4465,14 @@ ${shopField(g)}
         let msg = '', bad = false;
         if (mode === 'pc') { const t = sum(Object.values(def.split)); if (Math.abs(t - 100) > 0.6) { msg = `Ahora suma ${t.toLocaleString('es-ES')} %: tiene que sumar 100 %.`; bad = true; } }
         if (mode === 'eur') {
-          const f = Math.round(sum(Object.values(def.splitEur)) * 100), libres = ms2.length - Object.keys(def.splitEur).length;
+          const f = Math.round(sum(Object.values(def.splitEur)) * 100), libres = ms3.length - Object.keys(def.splitEur).length;
           if (!(total > 0)) { msg = 'Pon el precio del regalo para repartir en euros.'; bad = true; }
           else if (f > total) { msg = `Las cantidades fijas suman ${eur(f / 100)} y el regalo cuesta ${eur(total / 100)}.`; bad = true; }
           else if (!libres && f !== total) { msg = `Suman ${eur(f / 100)} y el regalo cuesta ${eur(total / 100)}.`; bad = true; }
           else if (libres && f) msg = `Quedan ${eur((total - f) / 100)} para ${libres === 1 ? '1 persona' : libres + ' personas'}.`;
         }
-        if (!msg && c) msg = `Total: ${eur(total / 100)}`;
+        if (!ms3.length) { msg = 'Marca ☑ al menos a una persona que participe.'; bad = true; }
+        if (!msg && c) msg = `Total: ${eur(total / 100)}${fuera.length ? ` · sin ☑ no pagan nada de este regalo` : ''}`;
         sumEl.textContent = msg; sumEl.style.color = bad ? 'var(--red, #c0392b)' : '';
         form.querySelector('#splitTxt').textContent = mode === 'eur' ? 'en euros' : mode === 'pc' ? 'en %' : 'a partes iguales';
       }
@@ -4437,6 +4585,8 @@ ${shopField(g)}
       if (!CAN_READ && !saved.photo && saved.links.length) toast('Guardado. La foto se completará sola al abrir la app en el móvil.', 4000);
       else toast('Guardado');
       if (saved.reimbursed && !g.reimbursed && !isMine(saved)) setTimeout(() => ofrecerCobroCF(saved), 400);   // 🧑‍🎄 encargo recién pagado
+      const porMandar = saved.groupId ? invPorMandar(saved.groupId) : [];   // 📤 invitados pendientes (versión 130)
+      if (porMandar.length) setTimeout(() => { if (confirm(`¿Mandas ya la invitación a ${porMandar.map(m => m.name).join(', ')} con lo que le toca?`)) showGroup(saved.groupId); }, 600);
     },
   });
 }
@@ -5390,6 +5540,7 @@ document.addEventListener('click', async e => {
         await syncAmigoEvents();
         toast(db.syncState.status === 'error' ? db.syncState.message : '¡Conectada! Datos sincronizados', 3000);
         render();
+        if (localStorage.pendingInv) setTimeout(() => inviteSheet(localStorage.pendingInv), 800);   // 📤 invitación a medias
       } catch (err) { toast(err.message, 4000); }
       el.disabled = false;
       break;
@@ -5883,7 +6034,7 @@ function payForm(gid, p = null, pre = {}) {
   const deb = ms.filter(m => bal[m.user_id] < -0.01).sort((a, b) => bal[a.user_id] - bal[b.user_id]), acr = ms.filter(m => bal[m.user_id] > 0.01).sort((a, b) => bal[b.user_id] - bal[a.user_id]);
   const from0 = deb.find(m => m.user_id === me)?.user_id || deb[0]?.user_id || me, to0 = acr.find(m => m.user_id !== from0)?.user_id || ms.find(m => m.user_id !== from0)?.user_id || '';
   const v = { from: from0, to: to0, amount: deb.length && acr.length ? Math.min(-bal[from0] || 0, bal[to0] || 0) : '', date: todayISO(), note: '', ...(p || {}), ...pre };
-  const opt = sel => ms.map(m => `<option value="${esc(m.user_id)}" ${m.user_id === sel ? 'selected' : ''}>${esc(m.user_id === me ? m.name + ' (yo)' : m.guest ? m.name + ' (sin app)' : m.name)}</option>`).join('');
+  const opt = sel => ms.map(m => `<option value="${esc(m.user_id)}" ${m.user_id === sel ? 'selected' : ''}>${esc(m.user_id === me ? m.name + ' (yo)' : m.name + guestTag(m))}</option>`).join('');
   openSheet({
     title: p ? 'Cambiar pago' : '💸 Apuntar un pago',
     body: `${pre.banner || ''}<p class="muted small" style="margin-top:0">Para apuntar que alguien ha pagado (todo o parte) lo que le tocaba en estos regalos a medias.</p>
