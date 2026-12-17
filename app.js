@@ -1086,11 +1086,15 @@ const glinkOf = gid => db.list('glink').find(l => l.groupId === gid && isMyGlink
 const glinkFor = (pid, evId) => pid && evId ? db.list('glink').find(l => l.personId === pid && l.eventId === evId && groupInfo[l.groupId]) : null;
 const members = gid => [...(groupInfo[gid]?.members || []),
   ...(groupInfo[gid]?.guests || []).map(x => ({ user_id: 'guest:' + x.id, name: x.name, guestId: x.id, guest: true,
-    invite: x.invite || null, pending: !!x.invite && !x.declined_at, declined: !!x.declined_at, invitedBy: x.invited_by || null, agreed: !!x.agreed_at, agreedBy: x.agreed_by || null }))];
+    invite: x.invite || null, pending: !!x.invite && !x.declined_at, declined: !!x.declined_at, invitedBy: x.invited_by || null, agreed: !!x.agreed_at, agreedBy: x.agreed_by || null, groupId: x.group_id }))];
 // ¿Su parte aún no cuenta en Mi Cuentario? (pendiente de aceptar y nadie ha marcado «✔ Me ha dicho que sí»; versión 133)
 const sinAceptar = m => !!m && m.pending && !m.agreed;
 // Etiqueta de quien no tiene cuenta en el grupo (versión 130: invitados pendientes)
-const guestTag = m => m.declined ? ' (no se apunta)' : m.pending && m.agreed ? ' (ha dicho que sí)' : m.pending ? ' (pendiente de aceptar)' : m.guest ? ' (sin app)' : '';
+const guestTag = m => m.declined ? ' (no se apunta)' : m.pending && m.agreed ? '' : m.pending ? ' (pendiente de aceptar)' : m.guest ? ' (sin app)' : '';
+// Botón ✔: «Me ha dicho que sí» o, ya marcado, «✔ Aceptado por ti / por X» (tocarlo = desmarcar). Versión 136
+const okChip = (m, cls) => !m.pending ? '' : m.agreed
+  ? ` <button type="button" class="chip ${cls} on" data-ok="${esc(m.guestId)}" data-undo="1" title="Lo marcaste porque te dijo que sí. Toca para desmarcarlo" style="padding:0 7px;font-size:.8rem;background:var(--green,#2e7d32);color:#fff">✔ Aceptado por ${m.agreedBy === db.userId() ? 'ti' : esc(memberName(m.groupId || '', m.agreedBy) || 'otra persona')}</button>`
+  : ` <button type="button" class="chip ${cls}" data-ok="${esc(m.guestId)}" title="Te ha dicho que sí (por teléfono, en persona…)" style="padding:0 7px;font-size:.8rem">✔ Me ha dicho que sí</button>`;
 const nMembers = gid => Math.max(1, members(gid).length);
 const memberName = (gid, uid) => uid === db.userId() ? 'yo' : (members(gid).find(m => m.user_id === uid)?.name || 'otra persona');
 // Lo que me toca pagar de un regalo: si es compartido, a partes iguales
@@ -1235,7 +1239,7 @@ function showGroup(gid) {
       ${hayPend ? '' : codeCard}
       <h2>Quiénes participan (${ms.length})</h2>
       ${hayPend ? `<p class="small" style="margin:-4px 0 8px">📤 Manda a cada persona pendiente <b>su</b> invitación (botón «📤 Invitación» junto a su nombre): así, al aceptar, su parte pasa a su cuenta.</p>` : ''}
-      <div class="card">${ms.map(m => `<div class="money-line"><span>${m.guest ? `<button type="button" class="chip" data-guest="${m.guestId}" title="Quitar" style="padding:0 7px">✕</button> ` : owner && m.user_id !== uid ? `<button type="button" class="chip" data-kick="${m.user_id}" title="Quitar del grupo" style="padding:0 7px">✕</button> ` : ''}${esc(m.name || '¿?')}${m.user_id === uid ? ' <span class="muted small">(tú)</span>' : m.guest ? ` <span class="muted small" ${m.declined ? 'style="color:var(--red)"' : ''}>${guestTag(m).trim()}</span>` : ''}${m.pending ? ` <button type="button" class="chip" data-inv="${m.guestId}" title="Enviarle la invitación" style="padding:0 7px">📤 Invitación</button>` : ''}${sinAceptar(m) ? ` <button type="button" class="chip" data-ok="${m.guestId}" title="Te ha dicho que sí (por teléfono, en persona…)" style="padding:0 7px">✔ Me ha dicho que sí</button>` : ''}${m.guest && conCuenta.length ? ` <button type="button" class="chip" data-merge="${m.guestId}" title="Ya está en el grupo con su cuenta" style="padding:0 7px">🔗 ${mismo(m) ? 'Es ' + esc(mismo(m).name) : 'Ya está en el grupo'}</button>` : ''}</span>
+      <div class="card">${ms.map(m => `<div class="money-line"><span>${m.guest ? `<button type="button" class="chip" data-guest="${m.guestId}" title="Quitar" style="padding:0 7px">✕</button> ` : owner && m.user_id !== uid ? `<button type="button" class="chip" data-kick="${m.user_id}" title="Quitar del grupo" style="padding:0 7px">✕</button> ` : ''}${esc(m.name || '¿?')}${m.user_id === uid ? ' <span class="muted small">(tú)</span>' : m.guest ? ` <span class="muted small" ${m.declined ? 'style="color:var(--red)"' : ''}>${guestTag(m).trim()}</span>` : ''}${m.pending ? ` <button type="button" class="chip" data-inv="${m.guestId}" title="Enviarle la invitación" style="padding:0 7px">📤 Invitación</button>` : ''}${okChip(m, '')}${m.guest && conCuenta.length ? ` <button type="button" class="chip" data-merge="${m.guestId}" title="Ya está en el grupo con su cuenta" style="padding:0 7px">🔗 ${mismo(m) ? 'Es ' + esc(mismo(m).name) : 'Ya está en el grupo'}</button>` : ''}</span>
         <span class="small">${total ? `pagado ${eur(paidBy(m.user_id))} · ${Math.abs(balance(m.user_id)) < 0.01 ? 'al día ✔' : balance(m.user_id) > 0 ? `<b style="color:var(--green-2)">le deben ${eur(balance(m.user_id))}</b>` : `<b style="color:var(--red)">debe ${eur(-balance(m.user_id))}</b>`}` : ''}</span></div>`).join('')}
         ${ms.length < 2 ? '<p class="muted small" style="margin-bottom:0">Aún no se ha unido nadie más. Añádelos abajo con «📤 Invitar» o mándales el código.</p>' : ''}
         <div class="row" style="gap:8px;margin-top:10px;flex-wrap:wrap"><input id="guestName" placeholder="Nombre de quien añades" maxlength="40" style="flex:1;min-width:140px;padding:9px 10px;border-radius:10px;border:1px solid var(--line);background:#fff"><button type="button" class="btn small" id="invGuest">📤 Invitar</button><button type="button" class="btn small secondary" id="addGuest">＋ Sin app</button></div>
@@ -1386,8 +1390,9 @@ function newPasswordForm(fromEmail) {
 
 // 🎁 Novedades: se enseñan una vez al abrir cuando hay algo nuevo desde la última vez (localStorage.newsSeen).
 // Al cambiar la app con algo que se note, añadir una entrada arriba con el número de versión nuevo.
-const WEB_V = 135;
+const WEB_V = 136;
 const NEWS = [
+  [136, ['✔ Si marcas que alguien te ha dicho que sí, su nombre sale normal y el botón pasa a «✔ Aceptado por ti» (tócalo para desmarcarlo). Y si luego dice que no se apunta, el aviso te recuerda borrar su parte en Mi Cuentario.']],
   [135, ['🤝 En la ficha de un regalo a medias (⚖️ Reparto) puedes hacer lo mismo que en 🤝 Compartido: apuntar «💸 Ya me lo ha pagado» (se ve si ya ha pagado su parte), mandar la 📤 Invitación y decir «🔗 Es la misma persona». En 🤝 Compartido, cada pago dice de qué regalo es.']],
   [134, ['✔ «Me ha dicho que sí» también sale en el reparto del regalo (⚖️ Reparto), junto a quien está pendiente de aceptar.']],
   [133, ['⏳ Regalos a medias y Mi Cuentario: quien aún no ha aceptado la invitación no se apunta en Mi Cuentario; cuando acepte, te sale un aviso para pasar su parte. Y si alguien te ha dicho que sí por teléfono, en 🤝 Compartido pulsa «✔ Me ha dicho que sí» junto a su nombre.']],
@@ -2897,8 +2902,11 @@ async function detectGroupChanges() {
         text: `✔ ${ya.map(u => memberName(gid, u)).map(cap).join(', ')} ya ha aceptado «${g.title}»: toca para pasar su parte a Mi Cuentario` })) added++;
     }
     // 🙅 Alguien a quien invité dice que no se apunta (versión 130): que decida yo qué hacer con su parte
-    for (const x of groupInfo[gid].guests || []) if (x.declined_at && x.invited_by === me
-      && await addNotice(`group:${gid}:decl:${x.id}`, { src: 'group', gid, text: `🙅 ${x.name} no se apunta a los regalos de ${groupInfo[gid].person_name || '¿?'}. Decide qué hacer con su parte: quítala del grupo (✕) y el resto se reparte entre los demás, o cámbiala en cada regalo.` })) added++;
+    for (const x of groupInfo[gid].guests || []) if (x.declined_at && (x.invited_by === me || x.agreed_by === me)) {
+      // versión 136: si su parte ya estaba en Mi Cuentario (la pasé yo), recordarlo
+      const enCFs = db.list('gift').filter(g => g.groupId === gid && !g.deleted && g.enCF && g.cfBy === me && !(g.cfPend || []).includes('guest:' + x.id) && splitOf(g, 'guest:' + x.id) > 0);
+      if (await addNotice(`group:${gid}:decl:${x.id}`, { src: 'group', gid, text: `🙅 ${x.name} no se apunta a los regalos de ${groupInfo[gid].person_name || '¿?'}${x.agreed_at ? ' (aunque se marcó que había dicho que sí)' : ''}. Decide qué hacer con su parte: quítala del grupo (✕) y el resto se reparte entre los demás, o cámbiala en cada regalo.${enCFs.length ? ` Su parte de ${enCFs.map(g => '«' + g.title + '»').join(', ')} ya estaba en Mi Cuentario: bórrala allí en su ficha (🗑) y, si cambia el reparto, pulsa «🔄 Actualizarlo en Mi Cuentario».` : ''}` })) added++;
+    }
     if (!old) continue;
     const info = groupInfo[gid], where = ` (regalos de ${info.person_name || '¿?'}${info.event_name ? ' · ' + info.event_name : ''})`;
     const who = by => cap(by ? memberName(gid, by) : 'alguien');
@@ -4481,7 +4489,7 @@ ${shopField(g)}
         if (!first) form.querySelectorAll('#splitBox [data-u]').forEach(i => { if (i.name?.startsWith('sp_')) prevV[i.dataset.u] = i.value; if (i.name?.startsWith('in_')) prevIn[i.dataset.u] = i.checked; });
         const ini = u => !first ? (prevV[u] ?? '') : g.splitEur ? (g.splitEur[u] != null ? String(g.splitEur[u]).replace('.', ',') : '') : String(g.split?.[u] ?? eq).replace('.', ',');
         const on = u => !first ? (prevIn[u] ?? true) : !(g.fuera || []).includes(u);
-        form.querySelector('#splitBox').innerHTML = '<input type="hidden" name="spBuilt" value="1">' + ms2.map(m => `<div class="row" style="gap:8px;margin-bottom:4px;align-items:center"><input type="checkbox" name="in_${esc(m.user_id)}" data-u="${esc(m.user_id)}" ${on(m.user_id) ? 'checked' : ''} title="Participa en este regalo" style="width:20px;height:20px;flex:none"><span class="grow sp-name" data-u="${esc(m.user_id)}">${esc(m.user_id === db.userId() ? m.name + ' (yo)' : m.name + guestTag(m))}${sinAceptar(m) ? ` <button type="button" class="chip sp-ok" data-ok="${esc(m.guestId)}" title="Te ha dicho que sí (por teléfono, en persona…)" style="padding:0 7px;font-size:.8rem">✔ Me ha dicho que sí</button>` : ''}${m.pending ? ` <button type="button" class="chip sp-inv" data-g="${esc(m.guestId)}" title="Enviarle la invitación" style="padding:0 7px;font-size:.8rem">📤 Invitación</button>` : ''}${m.guest && conCta.length ? ` <button type="button" class="chip sp-merge" data-g="${esc(m.guestId)}" title="Ya está en el grupo con su cuenta" style="padding:0 7px;font-size:.8rem">🔗 ${mismoN(m) ? 'Es ' + esc(mismoN(m).name) : 'Ya está en el grupo'}</button>` : ''}<span class="sp-pay small" data-u="${esc(m.user_id)}" style="display:block"></span></span><span class="sp-in"><input name="sp_${esc(m.user_id)}" data-u="${esc(m.user_id)}" inputmode="decimal" value="${esc(ini(m.user_id))}" style="width:70px"> <span class="sp-unit"></span></span><b class="sp-amt small" data-u="${esc(m.user_id)}" style="min-width:64px;text-align:right"></b></div>`).join('');
+        form.querySelector('#splitBox').innerHTML = '<input type="hidden" name="spBuilt" value="1">' + ms2.map(m => `<div class="row" style="gap:8px;margin-bottom:4px;align-items:center"><input type="checkbox" name="in_${esc(m.user_id)}" data-u="${esc(m.user_id)}" ${on(m.user_id) ? 'checked' : ''} title="Participa en este regalo" style="width:20px;height:20px;flex:none"><span class="grow sp-name" data-u="${esc(m.user_id)}">${esc(m.user_id === db.userId() ? m.name + ' (yo)' : m.name + guestTag(m))}${okChip(m, 'sp-ok')}${m.pending ? ` <button type="button" class="chip sp-inv" data-g="${esc(m.guestId)}" title="Enviarle la invitación" style="padding:0 7px;font-size:.8rem">📤 Invitación</button>` : ''}${m.guest && conCta.length ? ` <button type="button" class="chip sp-merge" data-g="${esc(m.guestId)}" title="Ya está en el grupo con su cuenta" style="padding:0 7px;font-size:.8rem">🔗 ${mismoN(m) ? 'Es ' + esc(mismoN(m).name) : 'Ya está en el grupo'}</button>` : ''}<span class="sp-pay small" data-u="${esc(m.user_id)}" style="display:block"></span></span><span class="sp-in"><input name="sp_${esc(m.user_id)}" data-u="${esc(m.user_id)}" inputmode="decimal" value="${esc(ini(m.user_id))}" style="width:70px"> <span class="sp-unit"></span></span><b class="sp-amt small" data-u="${esc(m.user_id)}" style="min-width:64px;text-align:right"></b></div>`).join('');
         const info = groupInfo[gid] || {};
         form.querySelector('#spNewTxt').textContent = `Quien añadas entra en el grupo de ${info.person_name || '¿?'}${info.event_name ? ' · ' + info.event_name : ''}: en los demás regalos del grupo también pagará su parte, salvo que le quites la marca ☑ en cada uno.`;
       }
@@ -6181,6 +6189,13 @@ function openOtherApp(text, url) { if (NATIVE) return shareText(text); window.op
 // ✔ «Me ha dicho que sí» (versión 133; desde 🤝 Compartido o desde el reparto del regalo, versión 134). Devuelve true si se marcó.
 async function dijoQueSi(gid, m) {
   if (!m) return false;
+  if (m.agreed) {   // desmarcar (versión 136)
+    const enCFs = db.list('gift').filter(g => g.groupId === gid && !g.deleted && g.enCF && g.cfBy === db.userId() && !(g.cfPend || []).includes(m.user_id) && splitOf(g, m.user_id) > 0);
+    if (!confirm(`¿Desmarcar que ${m.name} te ha dicho que sí?\n\nVolverá a estar «pendiente de aceptar».${enCFs.length ? `\n\nOjo: su parte de ${enCFs.map(g => '«' + g.title + '»').join(', ')} ya está en Mi Cuentario. Si no va a pagarla, bórrala allí en su ficha (🗑).` : ''}`)) return false;
+    try { await db.api('group_guests?id=eq.' + encodeURIComponent(m.guestId), { method: 'PATCH', headers: { Prefer: 'return=minimal' }, body: JSON.stringify({ agreed_at: null, agreed_by: null }) }); }
+    catch (e) { toast('No se ha podido desmarcar: ' + e.message, 6000); return false; }
+    await refreshGroups(); render(); toast(`${m.name} vuelve a estar pendiente de aceptar`); return true;
+  }
   if (!confirm(`¿${m.name} te ha dicho que sí (por teléfono, en persona…)?\n\nSu parte contará como aceptada y podrás pasarla a Mi Cuentario. Su invitación sigue valiendo: cuando la abra, todo pasa a su cuenta.`)) return false;
   try { await db.api('group_guests?id=eq.' + encodeURIComponent(m.guestId), { method: 'PATCH', headers: { Prefer: 'return=minimal' }, body: JSON.stringify({ agreed_at: new Date().toISOString(), agreed_by: db.userId() }) }); }
   catch (e) { toast('No se ha podido marcar: ' + e.message, 6000); return false; }
