@@ -322,3 +322,15 @@ dialog.bday-party::backdrop { background: rgba(20, 35, 28, .55); }
 .chip.shop-chip { max-width: 100%; min-width: 0; }
 .chip.shop-chip .shop-n { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .chip.shop-chip .map-tag { flex: none; }
+
+/* 🕰 Historial en la ficha de la persona y «¿Cómo fue…?» (18 dic 2026) */
+details.hist { margin: 14px 0 6px; }
+details.hist > summary { cursor: pointer; font-weight: 700; padding: 10px 12px; background: #fff; border: 1px solid var(--line); border-radius: 12px; list-style: none; }
+details.hist > summary::-webkit-details-marker, details.hist-y > summary::-webkit-details-marker { display: none; }
+details.hist > summary::after, details.hist-y > summary::after { content: ' ▸'; opacity: .6; }
+details.hist[open] > summary::after, details.hist-y[open] > summary::after { content: ' ▾'; }
+details.hist-y { margin: 8px 0 0 6px; }
+details.hist-y > summary { cursor: pointer; font-weight: 700; padding: 6px 4px; color: var(--green); list-style: none; }
+.conf-g { padding: 10px 12px; }
+.conf-o { cursor: pointer; }
+.conf-o.on { background: var(--green); color: #fff; border-color: var(--green); }

@@ -542,6 +542,7 @@ function viewPersonas() {
   const ped = gifts().filter(g => g.status === 'pedido'), sinT = ped.filter(g => !g.track && !g.entrega?.d).length, hoyE = entregasHoy();
   const fl = faltan(), flP = new Set(fl.flatMap(x => x.pids)).size, flE = fl.filter(x => x.sinGente).length;
   return `
+  ${eventosPorConfirmar().map(e => { const k = porConfirmar(e).length; return `<button type="button" class="ped-line" data-act="confirmar" data-id="${e.id}">${e.icon || '📅'} ¿Cómo fue ${esc(e.name)}? <b>${k} ${k === 1 ? 'regalo' : 'regalos'} por confirmar</b><span class="ped-go">›</span></button>`; }).join('')}
   ${hoyE.map(g => `<button type="button" class="ped-line entrega-hoy" data-act="edit-gift" data-id="${g.id}">${entregaTxt(g, true)}<span class="ped-go">›</span></button>`).join('')}
   ${ped.length ? `<button type="button" class="ped-line" data-act="pedidos">📦 Esperas <b>${ped.length} ${ped.length === 1 ? 'pedido' : 'pedidos'}</b>${sinT ? ` <span class="muted small">· ${sinT} sin seguimiento</span>` : ''}<span class="ped-go">›</span></button>` : ''}
   ${fl.length ? `<button type="button" class="ped-line" data-act="faltan">🤔 Te falta pensar algo para <b>${[flP ? `${flP} ${flP === 1 ? 'persona' : 'personas'}` : '', flE ? `${flE} ${flE === 1 ? 'evento' : 'eventos'}` : ''].filter(Boolean).join(' y ')}</b><span class="ped-go">›</span></button>` : ''}
@@ -622,6 +623,9 @@ function giftRow(g, showPerson = true, showEvent = true) {
         ${g.status === 'pedido' ? (g.track ? `<button type="button" class="chip track" data-act="track-go" data-id="${g.id}" title="Abrir el seguimiento del envío">🚚 Ver seguimiento</button><button type="button" class="chip" data-act="track" data-id="${g.id}" title="Cambiar o quitar el enlace de seguimiento">✏️</button>${pedTarde(g)}`
           : g.entrega?.d ? `${entregaChip(g)}${pedTarde(g)}`
           : `<button type="button" class="chip" data-act="track" data-id="${g.id}" title="Pegar el enlace de seguimiento del envío">＋ 🚚 Seguimiento</button><button type="button" class="chip" data-act="entrega" data-id="${g.id}" title="Sin seguimiento: te lo traen o lo recoges un día acordado">＋ 📅 Entrega acordada</button>${preguntale(g)}${pedTarde(g)}`) : ''}
+        ${g.luego && g.status !== 'entregado' && !g.final ? '<span class="chip" title="Me dijiste que aún no se lo habías dado">⏳ Aún sin dar</span>' : ''}
+        ${g.final === 'nodado' ? '<span class="chip" title="No se llegó a dar (lo devolviste o ya no está)">🗑 No se dio</span>' : ''}
+        ${g.eraPara ? `<span class="chip" title="No se dio en ese evento">↪ Era para ${esc(g.eraPara.n)}${g.eraPara.d ? ' ' + g.eraPara.d.slice(0, 4) : ''}${g.eraPara.p && g.eraPara.p !== g.personId && person(g.eraPara.p) ? ' de ' + esc(person(g.eraPara.p).name) : ''}</span>` : ''}
         ${guardChip(g)}
         ${!isIdea(g) && !hasPrice(g) ? `<button type="button" class="chip falta-precio" data-act="poner-precio" data-id="${g.id}" title="Poner el precio al que lo compraste">💶 Falta el precio</button>` : ''}
         ${hasShop(g) ? `<button type="button" class="chip shop-chip" data-act="map" data-id="${g.id}" title="Ver en Google Maps"><span class="shop-n">${shopTxt(g)}</span>${(g.shop || '').trim() ? ' ' + mapTag : ''}</button>` : ''}
@@ -864,6 +868,10 @@ function viewPersona(p) {
     .map(e => [e, all.filter(g => e ? g.eventId === e.id : !eventOf(g.eventId))])
     .filter(([e, l]) => l.length || (e && !isPast(e) && !fv));
   const myEvents = activeEvents().filter(e => inEvent(e, p.id));
+  // 🕰 Historial (1.ª tanda): los eventos pasados van plegados al final, por años; las ideas de eventos pasados, aparte («💡 Ideas sin usar»)
+  const futuros = groups.filter(([e]) => !e || !isPast(e));
+  const pasados = groups.filter(([e]) => e && isPast(e)).map(([e, l]) => [e, l.filter(bought)]).filter(([, l]) => l.length);
+  const sinUsar = all.filter(g => isIdea(g) && isPast(eventOf(g.eventId)));
   return `
   <div class="card" style="text-align:center">
     <div style="display:flex;justify-content:center;margin-bottom:8px">${avatar(p, 'big')}</div>
@@ -888,7 +896,12 @@ function viewPersona(p) {
   </div>
 
   ${filterBar}
-  ${groups.length ? groups.map(([e, l]) => {
+  ${futuros.length || pasados.length || sinUsar.length ? futuros.map(grp).join('') + histPersona(pasados, sinUsar, grp, !!fv)
+    : fv ? '' : `<div class="empty">Todavía no hay regalos para ${esc(p.name)}.<br>Pulsa <b style="display:inline;font-size:1rem">+</b> para añadir uno.</div>`}
+
+  ${wishSection(p)}
+  `;
+  function grp([e, l]) {
     if (!e) return `<h2>❔ Sin evento (${l.length})</h2>${l.map(g => giftRow(g, false, false)).join('')}`;
     const s = personStats(p.id, e.id);
     return `<h2><span class="clickable" data-act="open-event" data-id="${e.id}">${esc(evName(e))}</span> (${l.length})${isPast(e) ? ' <span class="muted small">· pasado</span>' : ''}</h2>
@@ -897,11 +910,7 @@ function viewPersona(p) {
         ${isPast(e) ? '' : `<button class="chip" data-act="edit-budget" data-person="${p.id}" data-event="${e.id}">€ ${s.budget ? 'Presupuesto' : 'Poner presupuesto'}</button>${shareChip(p.id, e.id)}`}
       </div>
       ${l.map(g => giftRow(g, false, false)).join('') || '<div class="muted small" style="margin:0 4px 10px">Sin regalos todavía.</div>'}`;
-  }).join('')
-    : fv ? '' : `<div class="empty">Todavía no hay regalos para ${esc(p.name)}.<br>Pulsa <b style="display:inline;font-size:1rem">+</b> para añadir uno.</div>`}
-
-  ${wishSection(p)}
-  `;
+  }
 }
 
 // ---------- Eventos ----------
@@ -1394,7 +1403,7 @@ function newPasswordForm(fromEmail) {
 
 // 🎁 Novedades: se enseñan una vez al abrir cuando hay algo nuevo desde la última vez (localStorage.newsSeen).
 // Al cambiar la app con algo que se note, añadir una entrada arriba con el número de versión nuevo.
-const WEB_V = 143;
+const WEB_V = 144;
 const NEWS = [
   [143, ['📅 Pedidos sin seguimiento con «Entrega acordada»: si te lo traen a casa o lo recoges en la tienda un día concreto, ponle la fecha (y la hora o el sitio). Sale aparte en «📦 Pedidos que espero», te avisa en la campanita el día antes y ese mismo día, y al abrir la app te sale un aviso grande. Con las notificaciones activadas, también te suena en el móvil ese día.']],
   [142, ['🧳 En «¿Dónde lo has guardado?», ✏️ Mis sitios: cambia el icono de cada sitio o bórralo. Tus sitios se ven igual en el móvil y en el PC.', '💻 En el ordenador, las filas de botones que no caben bajan a otra línea en vez de cortarse.']],
@@ -2960,7 +2969,7 @@ function noticeSheet() {
   for (const n of ns) {
     const key = n.src === 'list' ? 'L' + n.listId : n.src;
     let g = groups.find(x => x.key === key);
-    if (!g) groups.push(g = { key, title: n.src === 'list' ? `⭐ Lista de ${listInfo.lists?.[n.listId]?.owner_name || '¿?'}` : n.src === 'gift' ? '🎁 Tus regalos' : n.src === 'group' ? '🤝 Regalos compartidos' : n.src === 'bday' ? '🎂 Cumpleaños' : n.src === 'entrega' ? '📅 Entregas y recogidas' : n.src === 'apk' ? '📲 La app' : '🎅 Amigo invisible', items: [] });
+    if (!g) groups.push(g = { key, title: n.src === 'list' ? `⭐ Lista de ${listInfo.lists?.[n.listId]?.owner_name || '¿?'}` : n.src === 'gift' ? '🎁 Tus regalos' : n.src === 'group' ? '🤝 Regalos compartidos' : n.src === 'bday' ? '🎂 Cumpleaños' : n.src === 'entrega' ? '📅 Entregas y recogidas' : n.src === 'confirmar' ? '🕰 Después de los eventos' : n.src === 'apk' ? '📲 La app' : '🎅 Amigo invisible', items: [] });
     g.items.push(n);
   }
   const when = t => new Date(t).toLocaleString('es-ES', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
@@ -2987,6 +2996,7 @@ async function openNotice(id) {
     if (!listInfo.lists?.[n.listId]) return toast('Ya no sigues esa lista', 3000);
     return go('lista', n.listId);
   }
+  if (n.src === 'confirmar') { const e = eventOf(n.eventId); return e ? confirmarEvento(e) : toast('Ese evento ya no está', 3000); }
   if (n.src === 'entrega') { const g = db.items.get(n.giftId); return g && !g.deleted ? giftForm(viewGift(g)) : toast('Ese regalo ya no está', 3000); }
   if (n.src === 'gift') { const g = db.items.get(n.giftId); return g && !g.deleted ? giftForm(viewGift(g)) : toast('Ese regalo ya no está', 3000); }
   if (n.src === 'bday') { const p = person(n.personId); if (!p) return toast('Esa persona ya no está', 3000); const nx = nextBday(p), ev = nx && bdayEvent(p, nx.iso); return ev ? go('evento', ev.id) : bdayEventForm(p); }
@@ -5635,6 +5645,7 @@ document.addEventListener('click', async e => {
     case 'guardar': guardarVentana(db.items.get(id)); break;
     case 'entrega': entregaForm(db.items.get(id)); break;
     case 'faltan': faltanVentana(); break;
+    case 'confirmar': { const e = eventOf(el.dataset.id); if (e) confirmarEvento(e); } break;
     case 'falta-add': closeSheet(); giftForm({}, { personId: el.dataset.person || '', eventId: el.dataset.event }); break;
     case 'pedidos': ui.fStatus = 'pedido'; ui.fEvent = 'all'; ui.fPerson = ''; ui.search = ''; go('regalos'); break;
     case 'goto-status': ui.fStatus = el.dataset.v; ui.fEvent = ui.cEvent || 'next'; ui.fPerson = ''; go('regalos'); break;
@@ -5942,7 +5953,7 @@ async function saveOfflineCopy() {
   setTimeout(checkApkUpdate, 4000);
   if (localStorage.welcomed || db.items.size || db.getSession()) checkNews(); else localStorage.newsSeen = WEB_V;
   whenUnlocked(() => setTimeout(bdayParty, 1800));
-  whenUnlocked(() => setTimeout(() => { checkEntregas(); entregaGrande(); }, 2600));
+  whenUnlocked(() => setTimeout(() => { checkEntregas(); checkConfirmar(); entregaGrande(); }, 2600));
   handleCodeLink(); handleRegaloLink(); handleCfLink();
   if (NATIVE) {
     try { await CAP.Plugins.ShareIn.addListener('shareReceived', handleNativeShare); }
@@ -6992,4 +7003,78 @@ function entregaGrande(tries = 0) {
   dlg.querySelector('[data-x]').onclick = () => dlg.close();
   dlg.querySelectorAll('[data-g]').forEach(c => c.addEventListener('click', () => { dlg.close(); const g = db.items.get(c.dataset.g); if (g) giftForm(viewGift(g)); }));
   dlg.addEventListener('close', () => dlg.remove());
+}
+
+// ---------- 🕰 Después del evento (historial, 1.ª tanda, 18 dic 2026) ----------
+// Al día siguiente de un evento, pregunta qué pasó con mis regalos comprados de ese evento que aún no están en ✅ Entregado
+// (las ideas no: quedan en la ficha como «💡 Ideas sin usar»). Solo los míos (sin grupo o los pagué yo), como en las entregas.
+// En el regalo: dadoEl (día en que se dio), luego (no volver a preguntar hasta ese día), final:'nodado' (lo devolví / ya no está),
+// eraPara {e, n, i, d, p?} (no se dio en ese evento: lo guardé para otra ocasión o es para otra persona; p = para quién era).
+const porConfirmar = ev => gifts().filter(g => g.eventId === ev.id && bought(g) && g.status !== 'entregado' && !g.final
+  && (!g.luego || g.luego <= todayISO()) && miEntrega(g));
+const eventosPorConfirmar = () => events().filter(e => isPast(e) && porConfirmar(e).length)
+  .sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+async function checkConfirmar() {
+  let added = 0;
+  for (const e of eventosPorConfirmar())
+    if (await addNotice(`confirmar:${e.id}`, { src: 'confirmar', eventId: e.id, text: `${e.icon || '📅'} ¿Cómo fue ${e.name}? Cuéntame si entregaste los regalos.` })) added++;
+  if (added) renderBell();
+}
+function confirmarEvento(ev) {
+  const gs = porConfirmar(ev);
+  if (!gs.length) return toast('Ya está todo confirmado ✔', 2500);
+  const pids = [...new Set(gs.map(g => g.personId || ''))];
+  const evOpt = list => `<option value="">Sin evento todavía</option>` + list.map(e => `<option value="${e.id}">${esc(evName(e))}${e.date ? ' · ' + fmtDate(e.date) : ''}</option>`).join('');
+  const OPC = [['dado', '✅ Entregado'], ['luego', '⏳ Aún no, se lo daré'], ['guardo', '🎁 No se lo di: lo guardo'], ['otra', '🔁 Es para otra persona'], ['nodado', '🗑 Lo devolví / ya no está']];
+  openSheet({
+    title: `¿Cómo fue ${ev.name}?`, saveLabel: 'Guardar', cancelLabel: 'Luego',
+    body: `<p class="muted small" style="margin-top:0">${ev.icon || '📅'} ${ev.date ? fmtDate(ev.date) + ' · ' : ''}Dime qué pasó con cada regalo. Lo que no marques te lo volveré a preguntar.</p>
+      <button type="button" class="btn secondary" id="cfTodo" style="width:100%;margin-bottom:6px">✅ Todo entregado</button>
+      ${pids.map(pid => `<h3 class="falta-h">${pid && person(pid) ? esc(person(pid).name) : 'Sin persona'}</h3>` + gs.filter(g => (g.personId || '') === pid).map(g => `<div class="card conf-g" data-g="${g.id}">
+        <div class="row" style="gap:10px;align-items:center">${g.photo ? `<img class="thumb" src="${g.photo}" alt="">` : '<div class="thumb">🎁</div>'}
+          <div class="grow"><b>${esc(g.title)}</b><div class="muted small">${statusOf(g.status)[2]} ${statusOf(g.status)[1]}${g.luego ? ' · ⏳ me dijiste que aún no' : ''}</div></div></div>
+        <div class="chips wrap" style="padding-top:6px">${OPC.filter(o => o[0] !== 'otra' || !g.groupId).map(o => `<label class="chip conf-o"><input type="radio" name="c_${g.id}" value="${o[0]}" hidden>${o[1]}</label>`).join('')}</div>
+        <div class="conf-x" data-x="guardo" hidden><label class="field"><span>¿Para cuándo lo guardas?</span><select name="ge_${g.id}">${evOpt(activeEvents().filter(e => inEvent(e, g.personId)))}</select></label></div>
+        <div class="conf-x" data-x="otra" hidden><label class="field"><span>¿Para quién?</span><select name="op_${g.id}"><option value="">Elige…</option>${people().filter(p => p.id !== g.personId).map(p => `<option value="${p.id}">${esc(p.name)}</option>`).join('')}</select></label>
+          <label class="field"><span>¿Para qué evento?</span><select name="oe_${g.id}">${evOpt(activeEvents())}</select></label></div>
+      </div>`).join('')).join('')}`,
+    onOpen: form => {
+      const sync = c => { const v = c.querySelector('input:checked')?.value; c.querySelectorAll('.conf-o').forEach(l => l.classList.toggle('on', l.querySelector('input').checked)); c.querySelectorAll('.conf-x').forEach(x => { x.hidden = x.dataset.x !== v; }); };
+      form.querySelectorAll('.conf-g').forEach(c => c.addEventListener('change', () => sync(c)));
+      form.querySelector('#cfTodo').onclick = () => form.querySelectorAll('.conf-g').forEach(c => { c.querySelector('input[value="dado"]').checked = true; sync(c); });
+    },
+    onSave: async fd => {
+      for (const g of gs) if (fd.get('c_' + g.id) === 'otra' && !fd.get('op_' + g.id)) throw new Error(`Elige para quién es «${g.title}».`);
+      const era = { e: ev.id, n: ev.name, i: ev.icon || '📅', d: ev.date || '' };
+      let n = 0;
+      for (const g0 of gs) {
+        const v = fd.get('c_' + g0.id); if (!v) continue;
+        const g = { ...db.items.get(g0.id) }; delete g.luego;
+        if (v === 'dado') { g.status = 'entregado'; g.dadoEl = ev.date || todayISO(); }
+        else if (v === 'luego') g.luego = new Date(Date.now() + 7 * 864e5).toISOString().slice(0, 10);
+        else if (v === 'nodado') g.final = 'nodado';
+        else if (v === 'guardo') { g.eraPara = era; g.eventId = fd.get('ge_' + g0.id) || ''; }
+        else if (v === 'otra') { g.eraPara = { ...era, p: g0.personId }; g.personId = fd.get('op_' + g0.id); g.alsoFor = []; g.eventId = fd.get('oe_' + g0.id) || ''; }
+        await db.save(g); n++;
+        const e2 = g.eventId && db.items.get(g.eventId);   // la persona entra en el evento nuevo, como al guardar un regalo
+        if (e2 && g.personId && !inEvent(e2, g.personId)) await db.save({ ...e2, people: [...(e2.people || []), g.personId] });
+      }
+      toast(n ? `✔ Apuntado${n < gs.length ? ' (lo demás te lo volveré a preguntar)' : ''}` : 'No has marcado nada', 3000);
+    },
+  });
+}
+// Ficha de la persona: «💡 Ideas sin usar» e «🕰 Historial» (eventos pasados por años), plegados
+function histPersona(pasados, sinUsar, grp, abierto) {
+  let h = '';
+  if (sinUsar.length) h += `<details class="hist"${abierto ? ' open' : ''}><summary>💡 Ideas sin usar (${sinUsar.length})</summary>
+    <p class="muted small" style="margin:6px 4px">Ideas de eventos que ya pasaron. Te pueden servir para otra ocasión: ábrela y cámbiale el evento.</p>
+    ${sinUsar.map(g => giftRow(g, false, true)).join('')}</details>`;
+  if (pasados.length) {
+    const n = new Set(pasados.flatMap(([, l]) => l.map(g => g.id))).size;
+    const years = [...new Set(pasados.map(([e]) => (e.date || '').slice(0, 4)))];
+    h += `<details class="hist"${abierto ? ' open' : ''}><summary>🕰 Historial · ${n} ${n === 1 ? 'regalo' : 'regalos'} en ${pasados.length} ${pasados.length === 1 ? 'evento' : 'eventos'}</summary>
+      ${years.map(y => { const ps = pasados.filter(([e]) => (e.date || '').slice(0, 4) === y);
+        return `<details class="hist-y"${abierto || years.length === 1 ? ' open' : ''}><summary>${y || 'Sin fecha'} (${ps.reduce((s, [, l]) => s + l.length, 0)})</summary>${ps.map(grp).join('')}</details>`; }).join('')}</details>`;
+  }
+  return h;
 }
