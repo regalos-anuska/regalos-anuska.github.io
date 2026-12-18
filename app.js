@@ -539,9 +539,10 @@ function viewPersonas() {
     ${ps.length > 3 ? `<div class="chips" style="flex-wrap:wrap"><span class="muted small" style="align-self:center">↕ Ordenar:</span>${sortBtn('az', 'A-Z')}${sortBtn('event', '📅 Próximo evento')}${sortBtn('bday', '🎂 Próximo cumpleaños')}</div>` : ''}</div>`;
   const q = normText(ui.pSearch || '');
   // 📦 Pedidos que estoy esperando (versión 122): solo sale si hay alguno
-  const ped = gifts().filter(g => g.status === 'pedido'), sinT = ped.filter(g => !g.track).length;
+  const ped = gifts().filter(g => g.status === 'pedido'), sinT = ped.filter(g => !g.track && !g.entrega?.d).length, hoyE = entregasHoy();
   const fl = faltan(), flP = new Set(fl.flatMap(x => x.pids)).size, flE = fl.filter(x => x.sinGente).length;
   return `
+  ${hoyE.map(g => `<button type="button" class="ped-line entrega-hoy" data-act="edit-gift" data-id="${g.id}">${entregaTxt(g, true)}<span class="ped-go">›</span></button>`).join('')}
   ${ped.length ? `<button type="button" class="ped-line" data-act="pedidos">📦 Esperas <b>${ped.length} ${ped.length === 1 ? 'pedido' : 'pedidos'}</b>${sinT ? ` <span class="muted small">· ${sinT} sin seguimiento</span>` : ''}<span class="ped-go">›</span></button>` : ''}
   ${fl.length ? `<button type="button" class="ped-line" data-act="faltan">🤔 Te falta pensar algo para <b>${[flP ? `${flP} ${flP === 1 ? 'persona' : 'personas'}` : '', flE ? `${flE} ${flE === 1 ? 'evento' : 'eventos'}` : ''].filter(Boolean).join(' y ')}</b><span class="ped-go">›</span></button>` : ''}
   <div class="stats" style="margin-bottom:4px">
@@ -599,6 +600,7 @@ function faltanVentana() {
 const preguntale = g => g.groupId && g.payer && g.payer !== db.userId() ? `<span class="chip" title="Lo compró ella: pregúntale cómo va el envío o que pegue el enlace">🙋 Pregúntale a ${esc(memberName(g.groupId, g.payer))}</span>` : '';
 function pedTarde(g) {
   const e = eventOf(g.eventId); if (!e?.date || isPast(e)) return '';
+  if (g.entrega?.d && !g.track) return g.entrega.d > e.date ? `<span class="chip ped-tarde" title="La fecha acordada es después del evento">⚠️ ${g.entrega.t === 'tienda' ? 'Lo recoges' : 'Llega'} después de ${esc(evName(e))}</span>` : '';
   const d = Math.round((new Date(e.date + 'T12:00') - new Date(todayISO() + 'T12:00')) / 864e5);
   return d <= (g.track ? 7 : 15) ? `<span class="chip ped-tarde" title="${g.track ? 'Mira en el seguimiento si llegará a tiempo' : 'Si aún no lo han enviado, puede que no llegue a tiempo'}">⚠️ ${d > 1 ? `El evento es en ${d} días` : d === 1 ? 'El evento es mañana' : '¡El evento es hoy!'}</span>` : '';
 }
@@ -618,7 +620,8 @@ function giftRow(g, showPerson = true, showEvent = true) {
         <button class="chip st-${st[0]}" data-act="cycle" data-id="${g.id}" title="Pulsa para pasar al siguiente estado">${st[2]} ${st[1]}</button>
         ${g.groupId ? `<span class="chip giver">🤝 ${bought(g) && g.payer ? 'pagó ' + esc(memberName(g.groupId, g.payer)) : 'compartido'}</span>` : isMine(g) ? '' : `<span class="chip giver">de ${esc(giverName(g))}${g.reimbursed ? ' ✔' : ''}</span>`}
         ${g.status === 'pedido' ? (g.track ? `<button type="button" class="chip track" data-act="track-go" data-id="${g.id}" title="Abrir el seguimiento del envío">🚚 Ver seguimiento</button><button type="button" class="chip" data-act="track" data-id="${g.id}" title="Cambiar o quitar el enlace de seguimiento">✏️</button>${pedTarde(g)}`
-          : `<button type="button" class="chip" data-act="track" data-id="${g.id}" title="Pegar el enlace de seguimiento del envío">＋ 🚚 Seguimiento</button>${preguntale(g)}${pedTarde(g)}`) : ''}
+          : g.entrega?.d ? `${entregaChip(g)}${pedTarde(g)}`
+          : `<button type="button" class="chip" data-act="track" data-id="${g.id}" title="Pegar el enlace de seguimiento del envío">＋ 🚚 Seguimiento</button><button type="button" class="chip" data-act="entrega" data-id="${g.id}" title="Sin seguimiento: te lo traen o lo recoges un día acordado">＋ 📅 Entrega acordada</button>${preguntale(g)}${pedTarde(g)}`) : ''}
         ${guardChip(g)}
         ${!isIdea(g) && !hasPrice(g) ? `<button type="button" class="chip falta-precio" data-act="poner-precio" data-id="${g.id}" title="Poner el precio al que lo compraste">💶 Falta el precio</button>` : ''}
         ${hasShop(g) ? `<button type="button" class="chip shop-chip" data-act="map" data-id="${g.id}" title="Ver en Google Maps"><span class="shop-n">${shopTxt(g)}</span>${(g.shop || '').trim() ? ' ' + mapTag : ''}</button>` : ''}
@@ -1391,8 +1394,9 @@ function newPasswordForm(fromEmail) {
 
 // 🎁 Novedades: se enseñan una vez al abrir cuando hay algo nuevo desde la última vez (localStorage.newsSeen).
 // Al cambiar la app con algo que se note, añadir una entrada arriba con el número de versión nuevo.
-const WEB_V = 142;
+const WEB_V = 143;
 const NEWS = [
+  [143, ['📅 Pedidos sin seguimiento con «Entrega acordada»: si te lo traen a casa o lo recoges en la tienda un día concreto, ponle la fecha (y la hora o el sitio). Sale aparte en «📦 Pedidos que espero», te avisa en la campanita el día antes y ese mismo día, y al abrir la app te sale un aviso grande. Con las notificaciones activadas, también te suena en el móvil ese día.']],
   [142, ['🧳 En «¿Dónde lo has guardado?», ✏️ Mis sitios: cambia el icono de cada sitio o bórralo. Tus sitios se ven igual en el móvil y en el PC.', '💻 En el ordenador, las filas de botones que no caben bajan a otra línea en vez de cortarse.']],
   [141, ['🧳 «Guardado en…»: «Maleta» y «Bolsa» salen siempre, y cada sitio lleva su icono según el nombre (🧳 maleta, 🛍️ bolsa, 📦 caja, 🚗 coche, 🚪 armario; los demás 📍).']],
   [140, ['🧳 Nuevo: «Guardado en…» (maleta, bolsa…). Es una marca aparte del estado: vale para regalos en casa o ya envueltos. Solo la ves tú. Ponla en la ficha del regalo o con el botón 🧳 de la lista, y filtra por sitio o por «Sin guardar» para ver qué te falta meter.']],
@@ -2956,7 +2960,7 @@ function noticeSheet() {
   for (const n of ns) {
     const key = n.src === 'list' ? 'L' + n.listId : n.src;
     let g = groups.find(x => x.key === key);
-    if (!g) groups.push(g = { key, title: n.src === 'list' ? `⭐ Lista de ${listInfo.lists?.[n.listId]?.owner_name || '¿?'}` : n.src === 'gift' ? '🎁 Tus regalos' : n.src === 'group' ? '🤝 Regalos compartidos' : n.src === 'bday' ? '🎂 Cumpleaños' : n.src === 'apk' ? '📲 La app' : '🎅 Amigo invisible', items: [] });
+    if (!g) groups.push(g = { key, title: n.src === 'list' ? `⭐ Lista de ${listInfo.lists?.[n.listId]?.owner_name || '¿?'}` : n.src === 'gift' ? '🎁 Tus regalos' : n.src === 'group' ? '🤝 Regalos compartidos' : n.src === 'bday' ? '🎂 Cumpleaños' : n.src === 'entrega' ? '📅 Entregas y recogidas' : n.src === 'apk' ? '📲 La app' : '🎅 Amigo invisible', items: [] });
     g.items.push(n);
   }
   const when = t => new Date(t).toLocaleString('es-ES', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
@@ -2983,6 +2987,7 @@ async function openNotice(id) {
     if (!listInfo.lists?.[n.listId]) return toast('Ya no sigues esa lista', 3000);
     return go('lista', n.listId);
   }
+  if (n.src === 'entrega') { const g = db.items.get(n.giftId); return g && !g.deleted ? giftForm(viewGift(g)) : toast('Ese regalo ya no está', 3000); }
   if (n.src === 'gift') { const g = db.items.get(n.giftId); return g && !g.deleted ? giftForm(viewGift(g)) : toast('Ese regalo ya no está', 3000); }
   if (n.src === 'bday') { const p = person(n.personId); if (!p) return toast('Esa persona ya no está', 3000); const nx = nextBday(p), ev = nx && bdayEvent(p, nx.iso); return ev ? go('evento', ev.id) : bdayEventForm(p); }
   if (n.src === 'group' && n.cfAcc) { const g = n.giftId && db.items.get(n.giftId); if (g && !g.deleted) return sendGiftToCF(viewGift(g)); }
@@ -3158,8 +3163,10 @@ function renderGiftList() {
   // 📦 Viendo los pedidos: primero los que no tienen seguimiento (puede que aún no se hayan enviado), y los de evento más cercano arriba
   if (ui.fStatus === 'pedido' && list.length) {
     const fecha = g => eventOf(g.eventId)?.date || '9999', porFecha = (a, b) => fecha(a).localeCompare(fecha(b));
-    const sin = list.filter(g => !g.track).sort(porFecha), con = list.filter(g => g.track).sort(porFecha);
-    box.innerHTML = (sin.length ? `<h2 class="ped-h">⏳ Sin seguimiento (${sin.length})</h2><p class="muted small ped-p">¿Aún no se han enviado, o falta pegar el enlace? Si no se han enviado, mira que lleguen a tiempo.</p>${sin.map(g => giftRow(g)).join('')}` : '')
+    const sin = list.filter(g => !g.track && !g.entrega?.d).sort(porFecha), con = list.filter(g => g.track).sort(porFecha);
+    const acord = list.filter(g => !g.track && g.entrega?.d).sort((a, b) => a.entrega.d.localeCompare(b.entrega.d));
+    box.innerHTML = (sin.length ? `<h2 class="ped-h">⏳ Sin seguimiento (${sin.length})</h2><p class="muted small ped-p">¿Aún no se han enviado, o falta pegar el enlace? Si no se han enviado, mira que lleguen a tiempo. Si te lo traen o lo recoges un día acordado, pulsa «＋ 📅 Entrega acordada».</p>${sin.map(g => giftRow(g)).join('')}` : '')
+      + (acord.length ? `<h2 class="ped-h">📅 Con fecha de entrega o recogida (${acord.length})</h2>${acord.map(g => giftRow(g)).join('')}` : '')
       + (con.length ? `<h2 class="ped-h">🚚 Enviados, con seguimiento (${con.length})</h2>${con.map(g => giftRow(g)).join('')}` : '');
     return;
   }
@@ -5626,6 +5633,7 @@ document.addEventListener('click', async e => {
     case 'f-person': ui.fPerson = el.dataset.v; render(); break;
     case 'f-place': ui.fPlace = el.dataset.v; if (ui.fPlace && ui.fStatus && !puedeGuardar(ui.fStatus)) ui.fStatus = ''; render(); break;
     case 'guardar': guardarVentana(db.items.get(id)); break;
+    case 'entrega': entregaForm(db.items.get(id)); break;
     case 'faltan': faltanVentana(); break;
     case 'falta-add': closeSheet(); giftForm({}, { personId: el.dataset.person || '', eventId: el.dataset.event }); break;
     case 'pedidos': ui.fStatus = 'pedido'; ui.fEvent = 'all'; ui.fPerson = ''; ui.search = ''; go('regalos'); break;
@@ -5865,7 +5873,7 @@ async function pushSetup() {
     });
     P.addListener('registrationError', e => diag('Notificaciones: error al registrar ' + JSON.stringify(e)));
     // Al tocar una notificación: abrir donde toque (los avisos llevan data.view y data.id)
-    P.addListener('pushNotificationActionPerformed', a => { const d = a?.notification?.data || {}; if (d.view) go(d.view, d.id || null); else noticeSheet(); });
+    P.addListener('pushNotificationActionPerformed', a => { const d = a?.notification?.data || {}; if (d.view === 'entrega') { const g = db.items.get(d.id); if (g && !g.deleted) giftForm(viewGift(g)); else { ui.fStatus = 'pedido'; ui.fEvent = 'all'; go('regalos'); } } else if (d.view) go(d.view, d.id || null); else noticeSheet(); });
   }
   let st = await P.checkPermissions();
   if (st.receive === 'prompt' || st.receive === 'prompt-with-rationale') st = await P.requestPermissions();
@@ -5883,7 +5891,7 @@ const pushCard = () => `<h2>🔔 Notificaciones</h2>
     : !PUSH() ? '<p class="small" style="margin:0">Para recibir notificaciones aunque la app esté cerrada, actualiza la app (⬆️ Actualizar, más abajo).</p>'
     : !db.getSession() ? '<p class="muted small" style="margin:0">Para recibir notificaciones hay que entrar con tu cuenta.</p>'
     : `<label class="check" style="margin:0"><input type="checkbox" id="pushToggle" ${pushOn() ? 'checked' : ''}> <span>Avisarme en el móvil aunque la app esté cerrada</span></label>
-      <p class="muted small" style="margin:6px 0 0">Cambios en las listas que sigues, en los regalos compartidos, en el amigo invisible y cumpleaños cercanos. Se configura en cada móvil.</p>`}</div>`;
+      <p class="muted small" style="margin:6px 0 0">Cambios en las listas que sigues, en los regalos compartidos, en el amigo invisible, cumpleaños cercanos y las entregas o recogidas acordadas (el mismo día). Se configura en cada móvil.</p>`}</div>`;
 
 // Plazo del aviso de cumpleaños (Ajustes)
 document.addEventListener('change', e => {
@@ -5893,7 +5901,7 @@ document.addEventListener('change', e => {
   toast(+e.target.value ? 'Hecho: te avisaré con ese tiempo' : 'No te avisaré de los cumpleaños', 3000);
   checkBirthdays();
 });
-setInterval(() => { if (document.visibilityState === 'visible') db.syncNow().then(migrateToEvents).then(refreshGroups).then(refreshLists).then(syncAmigoEvents).then(() => refreshAmigo()).then(() => enrichWishes()).then(checkBirthdays).then(() => mirarAlexa()); }, 60000);
+setInterval(() => { if (document.visibilityState === 'visible') db.syncNow().then(migrateToEvents).then(refreshGroups).then(refreshLists).then(syncAmigoEvents).then(() => refreshAmigo()).then(() => enrichWishes()).then(checkBirthdays).then(checkEntregas).then(() => mirarAlexa()); }, 60000);
 
 // ---------- App Android sin internet ----------
 // Con internet, se guarda una copia de la web (y del «puente» con el móvil que la app añade a la página) en el almacén
@@ -5934,6 +5942,7 @@ async function saveOfflineCopy() {
   setTimeout(checkApkUpdate, 4000);
   if (localStorage.welcomed || db.items.size || db.getSession()) checkNews(); else localStorage.newsSeen = WEB_V;
   whenUnlocked(() => setTimeout(bdayParty, 1800));
+  whenUnlocked(() => setTimeout(() => { checkEntregas(); entregaGrande(); }, 2600));
   handleCodeLink(); handleRegaloLink(); handleCfLink();
   if (NATIVE) {
     try { await CAP.Plugins.ShareIn.addListener('shareReceived', handleNativeShare); }
@@ -6906,4 +6915,81 @@ function guardFiltro(all) {
   const c = (v, l) => `<button class="chip ${ui.fPlace === v ? 'on' : ''}" data-act="f-place" data-v="${esc(v)}">${l}</button>`;
   return `<div class="chips"><span class="muted small" style="align-self:center">🧳 Dónde está:</span>${c('', 'Da igual')}${sitios.map(x => c(x, `${icoSitio(x)} ${esc(x)} (${n(x)})`)).join('')}${c('__none', `Sin guardar (${n('__none')})`)}</div>
     ${ui.fPlace === '__none' ? `<p class="muted small" style="margin:-4px 4px 8px">En casa o envueltos que aún no has guardado${ui.fEvent !== 'all' ? ' (de los eventos elegidos abajo)' : ''}.</p>` : ''}`;
+}
+
+// ---------- 📅 Entrega acordada (versión 143) ----------
+// Pedidos sin seguimiento que te traen a casa o recoges en la tienda un día concreto. En el regalo: entrega = { t:'casa'|'tienda', d:'AAAA-MM-DD', h, lugar }
+// (va con el regalo, así en un regalo a medias las demás ven que no es que no se haya enviado). Los avisos solo para quien lo pagó.
+// Notificación en el móvil el mismo día: entregas.sql + avisos-push (a las 9:00).
+const miEntrega = g => !g.groupId || g.payer === db.userId();
+const fechaCorta = iso => { const d = new Date(iso + 'T12:00'); return `${d.getDate()} ${MESES[d.getMonth()].slice(0, 3)}`; };
+const diasA = iso => Math.round((new Date(iso + 'T12:00') - new Date(todayISO() + 'T12:00')) / 864e5);
+const entregasHoy = () => gifts().filter(g => g.status === 'pedido' && !g.track && g.entrega?.d === todayISO() && miEntrega(g));
+function entregaTxt(g, largo = false) {
+  const e = g.entrega, k = diasA(e.d), cuando = k === 0 ? 'hoy' : k === 1 ? 'mañana' : k === -1 ? 'ayer' : 'el ' + fechaCorta(e.d);
+  const h = e.h ? ` (${e.h})` : '', l = e.lugar ? ` en ${e.lugar}` : '';
+  if (largo) return e.t === 'tienda' ? `🏬 <b>${cap1(cuando)} tienes que recoger «${esc(g.title)}»</b>${esc(l + h)}` : `🏠 <b>${cap1(cuando)} te traen «${esc(g.title)}»</b>${esc(h)}`;
+  return e.t === 'tienda' ? `🏬 Recoger ${cuando}${l}${h}` : `🏠 Te lo traen ${cuando}${h}`;
+}
+const cap1 = t => t.charAt(0).toUpperCase() + t.slice(1);
+function entregaPlano(g) {   // sin HTML, para la campanita
+  const e = g.entrega, k = diasA(e.d), cuando = k === 0 ? 'Hoy' : k === 1 ? 'Mañana' : 'El ' + fechaCorta(e.d);
+  return e.t === 'tienda' ? `🏬 ${cuando} tienes que recoger «${g.title}»${e.lugar ? ' en ' + e.lugar : ''}${e.h ? ' (' + e.h + ')' : ''}.` : `🏠 ${cuando} te traen «${g.title}»${e.h ? ' (' + e.h + ')' : ''}.`;
+}
+const entregaChip = g => `<button type="button" class="chip track${diasA(g.entrega.d) <= 0 ? ' entrega-ya' : ''}" data-act="entrega" data-id="${g.id}" title="Entrega acordada: toca para cambiarla o quitarla">${esc(entregaTxt(g))}</button>`;
+function entregaForm(g) {
+  if (!g) return;
+  const e = g.entrega || {};
+  openSheet({
+    title: '📅 Entrega acordada',
+    body: `<p class="muted small" style="margin-top:0">${esc(g.title)} · para pedidos sin seguimiento que te traen o recoges un día concreto</p>
+      <div class="field"><div class="seg">
+        <label><input type="radio" name="t" value="casa" ${e.t !== 'tienda' ? 'checked' : ''}><span>🏠<br>Me lo traen a casa</span></label>
+        <label><input type="radio" name="t" value="tienda" ${e.t === 'tienda' ? 'checked' : ''}><span>🏬<br>Lo recojo en la tienda</span></label></div></div>
+      <label class="field" id="entLugar" ${e.t === 'tienda' ? '' : 'hidden'}><span>¿Dónde?</span><input name="lugar" value="${esc(e.lugar || g.shop || '')}" placeholder="Por ejemplo, IKEA Alcorcón" maxlength="60"></label>
+      <label class="field"><span>¿Qué día?</span><input type="date" name="d" value="${esc(e.d || '')}" required></label>
+      <label class="field"><span>Hora o franja (opcional)</span><input name="h" value="${esc(e.h || '')}" placeholder="Por ejemplo, de 9 a 14" maxlength="30"></label>
+      ${e.d ? `<button type="button" class="btn danger" id="entQuitar" style="width:100%">Quitar la entrega acordada</button>` : ''}`,
+    onOpen: form => {
+      form.querySelectorAll('[name="t"]').forEach(r => r.addEventListener('change', () => { form.querySelector('#entLugar').hidden = form.querySelector('[name="t"]:checked').value !== 'tienda'; }));
+      form.querySelector('#entQuitar')?.addEventListener('click', async () => { const x = { ...db.items.get(g.id) }; delete x.entrega; await db.save(x); closeSheet(); toast('Entrega quitada'); });
+    },
+    onSave: async fd => {
+      const d = String(fd.get('d') || ''); if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) throw new Error('Pon el día.');
+      const t = fd.get('t') === 'tienda' ? 'tienda' : 'casa';
+      const ent = { t, d, h: String(fd.get('h') || '').trim(), ...(t === 'tienda' ? { lugar: String(fd.get('lugar') || '').trim() } : {}) };
+      await db.save({ ...db.items.get(g.id), entrega: ent });
+      toast(t === 'tienda' ? '🏬 Apuntado: te avisaré el día antes y ese día' : '🏠 Apuntado: te avisaré el día antes y ese día', 3500);
+      checkEntregas();
+    },
+  });
+}
+// Campanita: el día antes y el mismo día
+async function checkEntregas() {
+  let added = 0;
+  for (const g of gifts().filter(g => g.status === 'pedido' && !g.track && g.entrega?.d && miEntrega(g))) {
+    const k = diasA(g.entrega.d); if (k !== 0 && k !== 1) continue;
+    if (await addNotice(`entrega:${g.id}:${g.entrega.d}:${k}`, { src: 'entrega', giftId: g.id, text: entregaPlano(g) })) added++;
+  }
+  if (added) renderBell();
+}
+// Al abrir la app, el mismo día: aviso grande (una vez al día por regalo y aparato)
+function entregaGrande(tries = 0) {
+  const today = todayISO(), [day, ids = ''] = (localStorage.entregaGrande || '').split(':');
+  const seen = day === today ? ids.split(',') : [];
+  const hoy = entregasHoy().filter(g => !seen.includes(g.id));
+  if (!hoy.length) return;
+  if ((sheet.open || document.querySelector('dialog[open]')) && tries < 40) return setTimeout(() => entregaGrande(tries + 1), 1500);
+  localStorage.entregaGrande = today + ':' + [...seen, ...hoy.map(g => g.id)].join(',');
+  const dlg = document.createElement('dialog');
+  dlg.className = 'mini-dialog entrega-dlg';
+  dlg.innerHTML = `<div style="font-size:3rem;text-align:center">${hoy.some(g => g.entrega.t === 'tienda') ? '🏬' : '🏠'}</div>
+    <h2 style="text-align:center;margin:4px 0 12px">¡Hoy!</h2>
+    ${hoy.map(g => `<div class="card clickable" data-g="${g.id}" style="display:flex;gap:10px;align-items:center">${g.photo ? `<img class="thumb" src="${g.photo}" alt="">` : '<div class="thumb">🎁</div>'}<div>${entregaTxt(g, true)}</div></div>`).join('')}
+    <div class="btn-row" style="justify-content:center"><button type="button" class="btn" data-x>Entendido</button></div>`;
+  document.body.append(dlg);
+  dlg.showModal();
+  dlg.querySelector('[data-x]').onclick = () => dlg.close();
+  dlg.querySelectorAll('[data-g]').forEach(c => c.addEventListener('click', () => { dlg.close(); const g = db.items.get(c.dataset.g); if (g) giftForm(viewGift(g)); }));
+  dlg.addEventListener('close', () => dlg.remove());
 }

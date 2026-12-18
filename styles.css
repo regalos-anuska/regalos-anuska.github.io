@@ -305,6 +305,8 @@ dialog.bday-party::backdrop { background: rgba(20, 35, 28, .55); }
 /* 📦 Pedidos que espero (versión 122) */
 .ped-line { display: flex; align-items: center; gap: 6px; width: 100%; text-align: left; background: #fff; border: 1px solid var(--line); border-radius: 14px; padding: 11px 14px; margin: 0 0 12px; font: inherit; font-size: 1rem; color: inherit; cursor: pointer; }
 .ped-line .ped-go { margin-left: auto; font-size: 1.3rem; opacity: .5; }
+.ped-line.entrega-hoy { background: #fff4d6; border-color: #f2b01e; }
+.chip.entrega-ya { background: #fff4d6; border-color: #f2b01e; color: #7a5200; }
 .ped-h { margin: 16px 0 4px; } .ped-p { margin: 0 0 8px; }
 .chip.ped-tarde { background: #fff1e0; border-color: #f0a04b; color: #9a4a00; font-weight: 600; }
 
