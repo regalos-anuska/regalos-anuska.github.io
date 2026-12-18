@@ -897,7 +897,7 @@ function viewPersona(p) {
   </div>
 
   ${filterBar}
-  ${futuros.length || pasados.length || sinUsar.length ? futuros.map(grp).join('') + histPersona(pasados, sinUsar, grp, !!fv)
+  ${futuros.length || pasados.length || sinUsar.length || hgifts().some(h => h.personId === p.id) ? futuros.map(grp).join('') + histPersona(pasados, sinUsar, grp, !!fv) + histPersonaBoton(p.id)
     : fv ? '' : `<div class="empty">Todavía no hay regalos para ${esc(p.name)}.<br>Pulsa <b style="display:inline;font-size:1rem">+</b> para añadir uno.</div>`}
 
   ${wishSection(p)}
@@ -1404,8 +1404,9 @@ function newPasswordForm(fromEmail) {
 
 // 🎁 Novedades: se enseñan una vez al abrir cuando hay algo nuevo desde la última vez (localStorage.newsSeen).
 // Al cambiar la app con algo que se note, añadir una entrada arriba con el número de versión nuevo.
-const WEB_V = 145;
+const WEB_V = 146;
 const NEWS = [
+  [146, ['📜 Nuevo: el Historial de regalos, con su botón en la barra de abajo. Busca lo que ya has regalado (por ejemplo, «masajeador») y filtra por persona, año, evento, cómo acabó o quién lo regaló.', '🎄 Al día siguiente de cada evento te pregunta qué pasó con tus regalos: entregado, aún no, lo guardo para otra ocasión, es para otra persona o lo devolví. En la ficha de cada persona, lo de eventos pasados queda plegado por años, y aparte las 💡 ideas que no usaste.', '⚠️ Si apuntas algo parecido a lo que ya le regalaste a esa persona, te avisa.', '✍️ Puedes apuntar regalos de años anteriores, y 📄 enviar el historial en PDF por WhatsApp. Si quien lo recibe usa Mi Regalario, puede 📥 meterlo en su propio historial: le pregunta quién es quién y se acuerda para la próxima vez.']],
   [143, ['📅 Pedidos sin seguimiento con «Entrega acordada»: si te lo traen a casa o lo recoges en la tienda un día concreto, ponle la fecha (y la hora o el sitio). Sale aparte en «📦 Pedidos que espero», te avisa en la campanita el día antes y ese mismo día, y al abrir la app te sale un aviso grande. Con las notificaciones activadas, también te suena en el móvil ese día.']],
   [142, ['🧳 En «¿Dónde lo has guardado?», ✏️ Mis sitios: cambia el icono de cada sitio o bórralo. Tus sitios se ven igual en el móvil y en el PC.', '💻 En el ordenador, las filas de botones que no caben bajan a otra línea en vez de cortarse.']],
   [141, ['🧳 «Guardado en…»: «Maleta» y «Bolsa» salen siempre, y cada sitio lleva su icono según el nombre (🧳 maleta, 🛍️ bolsa, 📦 caja, 🚗 coche, 🚪 armario; los demás 📍).']],
@@ -4694,6 +4695,7 @@ ${shopField(g)}
       const linksVal = fd.getAll('link').map(s => s.trim()).filter(Boolean);
       // ¿Ya tiene esa persona un regalo igual o muy parecido?
       const dup = personId && findDuplicate({ id: g.id, personId, title, links: linksVal });
+      if (!dup && personId && personId !== '__new' && (!g.id || normText(g.title) !== normText(title))) { const ya = yaRegalado(personId, title, g.id); if (ya && !confirm(`⚠️ ${ya.quien === 'tú' ? 'Ya se lo regalaste' : 'Ya se lo regaló ' + ya.quien}: «${ya.t}»${ya.cuando ? ' (' + ya.cuando + ')' : ''}.\n\n¿Guardarlo igualmente?`)) return false; }
       if (dup && !confirm(`${person(personId)?.name || 'Esta persona'} ya tiene «${dup.title}»${eventOf(dup.eventId) ? ` (${eventOf(dup.eventId).name})` : ''}.\n\n¿Guardar igualmente?`)) return false;
       const status = fd.get('status') || 'idea';
       let pr = parsePrice(priceInput(fd));
@@ -5647,6 +5649,11 @@ document.addEventListener('click', async e => {
     case 'entrega': entregaForm(db.items.get(id)); break;
     case 'faltan': faltanVentana(); break;
     case 'h-f': ui[el.dataset.k] = el.dataset.v; render(); break;
+    case 'h-manual': histManualForm(); break;
+    case 'h-edit': histVer(db.items.get(id)); break;
+    case 'h-pdf': histPdfVentana(); break;
+    case 'h-import': histImportarBoton(); break;
+    case 'h-persona': ui.hQ = ui.hFin = ui.hYear = ui.hTipo = ui.hWho = ''; ui.hPerson = id; go('historial'); break;
     case 'h-clear': ui.hQ = ui.hFin = ui.hPerson = ui.hYear = ui.hTipo = ui.hWho = ''; render(); break;
     case 'confirmar': { const e = eventOf(el.dataset.id); if (e) confirmarEvento(e); } break;
     case 'falta-add': closeSheet(); giftForm({}, { personId: el.dataset.person || '', eventId: el.dataset.event }); break;
@@ -6632,6 +6639,7 @@ async function repartirPedido(arts, info = {}) {
 }
 
 async function importarPedido(file) {
+  const hist = await datosHistPdf(file); if (hist) return importarHistorial(hist);
   toast('Leyendo el pedido…', 2500);
   let arts, tienda = 'Shein', numPed = '', fecha = '';
   try {
@@ -7086,13 +7094,13 @@ function histPersona(pasados, sinUsar, grp, abierto) {
 // Entran: regalos de eventos pasados, los que no se dieron en un evento (eraPara: van con aquel evento y con la persona de entonces)
 // y los entregados sin evento. Cómo acabó (`histFin`): dado / pend (sin entregar) / guardo (guardado o para otra persona) / nodado / idea.
 // Filtros en ui.h*: persona, año, tipo de evento (cumpleaños juntos; los demás por nombre sin el año), cómo acabó y quién lo regalaba.
-const histEv = g => g.eraPara ? { id: g.eraPara.e, name: g.eraPara.n, icon: g.eraPara.i, date: g.eraPara.d } : eventOf(g.eventId);
-const histFecha = g => histEv(g)?.date || g.dadoEl || '';
-const histPids = g => g.eraPara?.p ? [g.eraPara.p] : forPids(g);
-const histFin = g => g.final === 'nodado' ? 'nodado' : g.eraPara ? 'guardo' : isIdea(g) ? 'idea' : g.status === 'entregado' ? 'dado' : 'pend';
+const histEv = g => g._h ? { id: 'h:' + (g.ev || '') + (g.d || ''), name: g.ev || 'Sin ocasión', icon: g.icon || '🎁', date: g.d || '' } : g.eraPara ? { id: g.eraPara.e, name: g.eraPara.n, icon: g.eraPara.i, date: g.eraPara.d } : eventOf(g.eventId);
+const histFecha = g => g._h ? g.d || '' : histEv(g)?.date || g.dadoEl || '';
+const histPids = g => g._h ? [g.personId] : g.eraPara?.p ? [g.eraPara.p] : forPids(g);
+const histFin = g => g._h ? g.fin || 'dado' : g.final === 'nodado' ? 'nodado' : g.eraPara ? 'guardo' : isIdea(g) ? 'idea' : g.status === 'entregado' ? 'dado' : 'pend';
 const histTipo = ev => !ev ? 'Sin evento' : ev.icon === '🎂' || /^cumple/i.test(ev.name) ? '🎂 Cumpleaños' : `${ev.icon || '📅'} ${ev.name.replace(/\s*\d{4}\s*$/, '')}`;
-const histQuien = g => g.groupId ? 'medias' : isMine(g) ? 'yo' : 'encargo';
-const histTodos = () => gifts().filter(g => g.eraPara || isPast(eventOf(g.eventId)) || (g.status === 'entregado' && !eventOf(g.eventId)));
+const histQuien = g => g._h ? (g.de ? 'otros' : g.quien ? 'encargo' : 'yo') : g.groupId ? 'medias' : isMine(g) ? 'yo' : 'encargo';
+const histTodos = () => gifts().filter(g => g.eraPara || isPast(eventOf(g.eventId)) || (g.status === 'entregado' && !eventOf(g.eventId))).concat(hgifts().map(h => ({ ...h, _h: true })));
 const HIST_FIN = [['', 'Todos'], ['dado', '✅ Entregados'], ['pend', '⏳ Sin entregar'], ['guardo', '↪ Guardados o para otra'], ['nodado', '🗑 No se dieron'], ['idea', '💡 Ideas sin usar']];
 function histFiltrar(sinFin = false) {
   const q = normText(ui.hQ || '');
@@ -7103,13 +7111,13 @@ function histFiltrar(sinFin = false) {
     if (ui.hYear && histFecha(g).slice(0, 4) !== ui.hYear) return false;
     if (ui.hTipo && histTipo(histEv(g)) !== ui.hTipo) return false;
     if (ui.hWho && histQuien(g) !== ui.hWho) return false;
-    if (q && !normText([g.title, g.shop, g.notes, ...histPids(g).map(pid => person(pid)?.name)].filter(Boolean).join(' ')).includes(q)) return false;
+    if (q && !normText([g.title, g.shop, g.notes, g.quien, ...histPids(g).map(pid => person(pid)?.name)].filter(Boolean).join(' ')).includes(q)) return false;
     return true;
   });
 }
 function viewHistorial() {
   const todos = histTodos();
-  if (!todos.length) return `<div class="empty"><b>📜</b>Aún no hay nada en el historial.<br>
+  if (!todos.length) return histBotones() + `<div class="empty"><b>📜</b>Aún no hay nada en el historial.<br>
     <span class="small">Cuando pase un evento, aquí verás lo que regalaste a cada persona, lo que no llegaste a dar y las ideas que no usaste.</span></div>`;
   const years = [...new Set(todos.map(g => histFecha(g).slice(0, 4)).filter(Boolean))].sort().reverse();
   const tipos = [...new Set(todos.map(g => histTipo(histEv(g))))].sort((a, b) => a.localeCompare(b, 'es'));
@@ -7117,24 +7125,24 @@ function viewHistorial() {
   const chip = (k, v, l) => `<button class="chip ${(ui[k] || '') === v ? 'on' : ''}" data-act="h-f" data-k="${k}" data-v="${esc(v)}">${l}</button>`;
   const sel = (k, l, opts) => `<select data-hsel="${k}" style="width:100%;min-width:0;padding:6px 8px">${[['', l], ...opts].map(([v, t]) => `<option value="${esc(v)}" ${(ui[k] || '') === v ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select>`;
   const hay = ui.hQ || ui.hFin || ui.hPerson || ui.hYear || ui.hTipo || ui.hWho;
-  return `<input id="hSearch" type="search" placeholder="🔍 Buscar: masajeador, libro, una tienda…" value="${esc(ui.hQ || '')}" autocomplete="off" style="width:100%;padding:10px 12px;border:1px solid var(--line);border-radius:12px;font-size:1rem;background:#fff;margin-bottom:10px">
+  return histBotones() + `<input id="hSearch" type="search" placeholder="🔍 Buscar: masajeador, libro, una tienda…" value="${esc(ui.hQ || '')}" autocomplete="off" style="width:100%;padding:10px 12px;border:1px solid var(--line);border-radius:12px;font-size:1rem;background:#fff;margin-bottom:10px">
     <div class="chips wrap">${HIST_FIN.map(([v, l]) => chip('hFin', v, l)).join('')}</div>
     <div class="hist-sels">
       ${sel('hPerson', '👪 Personas', pids.map(pid => [pid, person(pid).name]))}
       ${years.length > 1 ? sel('hYear', '📆 Años', years.map(y => [y, y])) : ''}
       ${tipos.length > 1 ? sel('hTipo', '📅 Eventos', tipos.map(t => [t, t])) : ''}
-      ${sel('hWho', '🎁 Quién lo regaló', [['yo', 'Lo regalaba yo'], ['encargo', '🧑‍🎄 Encargos'], ['medias', '🤝 A medias']])}
+      ${sel('hWho', '🎁 Quién lo regaló', [['yo', 'Lo regalaba yo'], ['encargo', '🧑‍🎄 Encargos u otra persona'], ['medias', '🤝 A medias'], ['otros', '📥 Del historial de otros']])}
     </div>
     ${hay ? `<div style="margin:2px 4px 8px"><button class="link small" data-act="h-clear">✕ Quitar los filtros</button></div>` : ''}
     <div id="histList"></div>`;
 }
 function renderHistList() {
   const box = $('#histList'); if (!box) return;
-  const gs = histFiltrar(), gasto = sum(gs.filter(g => isMine(g) && bought(g) && histFin(g) !== 'nodado').map(myCost));
+  const gs = histFiltrar(), gasto = sum(gs.filter(g => !g._h && isMine(g) && bought(g) && histFin(g) !== 'nodado').map(myCost));
   if (!gs.length) { box.innerHTML = `<div class="card muted small">No hay nada con estos filtros.</div>`; return; }
   const porEv = new Map();
   for (const g of gs.sort((a, b) => histFecha(b).localeCompare(histFecha(a)))) {
-    const e = histEv(g), k = e?.id || '_';
+    const e = histEv(g), k = e ? normText(e.name) + '|' + (e.date || '') : '_';
     if (!porEv.has(k)) porEv.set(k, { e, l: [] });
     porEv.get(k).l.push(g);
   }
@@ -7142,8 +7150,8 @@ function renderHistList() {
   for (const { e, l } of porEv.values()) {
     const y = (e?.date || histFecha(l[0])).slice(0, 4) || 'Sin fecha';
     if (y !== year) { h += `<h2 class="hist-year">${y}</h2>`; year = y; }
-    h += `<h3 class="falta-h">${e ? `${e.icon || '📅'} ${esc(e.name)}` : '❔ Sin evento'} <span class="muted small">${e?.date ? fmtDate(e.date) : ''}</span></h3>`
-      + l.map(g => giftRow(g, true, false)).join('');
+    h += `<h3 class="falta-h">${e ? `${e.icon || '📅'} ${esc(e.name)}` : '❔ Sin evento'} <span class="muted small">${e?.date?.length === 10 ? fmtDate(e.date) : ''}</span></h3>`
+      + l.map(g => g._h ? hRow(g) : giftRow(g, true, false)).join('');
   }
   box.innerHTML = h;
 }
@@ -7152,4 +7160,233 @@ function bindHistorial() {
   const s = $('#hSearch');
   s?.addEventListener('input', () => { ui.hQ = s.value; renderHistList(); });
   document.querySelectorAll('[data-hsel]').forEach(x => x.addEventListener('change', () => { ui[x.dataset.hsel] = x.value; render(); }));
+}
+
+// ---------- 📜 Historial: lo que faltaba (3.ª tanda, 18 dic 2026) ----------
+// hgift = regalo del historial que no está entre mis regalos, sin groupId (solo mío):
+//   ✍️ apuntado a mano «de otros años» (manual) o 📥 importado del PDF que me pasa otra persona (de = quién me lo pasó).
+//   {kind:'hgift', personId, title, ev, icon, d ('AAAA-MM-DD' o 'AAAA'), fin, shop, quien (quién lo regaló; vacío = yo), de, manual}
+// hmap = quién es quién en los historiales de cada persona {kind:'hmap', de, m: {su id de persona: mi id | '__never'}}.
+//   «No me interesa» solo se recuerda si se marca «No volver a preguntar por ella».
+// PDF: los datos van escondidos en las propiedades del PDF (Subject = 'MRHIST1:' + base64 del JSON).
+const hgifts = () => db.list('hgift').filter(h => !h.deleted);
+const HFIN_CHIP = { dado: '✅ Entregado', pend: '⏳ Sin entregar', guardo: '↪ No se dio en ese evento', nodado: '🗑 No se dio', idea: '💡 Idea sin usar' };
+const hRow = h => `<div class="card row clickable" data-act="h-edit" data-id="${h.id}">
+  <div class="thumb">${h.manual ? '✍️' : '📥'}</div>
+  <div class="grow"><div class="title">${esc(h.title)}</div>
+    <div class="muted small">${esc(person(h.personId)?.name || '¿?')}${h.shop ? ' · ' + esc(h.shop) : ''}</div>
+    <div class="chips wrap" style="padding:5px 0 0"><span class="chip">${HFIN_CHIP[h.fin || 'dado'] || ''}</span>${h.quien ? `<span class="chip giver">🎁 Se lo regaló ${esc(h.quien)}</span>` : ''}${h.de ? `<span class="chip" title="Viene del historial que te pasó">📥 De ${esc(h.de)}</span>` : ''}</div></div></div>`;
+const histBotones = () => `<div class="btn-row" style="margin:0 0 10px;flex-wrap:wrap">
+  <button class="btn secondary small" data-act="h-manual">✍️ Regalo de otros años</button>
+  <button class="btn secondary small" data-act="h-pdf">📄 Enviar en PDF</button>
+  <button class="btn secondary small" data-act="h-import">📥 Importar un historial</button></div>`;
+function histPersonaBoton(pid) {
+  const n = hgifts().filter(h => h.personId === pid).length;
+  if (!n && !histTodos().some(g => histPids(g).includes(pid))) return '';
+  return `<div class="btn-row"><button class="btn secondary small" data-act="h-persona" data-id="${pid}">📜 Ver su historial completo${n ? ` (con ${n} de otros años o de otras personas)` : ''}</button></div>`;
+}
+
+// ⚠️ «¿Ya se lo regalaste?»: algo parecido ya entregado a esa persona (mis regalos o el historial)
+function yaRegalado(pid, title, exceptId) {
+  const c = [
+    ...gifts().filter(g => g.id !== exceptId && g.status === 'entregado' && isFor(g, pid)).map(g => {
+      const e = eventOf(g.eventId);
+      return { t: g.title, cuando: e ? e.name + (e.date && !/\d{4}$/.test(e.name) ? ' ' + e.date.slice(0, 4) : '') : '', quien: g.groupId || isMine(g) ? 'tú' : giverName(g) };
+    }),
+    ...hgifts().filter(h => h.personId === pid && (h.fin || 'dado') === 'dado').map(h => ({ t: h.title, cuando: h.ev || (h.d || '').slice(0, 4), quien: h.quien || 'tú' })),
+  ];
+  return c.map(x => ({ ...x, s: pedParecido(title, x.t) })).filter(x => x.s >= .5).sort((a, b) => b.s - a.s)[0] || null;
+}
+
+// ✍️ Regalo de otros años (antes de usar la app)
+const OCASIONES = [['Navidad', '🎄', '12-25'], ['Nochebuena', '🎄', '12-24'], ['Reyes', '👑', '01-06'], ['Cumpleaños', '🎂', ''], ['Amigo invisible', '🎅', '12-20'], ['Santo', '😇', ''], ['Aniversario', '💞', ''], ['Día de la Madre', '💐', '05-01'], ['Día del Padre', '👔', '03-19']];
+function histManualForm(h = {}) {
+  if (!people().length) return toast('Primero añade a la persona en «Personas».', 3500);
+  const ocas = (h.ev || '').replace(/\s*\d{4}$/, ''), anio = (h.d || '').slice(0, 4) || String(new Date().getFullYear() - 1);
+  openSheet({
+    title: h.id ? '✍️ Regalo de otros años' : '✍️ Apuntar un regalo de otros años',
+    body: `<p class="muted small" style="margin-top:0">Para que el historial también tenga lo que regalaste antes de usar la app.</p>
+      <label class="field"><span>¿Para quién?</span><select name="pid">${people().map(p => `<option value="${p.id}" ${p.id === (h.personId || ui.hPerson) ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select></label>
+      <label class="field"><span>¿Qué le regalaron?</span><input name="t" value="${esc(h.title || '')}" placeholder="Por ejemplo, masajeador de cuello" maxlength="120"></label>
+      <div style="display:grid;grid-template-columns:1fr 2fr;gap:8px">
+        <label class="field"><span>Año</span><input name="y" type="number" min="1950" max="2100" value="${esc(anio)}" inputmode="numeric"></label>
+        <label class="field"><span>¿En qué ocasión?</span><input name="o" list="ocasList" value="${esc(ocas)}" placeholder="Navidad, cumpleaños…" maxlength="40"><datalist id="ocasList">${OCASIONES.map(o => `<option value="${o[0]}">`).join('')}</datalist></label></div>
+      <label class="field"><span>¿Quién se lo regaló? (vacío = tú)</span><input name="q" value="${esc(h.quien || '')}" placeholder="Por ejemplo, mi hermana Patri" maxlength="60"></label>
+      ${h.id ? '<button type="button" class="btn danger" id="hBorrar" style="width:100%">🗑 Quitar del historial</button>' : ''}`,
+    onOpen: f => f.querySelector('#hBorrar')?.addEventListener('click', async () => { if (!confirm(`¿Quitar «${h.title}» del historial?`)) return; await db.remove(h.id); closeSheet(); toast('Quitado'); }),
+    onSave: async fd => {
+      const t = String(fd.get('t') || '').trim(), y = String(fd.get('y') || '').trim(), o = String(fd.get('o') || '').trim(), pid = fd.get('pid');
+      if (!t) throw new Error('Escribe qué le regalaron.');
+      if (!/^\d{4}$/.test(y)) throw new Error('Pon el año (por ejemplo, 2023).');
+      const oc = OCASIONES.find(x => normText(x[0]) === normText(o)) || (/cumple/i.test(o) ? OCASIONES[3] : null), p = person(pid);
+      const md = oc?.[0] === 'Cumpleaños' && p?.bday?.m ? `${String(p.bday.m).padStart(2, '0')}-${String(p.bday.d).padStart(2, '0')}` : oc?.[2] || '';
+      await db.save({ ...h, kind: 'hgift', manual: true, personId: pid, title: t, ev: o ? `${oc?.[0] === 'Cumpleaños' || !oc ? o.charAt(0).toUpperCase() + o.slice(1) : oc[0]} ${y}` : y, icon: oc?.[1] || '🎁', d: md ? `${y}-${md}` : y, fin: 'dado', quien: String(fd.get('q') || '').trim() });
+      toast('✍️ Apuntado en el historial');
+    },
+  });
+}
+function histVer(h) {
+  if (!h || h.deleted) return;
+  if (h.manual) return histManualForm(h);
+  openSheet({
+    title: '📥 ' + h.title, cancelLabel: 'Cerrar',
+    body: `<div class="card small"><div>Para <b>${esc(person(h.personId)?.name || '¿?')}</b>${h.ev ? ` · ${esc(h.icon || '')} ${esc(h.ev)}` : ''}${(h.d || '').length === 10 ? ` · ${fmtDate(h.d)}` : ''}</div>
+      <div>${HFIN_CHIP[h.fin || 'dado']}${h.quien ? ` · se lo regaló ${esc(h.quien)}` : ''}${h.shop ? ` · ${esc(h.shop)}` : ''}</div>
+      <div class="muted">Viene del historial que te pasó ${esc(h.de || '¿?')}.</div></div>
+      <button type="button" class="btn danger" id="hBorrar" style="width:100%">🗑 Quitar de mi historial</button>`,
+    onOpen: f => f.querySelector('#hBorrar').onclick = async () => { await db.remove(h.id); closeSheet(); toast('Quitado'); },
+  });
+}
+
+// 📄 Historial en PDF (con lo que se ve en la pantalla, según los filtros) para mandarlo por WhatsApp
+const miNombre = () => (localStorage.myName || listInfo.mine?.owner_name || '').trim();
+function histPdfVentana() {
+  const base = ui.hFin ? histFiltrar() : histFiltrar(true);
+  if (!base.filter(g => !(g._h && g.de)).length) return toast('No hay nada que enviar con estos filtros.', 3000);
+  const hay = f => base.some(g => histFin(g) === f);
+  openSheet({
+    title: '📄 Historial en PDF', saveLabel: 'Preparar',
+    body: `<p class="muted small" style="margin-top:0">Sale lo que tienes en la pantalla con los filtros puestos${ui.hPerson ? ` (solo ${esc(person(ui.hPerson)?.name || '')})` : ''}. Lo que te pasaron otras personas no se incluye.</p>
+      <label class="field"><span>Tu nombre (para que sepan de quién es)</span><input name="yo" value="${esc(miNombre())}" maxlength="40" placeholder="Por ejemplo, Anuska"></label>
+      <label class="check"><input type="checkbox" name="pr"> 💶 Con los precios</label>
+      ${!ui.hFin && hay('idea') ? '<label class="check"><input type="checkbox" name="id"> 💡 Con las ideas sin usar</label>' : ''}
+      ${!ui.hFin && (hay('nodado') || hay('guardo')) ? '<label class="check"><input type="checkbox" name="nd"> 🗑 Con los que no se llegaron a dar</label>' : ''}
+      <p class="muted small">Si quien lo recibe usa Mi Regalario, puede meterlo en su historial: en el móvil, compartiendo el PDF con la app; en el PC, con «📥 Importar un historial».</p>`,
+    onSave: async fd => {
+      const yo = String(fd.get('yo') || '').trim(); if (!yo) throw new Error('Escribe tu nombre.');
+      if (!localStorage.myName) localStorage.myName = yo;
+      const gs = base.filter(g => !(g._h && g.de)).filter(g => ui.hFin || ['dado', 'pend'].includes(histFin(g)) || (fd.get('id') && histFin(g) === 'idea') || (fd.get('nd') && ['nodado', 'guardo'].includes(histFin(g))));
+      if (!gs.length) throw new Error('Con esas casillas no queda nada que enviar.');
+      setTimeout(() => histPdfEnviar(gs, yo, !!fd.get('pr')), 50);
+    },
+  });
+}
+const b64Utf8 = s => { const b = new TextEncoder().encode(s); let r = ''; for (let i = 0; i < b.length; i += 8192) r += String.fromCharCode(...b.subarray(i, i + 8192)); return btoa(r); };
+async function histPdf(gs, yo, precios) {
+  const JsPDF = await cargarJspdf(), d = new JsPDF({ unit: 'mm', format: 'a4', compress: true });
+  const M = 14, FOTO = 18, FILA = 23, PT = .3528, para = ui.hPerson && person(ui.hPerson)?.name;
+  const titulo = pdfTxt(`Historial de regalos${para ? ' de ' + para : ''}`), fecha = new Date().toLocaleDateString('es-ES', { day: 'numeric', month: 'long', year: 'numeric' });
+  const letra = (pt, color, negrita) => { d.setFont('helvetica', negrita ? 'bold' : 'normal'); d.setFontSize(pt); d.setTextColor(color); };
+  const corta = (t, ancho) => { t = pdfTxt(t); if (d.getTextWidth(t) <= ancho) return t; while (t && d.getTextWidth(t + '…') > ancho) t = t.slice(0, -1); return t.trimEnd() + '…'; };
+  const FIN = { dado: 'Entregado', pend: 'Sin entregar', guardo: 'No se dio en ese evento', nodado: 'No se dio', idea: 'Idea sin usar' };
+  const orden = [...gs].sort((a, b) => histFecha(b).localeCompare(histFecha(a)));
+  let y = 0, pag = 0, anio = null;
+  const pie = () => { letra(8.5, '#888888'); d.text('Hecho con Mi Regalario', M, 290); d.text(String(pag), 196, 290, { align: 'right' }); };
+  const nueva = () => { if (pag) d.addPage(); pag++; y = 18; if (pag === 1) { letra(20, '#7a1f2e', true); d.text(titulo, M, y); y += 7; letra(10, '#555555'); d.text(pdfTxt(`De ${yo} · a fecha de ${fecha} · ${gs.length} regalo${gs.length === 1 ? '' : 's'}`), M, y); y += 8; } pie(); };
+  nueva();
+  for (const g of orden) {
+    const an = histFecha(g).slice(0, 4) || 'Sin fecha';
+    if (an !== anio) { if (y + 10 + FILA > 284) nueva(); letra(14, '#1f4d3a', true); d.text(an, M, y + 5); y += 9; anio = an; }
+    if (y + FILA > 284) nueva();
+    d.setDrawColor('#e4dfd6'); d.setLineWidth(.3); d.roundedRect(M, y, 182, FILA - 3, 2, 2, 'S');
+    const f = !g._h && g.photo && await pdfFoto(g.photo, 200);
+    if (f) { const e = Math.min(FOTO / f.w, FOTO / f.h); d.addImage(f.data, 'JPEG', M + 1 + (FOTO - f.w * e) / 2, y + 1 + (FOTO - f.h * e) / 2, f.w * e, f.h * e); }
+    else { d.setFillColor('#f6f3ee'); d.roundedRect(M + 1, y + 1, FOTO, FOTO, 1.5, 1.5, 'F'); }
+    const tx = M + FOTO + 5, tw = 182 - FOTO - 8, ev = histEv(g);
+    letra(11, '#222222', true); d.text(corta(g.title || 'Sin nombre', tw), tx, y + 5.5);
+    const quien = g._h ? g.quien : g.groupId ? 'a medias' : isMine(g) ? '' : giverName(g);
+    letra(9, '#444444'); d.text(corta([histPids(g).map(pid => person(pid)?.name).filter(Boolean).join(', '), ev ? ev.name : '', (ev?.date || '').length === 10 ? fmtDate(ev.date) : ''].filter(Boolean).join(' · '), tw), tx, y + 10.5);
+    letra(9, histFin(g) === 'dado' ? '#2e7d32' : '#8a6d00'); d.text(corta([FIN[histFin(g)], quien ? `lo regaló ${quien}` : '', g.shop, precios && !g._h && hasPrice(g) ? priceTxt(g) : ''].filter(Boolean).join(' · '), tw), tx, y + 15.5);
+    y += FILA;
+  }
+  const datos = { v: 1, de: yo, g: orden.map(g => ({ i: g.id, t: g.title || '', p: person(histPids(g)[0])?.name || '', pi: histPids(g)[0] || '', e: histEv(g)?.name || '', c: histEv(g)?.icon || '', d: histFecha(g), f: histFin(g), s: g.shop || '',
+    q: g._h ? g.quien || '' : g.groupId ? `${yo} y otras personas (a medias)` : isMine(g) ? '' : giverName(g) })) };
+  d.setProperties({ title: titulo, creator: 'Mi Regalario', subject: 'MRHIST1:' + b64Utf8(JSON.stringify(datos)) });
+  return { blob: d.output('blob'), pags: pag, titulo };
+}
+async function histPdfEnviar(gs, yo, precios) {
+  if (NATIVE) { const info = await nativeCall('ShareIn', 'appInfo').catch(() => null); if ((info?.versionCode || 0) < APK_PDF) return alert('Para enviar el PDF, primero actualiza la app: Ajustes → «Guía y app» → Actualizar.'); }
+  toast('Preparando el PDF…', 15000);
+  let r; try { r = await histPdf(gs, yo, precios); } catch (e) { diag('PDF historial: ' + (e?.message || e)); return toast(/conexión/.test(e?.message || '') ? e.message : 'No se ha podido preparar el PDF', 4500); }
+  toast('PDF listo', 800);
+  const nombre = r.titulo.replace(/[\\/:*?"<>|\x00-\x1f]/g, '').slice(0, 80) + '.pdf';
+  const file = new File([r.blob], nombre, { type: 'application/pdf' }), url = URL.createObjectURL(r.blob);
+  const puede = NATIVE || !!navigator.canShare?.({ files: [file] });
+  openSheet({
+    title: '📄 Historial en PDF', cancelLabel: 'Cerrar',
+    body: `<div class="card"><b>${esc(nombre)}</b><div class="muted small">${gs.length} regalo${gs.length === 1 ? '' : 's'} · ${r.pags} página${r.pags === 1 ? '' : 's'}</div>
+      <div class="btn-row">${puede ? '<button type="button" class="btn" id="pdfSend">📤 Enviar</button>' : ''}${NATIVE ? '' : `<a class="btn${puede ? ' secondary' : ''}" href="${url}" download="${esc(nombre)}">⬇️ Descargar</a><a class="btn secondary" href="${url}" target="_blank">🖨 Abrir o imprimir</a>`}</div></div>
+      <p class="muted small">Es el historial tal y como está hoy. Mejor no se lo mandes a quien sale en él: vería sus regalos.</p>`,
+    onOpen: f => {
+      const b = f.querySelector('#pdfSend'); if (!b) return;
+      b.onclick = async () => {
+        if (!NATIVE) return navigator.share({ files: [file] }).catch(() => { });
+        try {
+          const data = await new Promise(ok => { const fr = new FileReader(); fr.onload = () => ok(String(fr.result).split(',')[1]); fr.readAsDataURL(r.blob); });
+          expectReturn();
+          await nativeCall('ShareIn', 'shareFile', { data, mime: 'application/pdf', name: nombre, text: '', title: 'Enviar el historial con…' });
+        } catch (e) { toast('No se ha podido enviar: ' + (e?.message || ''), 4000); }
+      };
+    },
+  });
+}
+
+// 📥 Importar el historial que me pasa otra persona (el mismo PDF)
+async function datosHistPdf(file) {
+  try {
+    const lib = await cargarPdfjs(), pdf = await lib.getDocument({ data: new Uint8Array(await file.arrayBuffer()) }).promise;
+    const s = (await pdf.getMetadata())?.info?.Subject || '';
+    if (!s.startsWith('MRHIST1:')) return null;
+    const d = JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(s.slice(8)), c => c.charCodeAt(0))));
+    return d?.v === 1 && Array.isArray(d.g) ? d : null;
+  } catch { return null; }
+}
+function histImportarBoton() {
+  const inp = document.createElement('input'); inp.type = 'file'; inp.accept = 'application/pdf,.pdf';
+  inp.onchange = async () => {
+    const f = inp.files?.[0]; if (!f) return;
+    toast('Leyendo el PDF…', 3000);
+    const d = await datosHistPdf(f);
+    if (!d) return toast('Ese PDF no es un historial de Mi Regalario (tiene que ser el que se hace con «📄 Enviar en PDF»).', 6000);
+    importarHistorial(d);
+  };
+  inp.click();
+}
+const hmapDe = de => db.list('hmap').find(x => !x.deleted && normName(x.de) === normName(de));
+function personaParecida(nombre) {
+  const n = normName(nombre), ps = people();
+  return ps.find(p => normName(p.name) === n)
+    || ps.find(p => { const m = normName(p.name); return m.length > 2 && (n.includes(m) || m.includes(n)); })
+    || ps.find(p => { const a = normName(p.name).split(/\s+/), b = n.split(/\s+/); return a.some(w => w.length > 3 && b.some(v => v.length > 3 && v.slice(0, 3) === w.slice(0, 3))); });
+}
+function importarHistorial(d) {
+  const de = String(d.de || 'alguien').trim(), map = hmapDe(de)?.m || {};
+  const gente = [...new Map(d.g.filter(x => x.pi).map(x => [x.pi, x.p])).entries()];
+  if (!gente.length) return toast('Ese historial está vacío.', 3000);
+  const cuenta = pi => d.g.filter(x => x.pi === pi).length;
+  const opt = (v, t, sel) => `<option value="${esc(v)}" ${sel ? 'selected' : ''}>${esc(t)}</option>`;
+  openSheet({
+    title: `📥 Historial de ${de}`, saveLabel: 'Importar',
+    body: `<p class="muted small" style="margin-top:0">${d.g.length} regalo${d.g.length === 1 ? '' : 's'} de ${gente.length} persona${gente.length === 1 ? '' : 's'}. Dime quién es quién para ti (me acordaré para la próxima vez).</p>
+      ${gente.map(([pi, nom], k) => {
+        const yaEs = map[pi] && map[pi] !== '__never' && person(map[pi]) ? map[pi] : '', nunca = map[pi] === '__never', sug = yaEs || (!nunca && personaParecida(nom)?.id) || '';
+        return `<div class="card hi-p" data-k="${k}"><label class="field" style="margin:0"><span>¿Quién es «${esc(nom)}» para ti? <span class="muted">(${cuenta(pi)} regalo${cuenta(pi) === 1 ? '' : 's'})</span></span>
+          <select name="m_${k}">${opt('', 'Elige…', !sug && !nunca)}${people().map(p => opt(p.id, p.name, p.id === sug)).join('')}${opt('__new', '＋ Es nueva: añadirla', false)}${opt('__no', '🙅 No me interesa', nunca)}</select></label>
+          <label class="check hi-never" ${nunca ? '' : 'hidden'}><input type="checkbox" name="n_${k}" ${nunca ? 'checked' : ''}> No volver a preguntar por ella</label></div>`;
+      }).join('')}`,
+    onOpen: f => f.querySelectorAll('.hi-p').forEach(c => c.querySelector('select').addEventListener('change', e => { c.querySelector('.hi-never').hidden = e.target.value !== '__no'; })),
+    onSave: async fd => {
+      const elegido = gente.map((_, k) => fd.get('m_' + k));
+      const falta = gente.find((_, k) => !elegido[k]);
+      if (falta) throw new Error(`Dime quién es «${falta[1]}» (o elige «No me interesa»).`);
+      const m = { ...map }, aMi = {};
+      for (let k = 0; k < gente.length; k++) {
+        const [pi, nom] = gente[k]; let v = elegido[k];
+        if (v === '__new') v = (await db.save({ kind: 'person', name: nom, evMigrated: true, notes: '', photo: null, bday: null })).id;
+        if (v === '__no') { if (fd.get('n_' + k)) m[pi] = '__never'; else delete m[pi]; continue; }
+        m[pi] = v; aMi[pi] = v;
+      }
+      const hm = hmapDe(de);
+      await db.save({ ...(hm || {}), id: hm?.id || await uuidMine('hmap:' + normName(de)), kind: 'hmap', de, m });
+      let nuevos = 0, cambiados = 0;
+      for (const x of d.g) {
+        const pid = aMi[x.pi]; if (!pid) continue;
+        const id = await uuidMine('hgift:' + normName(de) + ':' + x.i), ya = db.items.get(id);
+        await db.save({ ...(ya || {}), id, kind: 'hgift', personId: pid, title: x.t, ev: x.e, icon: x.c, d: x.d, fin: x.f, shop: x.s, quien: x.q || de, de, deleted: false });
+        ya && !ya.deleted ? cambiados++ : nuevos++;
+      }
+      toast(nuevos || cambiados ? `📥 ${nuevos} regalo${nuevos === 1 ? '' : 's'} añadido${nuevos === 1 ? '' : 's'} a tu historial${cambiados ? ` (${cambiados} ya estaban)` : ''}` : 'No se ha importado nada', 4500);
+      ui.hQ = ui.hFin = ui.hPerson = ui.hYear = ui.hTipo = ui.hWho = ''; setTimeout(() => go('historial'), 100);
+    },
+  });
 }
