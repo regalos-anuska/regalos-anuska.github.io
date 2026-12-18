@@ -286,7 +286,7 @@ window.addEventListener('popstate', e => {
 
 // ---------- Pintado ----------
 function render() {
-  const titles = { personas: 'A quién regalo', eventos: 'Eventos', regalos: 'Regalos', listas: 'Listas', cuentas: 'Cuentas y encargos', ajustes: 'Ajustes' };
+  const titles = { personas: 'A quién regalo', eventos: 'Eventos', regalos: 'Regalos', listas: 'Listas', cuentas: 'Cuentas y encargos', historial: '📜 Historial', ajustes: 'Ajustes' };
   const p = ui.view === 'persona' ? person(ui.personId) : null;
   const ev = ui.view === 'evento' ? eventOf(ui.personId) : null;
   if (ui.view === 'persona' && !p) ui.view = 'personas';
@@ -299,7 +299,7 @@ function render() {
   $('#title').textContent = p ? p.name : ev ? evName(ev) : lst === 'me' ? '⭐ Mis deseos' : lst ? 'Lista de ' + (lst.owner_name || '¿?') : ss ? '🎅 ' + ss.name : titles[ui.view];
   $('#back').hidden = !p && !ev && !lst && !ss;
   $('#brand').hidden = !$('#back').hidden;   // logo pequeño en la barra (versión 106); en las fichas, la flecha de volver
-  $('#fab').hidden = ui.view === 'ajustes' || !!(lst && lst !== 'me') || !!ss;
+  $('#fab').hidden = ui.view === 'ajustes' || ui.view === 'historial' || !!(lst && lst !== 'me') || !!ss;
   // Botón ＋ con una palabra según la pantalla (versión 102)
   const fabTxt = { personas: 'Persona', persona: 'Regalo', evento: 'Regalo', regalos: 'Regalo', listas: 'Deseo', lista: 'Deseo', cuentas: 'Dinero' }[ui.view] || (ui.view === 'eventos' ? (localStorage.evTab === 'amigo' ? 'Sorteo' : 'Evento') : 'Regalo');
   $('#fab').innerHTML = `<svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v16M4 12h16" stroke="#fff" stroke-width="3.2" stroke-linecap="round"/></svg><span>${fabTxt}</span>`;
@@ -317,6 +317,7 @@ function render() {
   else if (ui.view === 'lista') { v.innerHTML = lst === 'me' ? viewMyList() : viewOtherList(lst); if (lst !== 'me') paintListHighlights(); }
   else if (ui.view === 'cuentas') v.innerHTML = tipCard('cuentas') + viewCuentas();
   else if (ui.view === 'ajustes') v.innerHTML = viewAjustes();
+  else if (ui.view === 'historial') { v.innerHTML = viewHistorial(); bindHistorial(); }
   renderSyncDot();
   renderBell();
 }
@@ -1403,7 +1404,7 @@ function newPasswordForm(fromEmail) {
 
 // 🎁 Novedades: se enseñan una vez al abrir cuando hay algo nuevo desde la última vez (localStorage.newsSeen).
 // Al cambiar la app con algo que se note, añadir una entrada arriba con el número de versión nuevo.
-const WEB_V = 144;
+const WEB_V = 145;
 const NEWS = [
   [143, ['📅 Pedidos sin seguimiento con «Entrega acordada»: si te lo traen a casa o lo recoges en la tienda un día concreto, ponle la fecha (y la hora o el sitio). Sale aparte en «📦 Pedidos que espero», te avisa en la campanita el día antes y ese mismo día, y al abrir la app te sale un aviso grande. Con las notificaciones activadas, también te suena en el móvil ese día.']],
   [142, ['🧳 En «¿Dónde lo has guardado?», ✏️ Mis sitios: cambia el icono de cada sitio o bórralo. Tus sitios se ven igual en el móvil y en el PC.', '💻 En el ordenador, las filas de botones que no caben bajan a otra línea en vez de cortarse.']],
@@ -5645,6 +5646,8 @@ document.addEventListener('click', async e => {
     case 'guardar': guardarVentana(db.items.get(id)); break;
     case 'entrega': entregaForm(db.items.get(id)); break;
     case 'faltan': faltanVentana(); break;
+    case 'h-f': ui[el.dataset.k] = el.dataset.v; render(); break;
+    case 'h-clear': ui.hQ = ui.hFin = ui.hPerson = ui.hYear = ui.hTipo = ui.hWho = ''; render(); break;
     case 'confirmar': { const e = eventOf(el.dataset.id); if (e) confirmarEvento(e); } break;
     case 'falta-add': closeSheet(); giftForm({}, { personId: el.dataset.person || '', eventId: el.dataset.event }); break;
     case 'pedidos': ui.fStatus = 'pedido'; ui.fEvent = 'all'; ui.fPerson = ''; ui.search = ''; go('regalos'); break;
@@ -7077,4 +7080,76 @@ function histPersona(pasados, sinUsar, grp, abierto) {
         return `<details class="hist-y"${abierto || years.length === 1 ? ' open' : ''}><summary>${y || 'Sin fecha'} (${ps.reduce((s, [, l]) => s + l.length, 0)})</summary>${ps.map(grp).join('')}</details>`; }).join('')}</details>`;
   }
   return h;
+}
+
+// ---------- 📜 Pantalla Historial (2.ª tanda, 18 dic 2026; botón en la barra de abajo) ----------
+// Entran: regalos de eventos pasados, los que no se dieron en un evento (eraPara: van con aquel evento y con la persona de entonces)
+// y los entregados sin evento. Cómo acabó (`histFin`): dado / pend (sin entregar) / guardo (guardado o para otra persona) / nodado / idea.
+// Filtros en ui.h*: persona, año, tipo de evento (cumpleaños juntos; los demás por nombre sin el año), cómo acabó y quién lo regalaba.
+const histEv = g => g.eraPara ? { id: g.eraPara.e, name: g.eraPara.n, icon: g.eraPara.i, date: g.eraPara.d } : eventOf(g.eventId);
+const histFecha = g => histEv(g)?.date || g.dadoEl || '';
+const histPids = g => g.eraPara?.p ? [g.eraPara.p] : forPids(g);
+const histFin = g => g.final === 'nodado' ? 'nodado' : g.eraPara ? 'guardo' : isIdea(g) ? 'idea' : g.status === 'entregado' ? 'dado' : 'pend';
+const histTipo = ev => !ev ? 'Sin evento' : ev.icon === '🎂' || /^cumple/i.test(ev.name) ? '🎂 Cumpleaños' : `${ev.icon || '📅'} ${ev.name.replace(/\s*\d{4}\s*$/, '')}`;
+const histQuien = g => g.groupId ? 'medias' : isMine(g) ? 'yo' : 'encargo';
+const histTodos = () => gifts().filter(g => g.eraPara || isPast(eventOf(g.eventId)) || (g.status === 'entregado' && !eventOf(g.eventId)));
+const HIST_FIN = [['', 'Todos'], ['dado', '✅ Entregados'], ['pend', '⏳ Sin entregar'], ['guardo', '↪ Guardados o para otra'], ['nodado', '🗑 No se dieron'], ['idea', '💡 Ideas sin usar']];
+function histFiltrar(sinFin = false) {
+  const q = normText(ui.hQ || '');
+  return histTodos().filter(g => {
+    const fin = histFin(g);
+    if (!sinFin && (ui.hFin ? fin !== ui.hFin : fin === 'idea')) return false;   // «Todos» = todo menos las ideas sin usar
+    if (ui.hPerson && !histPids(g).includes(ui.hPerson)) return false;
+    if (ui.hYear && histFecha(g).slice(0, 4) !== ui.hYear) return false;
+    if (ui.hTipo && histTipo(histEv(g)) !== ui.hTipo) return false;
+    if (ui.hWho && histQuien(g) !== ui.hWho) return false;
+    if (q && !normText([g.title, g.shop, g.notes, ...histPids(g).map(pid => person(pid)?.name)].filter(Boolean).join(' ')).includes(q)) return false;
+    return true;
+  });
+}
+function viewHistorial() {
+  const todos = histTodos();
+  if (!todos.length) return `<div class="empty"><b>📜</b>Aún no hay nada en el historial.<br>
+    <span class="small">Cuando pase un evento, aquí verás lo que regalaste a cada persona, lo que no llegaste a dar y las ideas que no usaste.</span></div>`;
+  const years = [...new Set(todos.map(g => histFecha(g).slice(0, 4)).filter(Boolean))].sort().reverse();
+  const tipos = [...new Set(todos.map(g => histTipo(histEv(g))))].sort((a, b) => a.localeCompare(b, 'es'));
+  const pids = [...new Set(todos.flatMap(histPids))].filter(person).sort((a, b) => person(a).name.localeCompare(person(b).name, 'es'));
+  const chip = (k, v, l) => `<button class="chip ${(ui[k] || '') === v ? 'on' : ''}" data-act="h-f" data-k="${k}" data-v="${esc(v)}">${l}</button>`;
+  const sel = (k, l, opts) => `<select data-hsel="${k}" style="width:100%;min-width:0;padding:6px 8px">${[['', l], ...opts].map(([v, t]) => `<option value="${esc(v)}" ${(ui[k] || '') === v ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select>`;
+  const hay = ui.hQ || ui.hFin || ui.hPerson || ui.hYear || ui.hTipo || ui.hWho;
+  return `<input id="hSearch" type="search" placeholder="🔍 Buscar: masajeador, libro, una tienda…" value="${esc(ui.hQ || '')}" autocomplete="off" style="width:100%;padding:10px 12px;border:1px solid var(--line);border-radius:12px;font-size:1rem;background:#fff;margin-bottom:10px">
+    <div class="chips wrap">${HIST_FIN.map(([v, l]) => chip('hFin', v, l)).join('')}</div>
+    <div class="hist-sels">
+      ${sel('hPerson', '👪 Personas', pids.map(pid => [pid, person(pid).name]))}
+      ${years.length > 1 ? sel('hYear', '📆 Años', years.map(y => [y, y])) : ''}
+      ${tipos.length > 1 ? sel('hTipo', '📅 Eventos', tipos.map(t => [t, t])) : ''}
+      ${sel('hWho', '🎁 Quién lo regaló', [['yo', 'Lo regalaba yo'], ['encargo', '🧑‍🎄 Encargos'], ['medias', '🤝 A medias']])}
+    </div>
+    ${hay ? `<div style="margin:2px 4px 8px"><button class="link small" data-act="h-clear">✕ Quitar los filtros</button></div>` : ''}
+    <div id="histList"></div>`;
+}
+function renderHistList() {
+  const box = $('#histList'); if (!box) return;
+  const gs = histFiltrar(), gasto = sum(gs.filter(g => isMine(g) && bought(g) && histFin(g) !== 'nodado').map(myCost));
+  if (!gs.length) { box.innerHTML = `<div class="card muted small">No hay nada con estos filtros.</div>`; return; }
+  const porEv = new Map();
+  for (const g of gs.sort((a, b) => histFecha(b).localeCompare(histFecha(a)))) {
+    const e = histEv(g), k = e?.id || '_';
+    if (!porEv.has(k)) porEv.set(k, { e, l: [] });
+    porEv.get(k).l.push(g);
+  }
+  let year = null, h = `<p class="muted small" style="margin:4px 4px 10px">${gs.length} ${gs.length === 1 ? 'regalo' : 'regalos'}${gasto ? ` · ${eur(gasto)} gastados (tu parte)` : ''}</p>`;
+  for (const { e, l } of porEv.values()) {
+    const y = (e?.date || histFecha(l[0])).slice(0, 4) || 'Sin fecha';
+    if (y !== year) { h += `<h2 class="hist-year">${y}</h2>`; year = y; }
+    h += `<h3 class="falta-h">${e ? `${e.icon || '📅'} ${esc(e.name)}` : '❔ Sin evento'} <span class="muted small">${e?.date ? fmtDate(e.date) : ''}</span></h3>`
+      + l.map(g => giftRow(g, true, false)).join('');
+  }
+  box.innerHTML = h;
+}
+function bindHistorial() {
+  renderHistList();
+  const s = $('#hSearch');
+  s?.addEventListener('input', () => { ui.hQ = s.value; renderHistList(); });
+  document.querySelectorAll('[data-hsel]').forEach(x => x.addEventListener('change', () => { ui[x.dataset.hsel] = x.value; render(); }));
 }
