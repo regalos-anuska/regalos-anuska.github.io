@@ -137,6 +137,8 @@ dialog#sheet::backdrop { background: rgba(0,0,0,.4); }
 .sheet-head button { background: none; border: 0; color: #fff; font-weight: 600; font-size: 1rem; }
 /* Margen abajo amplio para que los botones de navegación de Android no tapen los últimos botones */
 .sheet-content { padding: 14px 14px calc(110px + env(safe-area-inset-bottom)); }
+/* Franja del color del fondo detrás de los botones de Android: el texto pasa por debajo y los botones se ven limpios (v144) */
+dialog#sheet::after, dialog.icon-dialog::after { content: ""; position: fixed; left: 0; right: 0; bottom: 0; height: env(safe-area-inset-bottom); background: var(--bg); z-index: 3; pointer-events: none; }
 
 label.field { display: block; margin-bottom: 12px; }
 .field > span { display: block; font-size: .82rem; color: var(--muted); margin-bottom: 4px; }
