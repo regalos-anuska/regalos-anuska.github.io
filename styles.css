@@ -307,6 +307,7 @@ dialog.bday-party::backdrop { background: rgba(20, 35, 28, .55); }
 .ped-line .ped-go { margin-left: auto; font-size: 1.3rem; opacity: .5; }
 .ped-line.entrega-hoy { background: #fff4d6; border-color: #f2b01e; }
 .chip.entrega-ya { background: #fff4d6; border-color: #f2b01e; color: #7a5200; }
+.chip.ent, .chip.ped-tarde { white-space: normal; max-width: 100%; text-align: left; border-radius: 14px; }
 .ped-h { margin: 16px 0 4px; } .ped-p { margin: 0 0 8px; }
 .chip.ped-tarde { background: #fff1e0; border-color: #f0a04b; color: #9a4a00; font-weight: 600; }
 

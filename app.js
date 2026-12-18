@@ -6936,7 +6936,7 @@ function entregaPlano(g) {   // sin HTML, para la campanita
   const e = g.entrega, k = diasA(e.d), cuando = k === 0 ? 'Hoy' : k === 1 ? 'Mañana' : 'El ' + fechaCorta(e.d);
   return e.t === 'tienda' ? `🏬 ${cuando} tienes que recoger «${g.title}»${e.lugar ? ' en ' + e.lugar : ''}${e.h ? ' (' + e.h + ')' : ''}.` : `🏠 ${cuando} te traen «${g.title}»${e.h ? ' (' + e.h + ')' : ''}.`;
 }
-const entregaChip = g => `<button type="button" class="chip track${diasA(g.entrega.d) <= 0 ? ' entrega-ya' : ''}" data-act="entrega" data-id="${g.id}" title="Entrega acordada: toca para cambiarla o quitarla">${esc(entregaTxt(g))}</button>`;
+const entregaChip = g => `<button type="button" class="chip track ent${diasA(g.entrega.d) <= 0 ? ' entrega-ya' : ''}" data-act="entrega" data-id="${g.id}" title="Entrega acordada: toca para cambiarla o quitarla">${esc(entregaTxt(g))}</button>`;
 function entregaForm(g) {
   if (!g) return;
   const e = g.entrega || {};
