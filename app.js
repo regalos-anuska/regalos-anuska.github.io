@@ -1195,6 +1195,8 @@ const myCost = g => g.groupId ? num(g.price) * splitOf(g, db.userId()) : num(g.p
 // `payer` = quien lo guarda (así Mi Cuentario y las versiones viejas siguen igual). Los regalos del bote no crean deudas.
 const boteOf = g => { const b = g?.bote && db.items.get(g.bote); return b && !b.deleted && b.kind === 'bote' ? b : null; };
 const delBote = g => !!boteOf(g);
+// Un pago unido a un regalo del bote ya no salda ninguna deuda (ese regalo se pagó con el bote): no cuenta (versión 151)
+const pagoDeBote = p => !!(p.giftId && delBote(db.items.get(p.giftId)));
 const botesDe = gid => db.list('bote').filter(b => b.groupId === gid || (b.otros || []).includes(gid));
 // La misma persona en distintos grupos: con cuenta, por su cuenta; sin app, por su nombre
 const boteKey = (gid, uid) => { const m = members(gid).find(x => x.user_id === uid); return m?.guest ? 'n:' + normName(m.name) : uid; };
@@ -1212,7 +1214,7 @@ function boteCuentas(b) {
 }
 // Lo que me deben (+) o debo (−) en un grupo: lo que pagué menos mi parte de lo comprado (sin los regalos pagados del bote)
 const groupBalance = (gid, u = db.userId()) => { const bg = gifts().filter(g => g.groupId === gid && bought(g) && !delBote(g));
-  const pays = db.list('gpay').filter(p => p.groupId === gid);   // pagos entre miembros (versión 113): quien paga sube, quien recibe baja
+  const pays = db.list('gpay').filter(p => p.groupId === gid && !pagoDeBote(p));   // pagos entre miembros (versión 113): quien paga sube, quien recibe baja
   return sum(bg.filter(g => g.payer === u).map(g => num(g.price))) - sum(bg.map(g => num(g.price) * splitOf(g, u)))
     + sum(pays.filter(p => p.from === u).map(p => num(p.amount))) - sum(pays.filter(p => p.to === u).map(p => num(p.amount))); };
 const normName = s => (s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').trim().toLowerCase();
@@ -1495,7 +1497,7 @@ function newPasswordForm(fromEmail) {
 
 // 🎁 Novedades: se enseñan una vez al abrir cuando hay algo nuevo desde la última vez (localStorage.newsSeen).
 // Al cambiar la app con algo que se note, añadir una entrada arriba con el número de versión nuevo.
-const WEB_V = 150;
+const WEB_V = 151;
 const NEWS = [
   [150, ['💰 Nuevo: el Bote en los regalos a medias. Si dais dinero por adelantado a alguien para que compre los regalos, en 🤝 Compartido → «＋ Crear un bote» apuntas quién lo guarda y cuánto pone cada uno. En cada regalo, en «Lo pagó», eliges «💰 Del bote» y ese regalo no crea deudas; verás lo gastado y lo que queda. Sigue funcionando como siempre: si lo paga una persona, las demás le debéis vuestra parte.']],
   [147, ['🚚 Varios seguimientos en un mismo pedido: si el envío cambia de empresa (pasa mucho con los de China), toca el ✏️ junto a «Ver seguimiento» y añade el enlace nuevo. «Ver seguimiento» abre siempre el más reciente, y desde el ✏️ puedes abrir o quitar cualquiera de los guardados.']],
@@ -6377,7 +6379,8 @@ function paysSection(gid) {
   const cfMark = p => p.origen ? '<span class="chip" title="Está también en Mi Cuentario">✔ Mi Cuentario</span>'
     : `<button type="button" class="chip" data-paycf="${p.id}" title="Apuntarlo también en Mi Cuentario">📤${p.enCF ? '✔' : ''}</button>`;
   return `<h2>💸 Pagos entre vosotros</h2><div class="card">
-    ${pays.map(p => `<div class="money-line" style="gap:8px"><span class="grow clickable" data-pay="${p.id}">${esc(payName(gid, p.from))} → ${esc(payName(gid, p.to))} <span class="muted small">· ${fmtDate(p.date)}${p.giftId && db.items.get(p.giftId) && !db.items.get(p.giftId).deleted ? ' · 🎁 ' + esc(db.items.get(p.giftId).title) : ''}${p.note ? ' · ' + esc(p.note) : ''}</span></span><b>${eur(num(p.amount))}</b>${cfMark(p)}</div>`).join('')
+    ${pays.some(pagoDeBote) ? '<p class="muted small" style="margin:0 0 6px">💰 Los pagos de regalos que luego se pasaron al bote ya no cuentan: esos regalos se pagaron con el bote. Puedes dejarlos o borrarlos.</p>' : ''}
+    ${pays.map(p => `<div class="money-line${pagoDeBote(p) ? ' pago-bote' : ''}" style="gap:8px"><span class="grow clickable" data-pay="${p.id}">${pagoDeBote(p) ? '<span class="chip" title="Ese regalo se pagó con el bote: este pago no cuenta">💰 no cuenta</span> ' : ''}${esc(payName(gid, p.from))} → ${esc(payName(gid, p.to))} <span class="muted small">· ${fmtDate(p.date)}${p.giftId && db.items.get(p.giftId) && !db.items.get(p.giftId).deleted ? ' · 🎁 ' + esc(db.items.get(p.giftId).title) : ''}${p.note ? ' · ' + esc(p.note) : ''}</span></span><b>${eur(num(p.amount))}</b>${cfMark(p)}</div>`).join('')
       || '<p class="muted small" style="margin:0 0 6px">Cuando alguien pague su parte (un Bizum, en mano…), apúntalo aquí y las cuentas se ponen al día.</p>'}
     <div class="btn-row"><button type="button" class="btn small secondary" id="newPay">＋ Apuntar un pago</button></div></div>`;
 }

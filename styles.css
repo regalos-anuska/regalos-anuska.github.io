@@ -346,3 +346,4 @@ h2.hist-year { margin: 18px 4px 4px; color: var(--green); }
 .card.bote .money-line { margin-top: 4px; }
 details.bote-per summary { cursor: pointer; margin-top: 6px; color: var(--muted, #6b6b6b); }
 details.bote-per .money-line span:last-child { text-align: right; }
+.money-line.pago-bote { opacity: .6; }
