@@ -342,3 +342,7 @@ h2.hist-year { margin: 18px 4px 4px; color: var(--green); }
 .trk-row b { word-break: break-all; }
 .trk-new { font-size: .7rem; padding: 1px 6px; }
 .chip.track small { font-weight: 700; opacity: .8; }
+/* 💰 Bote (versión 150) */
+.card.bote .money-line { margin-top: 4px; }
+details.bote-per summary { cursor: pointer; margin-top: 6px; color: var(--muted, #6b6b6b); }
+details.bote-per .money-line span:last-child { text-align: right; }

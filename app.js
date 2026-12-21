@@ -667,7 +667,7 @@ function giftRow(g, showPerson = true, showEvent = true) {
       <div class="muted small">${bits.join(' · ')}</div>
       <div class="chips wrap" style="padding:5px 0 0">
         <button class="chip st-${st[0]}" data-act="cycle" data-id="${g.id}" title="Pulsa para pasar al siguiente estado">${st[2]} ${st[1]}</button>
-        ${g.groupId ? `<span class="chip giver">🤝 ${bought(g) && g.payer ? 'pagó ' + esc(memberName(g.groupId, g.payer)) : 'compartido'}</span>` : isMine(g) ? '' : `<span class="chip giver">de ${esc(giverName(g))}${g.reimbursed ? ' ✔' : ''}</span>`}
+        ${g.groupId ? `<span class="chip giver">🤝 ${bought(g) && boteOf(g) ? '💰 del bote' : bought(g) && g.payer ? 'pagó ' + esc(memberName(g.groupId, g.payer)) : 'compartido'}</span>` : isMine(g) ? '' : `<span class="chip giver">de ${esc(giverName(g))}${g.reimbursed ? ' ✔' : ''}</span>`}
         ${g.status === 'pedido' ? (g.track ? `<button type="button" class="chip track" data-act="track-go" data-id="${g.id}" title="Abrir el seguimiento más reciente del envío">🚚 Ver seguimiento${g.trackOld?.length ? ` <small>·${g.trackOld.length + 1}</small>` : ''}</button><button type="button" class="chip" data-act="track" data-id="${g.id}" title="Ver todos los enlaces, añadir otro o quitarlos">✏️</button>${pedTarde(g)}`
           : g.entrega?.d ? `${entregaChip(g)}${pedTarde(g)}`
           : `<button type="button" class="chip" data-act="track" data-id="${g.id}" title="Pegar el enlace de seguimiento del envío">＋ 🚚 Seguimiento</button><button type="button" class="chip" data-act="entrega" data-id="${g.id}" title="Sin seguimiento: te lo traen o lo recoges un día acordado">＋ 📅 Entrega acordada</button>${preguntale(g)}${pedTarde(g)}`) : ''}
@@ -1190,8 +1190,28 @@ const splitOf = (g, uid) => {
   return g.split && g.split[uid] != null ? num(g.split[uid]) / 100 : 1 / nMembers(g.groupId);
 };
 const myCost = g => g.groupId ? num(g.price) * splitOf(g, db.userId()) : num(g.price);
-// Lo que me deben (+) o debo (−) en un grupo: lo que pagué menos mi parte de lo comprado
-const groupBalance = (gid, u = db.userId()) => { const bg = gifts().filter(g => g.groupId === gid && bought(g));
+// 💰 Bote (versión 150): dinero que el grupo da por adelantado a alguien (quien lo guarda) para comprar los regalos.
+// Elemento `bote` {groupId, name, holder, otros:[gid], aportes:[{u, amount}], repartido}. En el regalo, `bote` = su id y
+// `payer` = quien lo guarda (así Mi Cuentario y las versiones viejas siguen igual). Los regalos del bote no crean deudas.
+const boteOf = g => { const b = g?.bote && db.items.get(g.bote); return b && !b.deleted && b.kind === 'bote' ? b : null; };
+const delBote = g => !!boteOf(g);
+const botesDe = gid => db.list('bote').filter(b => b.groupId === gid || (b.otros || []).includes(gid));
+// La misma persona en distintos grupos: con cuenta, por su cuenta; sin app, por su nombre
+const boteKey = (gid, uid) => { const m = members(gid).find(x => x.user_id === uid); return m?.guest ? 'n:' + normName(m.name) : uid; };
+// Quién guarda el bote dentro de otro grupo (se busca por nombre)
+const holderEn = (b, gid) => { if (gid === b.groupId) return b.holder; const n = normName(memberName(b.groupId, b.holder));
+  return members(gid).find(m => m.user_id === b.holder || normName(m.name) === n)?.user_id || null; };
+function boteCuentas(b) {
+  const per = new Map(), P = (k, name) => { if (!per.has(k)) per.set(k, { name, puso: 0, parte: 0 }); return per.get(k); };
+  for (const m of members(b.groupId)) P(boteKey(b.groupId, m.user_id), m.name);
+  for (const a of b.aportes || []) P(boteKey(b.groupId, a.u), memberName(b.groupId, a.u)).puso += num(a.amount);
+  const gs = gifts().filter(g => g.bote === b.id && bought(g) && !g.deleted);
+  for (const g of gs) for (const m of members(g.groupId)) { const sh = num(g.price) * splitOf(g, m.user_id); if (sh > 0.0001) P(boteKey(g.groupId, m.user_id), m.name).parte += sh; }
+  const puesto = sum((b.aportes || []).map(a => num(a.amount))), gastado = sum(gs.map(g => num(g.price)));
+  return { gs, puesto, gastado, queda: Math.round((puesto - gastado) * 100) / 100, per: [...per.values()].filter(x => x.puso > 0 || x.parte > 0) };
+}
+// Lo que me deben (+) o debo (−) en un grupo: lo que pagué menos mi parte de lo comprado (sin los regalos pagados del bote)
+const groupBalance = (gid, u = db.userId()) => { const bg = gifts().filter(g => g.groupId === gid && bought(g) && !delBote(g));
   const pays = db.list('gpay').filter(p => p.groupId === gid);   // pagos entre miembros (versión 113): quien paga sube, quien recibe baja
   return sum(bg.filter(g => g.payer === u).map(g => num(g.price))) - sum(bg.map(g => num(g.price) * splitOf(g, u)))
     + sum(pays.filter(p => p.from === u).map(p => num(p.amount))) - sum(pays.filter(p => p.to === u).map(p => num(p.amount))); };
@@ -1296,7 +1316,7 @@ function showGroup(gid) {
   const boughtGs = gs.filter(bought);
   const total = sum(boughtGs.map(g => num(g.price)));
   const ms = members(gid), n = nMembers(gid), share = total / n, uneven = boughtGs.some(g => g.split || g.splitEur || g.fuera);
-  const paidBy = u => sum(boughtGs.filter(g => g.payer === u).map(g => num(g.price)));
+  const paidBy = u => sum(boughtGs.filter(g => g.payer === u && !delBote(g)).map(g => num(g.price)));
   const balance = u => groupBalance(gid, u);
   const owner = info.owner === uid;
   const l = glinkOf(gid);
@@ -1333,6 +1353,7 @@ function showGroup(gid) {
         ${gs.filter(isIdea).length ? `<div class="money-line muted"><span>💡 Ideas sin comprar</span><span>${eur(sum(gs.filter(isIdea).map(g => num(g.price))))}</span></div>` : ''}
       </div>
       ${paysSection(gid)}
+      ${boteSection(gid)}
       <p class="muted small">Los regalos compartidos llevan 🤝. Al abrir uno, en «Lo pagó» se elige quién lo pagó. En tus cuentas solo cuenta tu parte.</p>
       ${l && eventOf(l.eventId) ? `<div class="btn-row"><button type="button" class="btn secondary" id="goEvent">Ver los regalos</button></div>` : ''}
       ${soloYo(gid) ? `<div class="btn-row"><button type="button" class="btn secondary" id="unshareGroup">↩️ Dejar de compartir (quedármelo)</button></div>
@@ -1340,6 +1361,7 @@ function showGroup(gid) {
       <div class="btn-row"><button type="button" class="btn danger small" id="leaveGroup">🚪 Salir de este grupo</button></div>`,
     onOpen: f => {
       bindPays(f, gid);
+      bindBotes(f, gid);
       f.querySelector('#sendCode').onclick = () => {
         const url = 'https://wa.me/?text=' + encodeURIComponent(msg);
         if (!NATIVE && navigator.share) navigator.share({ text: msg }).catch(() => {}); else window.open(url, '_blank');
@@ -1473,8 +1495,9 @@ function newPasswordForm(fromEmail) {
 
 // 🎁 Novedades: se enseñan una vez al abrir cuando hay algo nuevo desde la última vez (localStorage.newsSeen).
 // Al cambiar la app con algo que se note, añadir una entrada arriba con el número de versión nuevo.
-const WEB_V = 149;
+const WEB_V = 150;
 const NEWS = [
+  [150, ['💰 Nuevo: el Bote en los regalos a medias. Si dais dinero por adelantado a alguien para que compre los regalos, en 🤝 Compartido → «＋ Crear un bote» apuntas quién lo guarda y cuánto pone cada uno. En cada regalo, en «Lo pagó», eliges «💰 Del bote» y ese regalo no crea deudas; verás lo gastado y lo que queda. Sigue funcionando como siempre: si lo paga una persona, las demás le debéis vuestra parte.']],
   [147, ['🚚 Varios seguimientos en un mismo pedido: si el envío cambia de empresa (pasa mucho con los de China), toca el ✏️ junto a «Ver seguimiento» y añade el enlace nuevo. «Ver seguimiento» abre siempre el más reciente, y desde el ✏️ puedes abrir o quitar cualquiera de los guardados.']],
   [146, ['📜 Nuevo: el Historial de regalos, con su botón en la barra de abajo. Busca lo que ya has regalado (por ejemplo, «masajeador») y filtra por persona, año, evento, cómo acabó o quién lo regaló.', '🎄 Al día siguiente de cada evento te pregunta qué pasó con tus regalos: entregado, aún no, lo guardo para otra ocasión, es para otra persona o lo devolví. En la ficha de cada persona, lo de eventos pasados queda plegado por años, y aparte las 💡 ideas que no usaste.', '⚠️ Si apuntas algo parecido a lo que ya le regalaste a esa persona, te avisa.', '✍️ Puedes apuntar regalos de años anteriores, y 📄 enviar el historial en PDF por WhatsApp. Si quien lo recibe usa Mi Regalario, puede 📥 meterlo en su propio historial: le pregunta quién es quién y se acuerda para la próxima vez.']],
   [143, ['📅 Pedidos sin seguimiento con «Entrega acordada»: si te lo traen a casa o lo recoges en la tienda un día concreto, ponle la fecha (y la hora o el sitio). Sale aparte en «📦 Pedidos que espero», te avisa en la campanita el día antes y ese mismo día, y al abrir la app te sale un aviso grande. Con las notificaciones activadas, también te suena en el móvil ese día.']],
@@ -4574,8 +4597,9 @@ ${shopField(g)}
         if (gid && !spRow.dataset.gid) { spRow.dataset.gid = gid; spRows(gid, true); spRow.dataset.mode = form.querySelector('[name="spMode"]:checked').value; }
         if (gid) {
           reimbRow0.hidden = true;
-          const cur = form.payer.value || g.payer || db.userId();
-          form.payer.innerHTML = members(gid).map(m => `<option value="${m.user_id}">${esc(m.user_id === db.userId() ? m.name + ' (yo)' : m.name + guestTag(m))}</option>`).join('') || `<option value="${db.userId()}">Yo</option>`;
+          const cur = form.payer.value || (boteOf(g) ? 'bote:' + g.bote : '') || g.payer || db.userId();
+          form.payer.innerHTML = (members(gid).map(m => `<option value="${m.user_id}">${esc(m.user_id === db.userId() ? m.name + ' (yo)' : m.name + guestTag(m))}</option>`).join('') || `<option value="${db.userId()}">Yo</option>`)
+            + botesDe(gid).filter(b => !b.repartido || b.id === g.bote).map(b => `<option value="bote:${b.id}">💰 Del bote «${esc(b.name)}» (lo guarda ${esc(memberName(b.groupId, b.holder))})</option>`).join('');
           form.payer.value = cur;
           spLive();   // después de poner quién pagó (lo necesita la línea de pagos)
         } else reimbRow0.hidden = !encOn();
@@ -4678,7 +4702,7 @@ ${shopField(g)}
         const payer = form.payer?.value, st = form.querySelector('[name="status"]:checked')?.value || 'idea';
         form.querySelectorAll('.sp-pay').forEach(x => {
           const u = x.dataset.u, parte = c ? (c[u] || 0) / 100 : 0;
-          if (!g.id || st === 'idea' || !payer || u === payer || !(parte > 0)) { x.innerHTML = ''; return; }
+          if (!g.id || st === 'idea' || !payer || payer.startsWith('bote:') || u === payer || !(parte > 0)) { x.innerHTML = ''; return; }
           const pagado = pagadoDe(g, u, payer, c);
           const falta = Math.round((parte - pagado) * 100) / 100;
           x.innerHTML = falta <= 0.005 ? '<span style="color:var(--green)">✔ Ya ha pagado su parte</span>'
@@ -4795,7 +4819,7 @@ ${shopField(g)}
         ...pr,
         status,
         eventId,
-        ...(groupId ? { groupId, payer: status === 'idea' ? null : (fd.get('payer') || g.payer || db.userId()), ...splitIn(fd, groupId, pr.price), _map: ['personId', 'eventId'] } : {}),
+        ...(groupId ? { groupId, ...payerYBote(status, fd.get('payer'), g, groupId), ...splitIn(fd, groupId, pr.price), _map: ['personId', 'eventId'] } : {}),
         giver: giverVal,
         reimbursed: !isMine({ giver: giverVal }) && fd.get('reimbursed') === 'on',
         links: fd.getAll('link').map(s => s.trim()).filter(Boolean),
@@ -6262,6 +6286,92 @@ document.addEventListener('click', async e => {
 // Datos: { v:1, id:'mr:…'|'mrp:…'|'cfg:…', t:'gasto'|'pago', g, gn, c, p, f, pag:{n, yo?}, partes:[{n, yo?, pc}], de:{n, yo?}, a:{n, yo?} }
 // origen = id de Mi Cuentario (vino de allí o se unió con «Sí, es este»); enCF = fecha en que se pasó allí.
 const payName = (gid, u) => u === db.userId() ? 'Yo' : (members(gid).find(m => m.user_id === u)?.name || 'otra persona');
+// Quién pagó un regalo compartido: una persona, o «💰 Del bote» (entonces payer = quien lo guarda)
+function payerYBote(status, sel, g, gid) {
+  if (status === 'idea') return { payer: null, bote: null };
+  const b = String(sel || '').startsWith('bote:') ? db.items.get(sel.slice(5)) : null;
+  if (b && !b.deleted) return { payer: holderEn(b, gid) || g.payer || db.userId(), bote: b.id };
+  return { payer: sel || g.payer || db.userId(), bote: null };
+}
+function boteSection(gid) {
+  const bs = botesDe(gid);
+  if (!bs.length) return `<h2>💰 Bote</h2><div class="card"><p class="muted small" style="margin-top:0">¿Habéis dado dinero por adelantado a alguien para que compre los regalos? Apúntalo como bote: los regalos que pague con él no crean deudas entre vosotros y verás lo que queda.</p>
+      <div class="btn-row"><button type="button" class="btn secondary small" data-bote-new>＋ Crear un bote</button></div></div>`;
+  return `<h2>💰 Bote</h2>` + bs.map(b => {
+    const c = boteCuentas(b), otros = [b.groupId, ...(b.otros || [])].filter(x => x !== gid && groupInfo[x]).map(x => groupInfo[x].person_name + (groupInfo[x].event_name ? ' · ' + groupInfo[x].event_name : ''));
+    return `<div class="card bote">
+      <div class="row" style="align-items:center;gap:6px"><b class="grow">💰 ${esc(b.name)}</b><button type="button" class="chip" data-bote-edit="${b.id}">✏️ Cambiar</button></div>
+      <div class="muted small">Lo guarda ${esc(memberName(b.groupId, b.holder))}${otros.length ? ` · también para: ${esc(otros.join(', '))}` : ''}</div>
+      <div class="money-line"><span>Puesto entre todos</span><b>${eur(c.puesto)}</b></div>
+      <div class="money-line"><span>Gastado (${c.gs.length} ${c.gs.length === 1 ? 'regalo' : 'regalos'})</span><b>${eur(c.gastado)}</b></div>
+      <div class="money-line"><span>${c.queda < 0 ? 'Falta (se ha gastado más de lo puesto)' : b.repartido ? 'Sobró (ya repartido)' : 'Queda'}</span><b style="color:${c.queda >= 0 ? 'var(--green-2)' : 'var(--red)'}">${eur(Math.abs(c.queda))}</b></div>
+      ${c.per.length ? `<details class="bote-per"><summary class="small">Lo de cada uno</summary>${c.per.map(x => { const q = Math.round((x.puso - x.parte) * 100) / 100;
+        return `<div class="money-line small"><span>${esc(x.name)}</span><span>puso ${eur(x.puso)} · su parte ${eur(x.parte)} · ${q >= 0 ? `<b style="color:var(--green-2)">le quedan ${eur(q)}</b>` : `<b style="color:var(--red)">le falta poner ${eur(-q)}</b>`}</span></div>`; }).join('')}</details>` : ''}
+      ${b.repartido ? `<p class="small" style="margin:6px 0 0">✔ Lo que sobraba se repartió el ${fmtDate(b.repartido)}.</p>`
+        : c.queda > 0.01 && c.gs.length ? `<div class="btn-row"><button type="button" class="btn secondary small" data-bote-rep="${b.id}">✔ Ya se ha repartido lo que sobraba</button></div>` : ''}
+    </div>`; }).join('') + `<div class="btn-row"><button type="button" class="link small" data-bote-new>＋ Otro bote</button></div>`;
+}
+function bindBotes(f, gid) {
+  f.querySelectorAll('[data-bote-new]').forEach(x => x.onclick = () => boteForm(gid));
+  f.querySelectorAll('[data-bote-edit]').forEach(x => x.onclick = () => boteForm(gid, db.items.get(x.dataset.boteEdit)));
+  f.querySelectorAll('[data-bote-rep]').forEach(x => x.onclick = async () => {
+    const b = db.items.get(x.dataset.boteRep), c = boteCuentas(b);
+    if (!confirm(`¿Ya os ha repartido ${memberName(b.groupId, b.holder)} lo que sobraba (${eur(c.queda)})?\n\nEl bote quedará cerrado: ya no saldrá para pagar regalos nuevos.`)) return;
+    await db.save({ ...b, repartido: todayISO() }); toast('✔ Bote cerrado'); showGroup(gid);
+  });
+}
+// Crear o cambiar un bote: nombre, quién lo guarda, para qué otros grupos, lo que pone cada uno y qué regalos se pagaron con él
+function boteForm(gid, b = null) {
+  const bg = b ? b.groupId : gid, ms = members(bg), me = db.userId();
+  const otrosG = Object.keys(groupInfo).filter(x => x !== bg);
+  const ap = u => num((b?.aportes || []).find(a => a.u === u)?.amount) || '';
+  const holder0 = b?.holder || (ms.find(m => m.user_id !== me) || ms[0])?.user_id;
+  // Regalos que se pueden pagar con el bote: comprados, de este grupo o de los otros marcados, que pagó quien lo guarda
+  const candidatos = h => { const n = normName(memberName(bg, h));
+    return gifts().filter(g => g.groupId && (g.groupId === bg || otrosG.includes(g.groupId)) && bought(g) && !g.deleted && (g.bote === b?.id && b
+      || (!boteOf(g) && (g.payer === h || normName(memberName(g.groupId, g.payer)) === n)))); };
+  const gLabel = x => groupInfo[x] ? groupInfo[x].person_name + (groupInfo[x].event_name ? ' · ' + groupInfo[x].event_name : '') : '¿?';
+  const lista = h => candidatos(h).map(g => `<label class="check" data-gg="${g.groupId}"><input type="checkbox" name="bg" value="${g.id}" ${g.bote && g.bote === b?.id ? 'checked' : ''}> ${esc(g.title)} · ${eur(num(g.price))} <span class="muted small">(${esc(gLabel(g.groupId))})</span></label>`).join('')
+    || '<p class="muted small" style="margin:0">No hay regalos comprados que haya pagado esa persona.</p>';
+  openSheet({
+    title: b ? '💰 Cambiar el bote' : '💰 Bote nuevo',
+    body: `<p class="muted small" style="margin-top:0">Dinero que dais por adelantado a alguien para que compre los regalos. Los regalos que pague con él no crean deudas entre vosotros.</p>
+      <label class="field"><span>Nombre</span><input name="name" value="${esc(b?.name || 'Dinero para los regalos')}" maxlength="60"></label>
+      <label class="field"><span>¿Quién guarda el dinero?</span><select name="holder">${ms.map(m => `<option value="${esc(m.user_id)}" ${m.user_id === holder0 ? 'selected' : ''}>${esc(m.user_id === me ? m.name + ' (yo)' : m.name + guestTag(m))}</option>`).join('')}</select></label>
+      ${otrosG.length ? `<div class="field"><span>¿Sirve también para los regalos de otro grupo? (por ejemplo, los de Mamá)</span>
+        ${otrosG.map(x => `<label class="check"><input type="checkbox" name="otros" value="${x}" ${(b?.otros || []).includes(x) ? 'checked' : ''}> ${esc(gLabel(x))}</label>`).join('')}</div>` : ''}
+      <div class="field"><span>¿Cuánto ha puesto cada uno? (€)</span>
+        ${ms.map(m => `<div class="row" style="gap:8px;align-items:center;margin:4px 0"><span class="grow small">${esc(m.user_id === me ? m.name + ' (yo)' : m.name)}</span><input name="ap_${esc(m.user_id)}" inputmode="decimal" value="${ap(m.user_id) ? String(ap(m.user_id)).replace('.', ',') : ''}" placeholder="0,00" style="width:110px"></div>`).join('')}</div>
+      <div class="field"><span>🎁 ¿Qué regalos se han pagado con el bote?</span><div id="boteGifts">${lista(holder0)}</div></div>
+      ${b ? '<div class="btn-row"><button type="button" class="btn danger small" id="boteDel">🗑 Borrar el bote</button></div>' : ''}`,
+    onOpen: form => {
+      const filtra = () => { const sel = [bg, ...[...form.querySelectorAll('[name="otros"]:checked')].map(x => x.value)];
+        form.querySelectorAll('#boteGifts [data-gg]').forEach(l => { l.hidden = !sel.includes(l.dataset.gg); }); };
+      form.holder.addEventListener('change', () => { form.querySelector('#boteGifts').innerHTML = lista(form.holder.value); filtra(); });
+      form.querySelectorAll('[name="otros"]').forEach(x => x.addEventListener('change', filtra));
+      filtra();
+      form.querySelector('#boteDel')?.addEventListener('click', async () => {
+        const c = boteCuentas(b);
+        if (!confirm(`¿Borrar el bote «${b.name}»?${c.gs.length ? `\n\nSus ${c.gs.length} regalos pasarán a estar pagados por ${memberName(b.groupId, b.holder)}, y volverán las deudas con ella.` : ''}`)) return;
+        for (const g of c.gs) { const x = db.items.get(g.id); if (x) await db.save({ ...x, bote: null }); }
+        await db.remove(b.id); toast('Bote borrado'); showGroup(gid);
+      });
+    },
+    onSave: async fd => {
+      const name = String(fd.get('name') || '').trim(); if (!name) throw new Error('Ponle un nombre al bote.');
+      const holder = fd.get('holder'), otros = fd.getAll('otros');
+      const aportes = ms.map(m => ({ u: m.user_id, amount: Math.round(num(String(fd.get('ap_' + m.user_id) || '').replace(',', '.')) * 100) / 100 })).filter(a => a.amount > 0);
+      const nb = await db.save({ ...(b || {}), kind: 'bote', groupId: bg, name, holder, otros, aportes, repartido: b?.repartido || null });
+      const sel = new Set(fd.getAll('bg')), grupos = [bg, ...otros];
+      for (const g of db.list('gift').filter(g => g.groupId && grupos.includes(g.groupId))) {
+        const quiere = sel.has(g.id), tiene = g.bote === nb.id;
+        if (quiere && !tiene) await db.save({ ...g, bote: nb.id, payer: holderEn(nb, g.groupId) || g.payer });
+        else if (!quiere && tiene) await db.save({ ...g, bote: null });
+      }
+      toast(b ? 'Bote guardado 💰' : 'Bote creado 💰'); showGroup(gid); return false;
+    },
+  });
+}
 function paysSection(gid) {
   const pays = db.list('gpay').filter(p => p.groupId === gid).sort((a, b) => (b.date || '').localeCompare(a.date || ''));
   const cfMark = p => p.origen ? '<span class="chip" title="Está también en Mi Cuentario">✔ Mi Cuentario</span>'
@@ -6346,7 +6456,7 @@ function payForm(gid, p = null, pre = {}) {
 // Regalos del grupo comprados por «to» en los que «from» aún tiene algo que pagar (del más antiguo al más nuevo). Versión 139
 function payDebeGifts(gid, from, to) {
   if (!from || !to || from === to) return [];
-  return gifts().filter(g => g.groupId === gid && bought(g) && (g.payer || db.userId()) === to && splitOf(g, from) > 0)
+  return gifts().filter(g => g.groupId === gid && bought(g) && !delBote(g) && (g.payer || db.userId()) === to && splitOf(g, from) > 0)
     .sort((a, b) => (a.created || a.updated_at || '').localeCompare(b.created || b.updated_at || ''))
     .map(g => { const parte = Math.round(splitOf(g, from) * num(g.price) * 100) / 100; return { g, parte, falta: Math.round((parte - pagadoDe(g, from, to)) * 100) / 100 }; })
     .filter(x => x.falta > 0.005);
@@ -6386,7 +6496,7 @@ function pagadoDe(g, u, payer, cAqui) {
   const ps = db.list('gpay').filter(p => p.groupId === g.groupId && p.from === u && p.to === payer);
   const unido = id => sum(ps.filter(p => p.giftId === id).map(p => num(p.amount)));
   let bolsa = sum(ps.filter(p => !p.giftId || !db.items.get(p.giftId) || db.items.get(p.giftId).deleted).map(p => num(p.amount)));
-  const gs = gifts().filter(x => x.groupId === g.groupId && bought(x) && (x.payer || db.userId()) === payer && x.id !== g.id && splitOf(x, u) > 0)
+  const gs = gifts().filter(x => x.groupId === g.groupId && bought(x) && !delBote(x) && (x.payer || db.userId()) === payer && x.id !== g.id && splitOf(x, u) > 0)
     .sort((a, b) => (a.created || a.updated_at || '').localeCompare(b.created || b.updated_at || ''));
   const parteAqui = cAqui ? (cAqui[u] || 0) / 100 : splitOf(g, u) * num(g.price), clave = x => x.created || x.updated_at || '';
   for (const x of gs) if (clave(x) <= clave(g)) bolsa -= Math.min(Math.max(0, bolsa), Math.max(0, splitOf(x, u) * num(x.price) - unido(x.id)));   // los más antiguos se cubren antes
