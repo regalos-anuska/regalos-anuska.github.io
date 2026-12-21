@@ -1,7 +1,14 @@
 {
-  "versionCode": 23,
-  "versionName": "3.2",
+  "versionCode": 24,
+  "versionName": "3.3",
   "changes": [
+    {
+      "code": 24,
+      "name": "3.3",
+      "items": [
+        "📥 Al compartir algo con Mi Regalario desde otra app (un seguimiento, un producto…), esa app ya no se queda con Mi Regalario encima"
+      ]
+    },
     {
       "code": 23,
       "name": "3.2",
