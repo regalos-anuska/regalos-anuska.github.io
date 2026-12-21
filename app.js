@@ -52,6 +52,35 @@ const trackNombre = u => { try { return new URL(u).hostname.replace(/^(www|m|t|t
 const trackPoner = (g, u) => u === g.track ? {} : { track: u, trackD: todayISO(), trackOld: g.track ? [{ u: g.track, d: g.trackD || '' }, ...(g.trackOld || [])].filter(t => t.u !== u) : (g.trackOld || []).filter(t => t.u !== u) };
 // Quita uno (el n.º i de trackList); si era el más reciente, pasa a serlo el siguiente
 const trackQuitar = (g, i) => { const l = trackList(g); l.splice(i, 1); return { track: l[0]?.u || '', trackD: l[0]?.d || '', trackOld: l.slice(1) }; };
+// 🚚 Compartir un enlace de seguimiento con la app (versión 148): se reconoce por la web o por las palabras del enlace o del texto
+const TRACK_RE = /track|seguim|localiza|rastre|envio|envío|shipment|parcel|paquete|delivery|cainiao|17track|aftership|correos|seur|\bgls|mrw|dhl|ups\.com|fedex|nacex|ctt\.|tipsa|zeleris|celeritas|inpost|packlink|yunexpress|4px|parcelsapp|ontime|spring-gds|asendia|logistic|progress-tracker|ship-track/i;
+// Solo la web y la ruta del enlace (no lo de después de «?»: muchas tiendas ponen «tracking=…» en los enlaces de productos)
+const esSeguimiento = (url, texto) => { let w = url; try { const x = new URL(url); w = x.hostname + x.pathname; } catch { } return TRACK_RE.test(w) || /seguimiento|tracking|n[úu]mero de env[ií]o|rastre/i.test((texto || '').replace(/https?:\/\/\S+/g, '')); };
+// Pedidos a los que se puede poner: primero los que no tienen seguimiento, luego por fecha del evento
+const pedidosParaTrack = () => gifts().filter(g => g.status === 'pedido')
+  .sort((a, b) => (!!a.track - !!b.track) || String(eventOf(a.eventId)?.date || '9').localeCompare(String(eventOf(b.eventId)?.date || '9')));
+function trackRecibido(url, otraCosa) {
+  const u = trackOk(url) || url, ps = pedidosParaTrack();
+  openSheet({
+    title: '🚚 ¿De qué pedido es?',
+    body: `<p class="muted small" style="margin-top:0;word-break:break-all">Enlace de seguimiento de <b>${esc(trackNombre(u))}</b>. Toca el regalo al que pertenece:</p>
+      ${ps.map(g => `<button type="button" class="card row clickable trk-pick" data-pick="${g.id}" style="width:100%;text-align:left">
+        ${g.photo ? `<img class="thumb" src="${g.photo}" alt="">` : '<div class="thumb">🎁</div>'}
+        <div class="grow"><div class="title">${esc(g.title)}</div><div class="muted small">${esc([person(g.personId)?.name, eventOf(g.eventId) && evName(eventOf(g.eventId))].filter(Boolean).join(' · '))}</div>
+        <div class="muted small">${g.track ? `🚚 Ya tiene ${trackList(g).length === 1 ? 'un seguimiento' : trackList(g).length + ' seguimientos'}: este será el más reciente` : '⏳ Sin seguimiento'}</div></div></button>`).join('')}
+      <p class="muted small">¿No está? Si aún es una 💡 idea, pásala antes a 📦 Pedido y vuelve a compartir el enlace.</p>
+      <div class="btn-row"><button type="button" class="btn secondary" id="trkOtra">No es un seguimiento: otras opciones</button></div>`,
+    onOpen: form => {
+      form.querySelectorAll('[data-pick]').forEach(b => b.addEventListener('click', async () => {
+        const g = db.items.get(b.dataset.pick); if (!g) return;
+        if (g.track === u) { closeSheet(); return toast('Ese enlace ya estaba en «' + g.title + '»'); }
+        await db.save({ ...g, ...trackPoner(g, u) }); closeSheet();
+        toast(`🚚 Seguimiento añadido a «${g.title}»${g.track ? ' (el anterior queda guardado)' : ''}`, 3500);
+      }));
+      form.querySelector('#trkOtra').onclick = () => otraCosa();
+    },
+  });
+}
 function trackForm(g) {
   const l = trackList(g);
   openSheet({
@@ -1240,6 +1269,25 @@ function startShare(pid, evId) {
   });
 }
 
+// ↩️ Dejar de compartir (versión 148): para un grupo en el que solo estoy yo (p. ej. se pulsó «🤝 Compartir» sin querer).
+// Los regalos vuelven a ser míos, con su persona y evento (los del glink), y salgo del grupo (no se pueden borrar grupos; queda vacío).
+const soloYo = gid => { const ms = members(gid); return ms.length === 1 && ms[0].user_id === db.userId(); };
+async function dejarDeCompartir(gid) {
+  const info = groupInfo[gid], l = glinkOf(gid);
+  if (!info || !soloYo(gid)) return toast('Ya hay más gente en este grupo: no se puede dejar de compartir así.', 4000);
+  if (!l) return toast('No encuentro a qué persona y evento pertenece este grupo. Prueba a sincronizar.', 4000);
+  const gs = db.list('gift').filter(g => g.groupId === gid);
+  if (!confirm(`¿Dejar de compartir los regalos de ${info.person_name || 'esta persona'}?\n\n${gs.length ? `${gs.length === 1 ? 'Su regalo vuelve' : `Sus ${gs.length} regalos vuelven`} a ser solo ${gs.length === 1 ? 'tuyo' : 'tuyos'}, en el mismo evento.` : 'No tiene regalos.'} El grupo se borra.`)) return;
+  for (const g of gs) {
+    const { groupId, payer, split, splitEur, fuera, cfPend, cfBy, _map, ...rest } = g;
+    await db.save({ ...rest, personId: l.personId, eventId: l.eventId });
+  }
+  for (const p of db.list('gpay').filter(p => p.groupId === gid)) await db.remove(p.id);
+  await db.remove(l.id);
+  try { await db.api(`group_members?group_id=eq.${gid}&user_id=eq.${db.userId()}`, { method: 'DELETE', headers: { Prefer: 'return=minimal' } }); }
+  catch (e) { toast('Los regalos ya son solo tuyos, pero no se ha podido borrar el grupo: ' + e.message, 5000); }
+  closeSheet(); await refreshGroups(); render(); toast('↩️ Hecho: ya no está compartido');
+}
 function showGroup(gid) {
   const info = groupInfo[gid];
   if (!info) return toast('Todavía no tengo los datos de ese grupo. Prueba a sincronizar.');
@@ -1287,6 +1335,8 @@ function showGroup(gid) {
       ${paysSection(gid)}
       <p class="muted small">Los regalos compartidos llevan 🤝. Al abrir uno, en «Lo pagó» se elige quién lo pagó. En tus cuentas solo cuenta tu parte.</p>
       ${l && eventOf(l.eventId) ? `<div class="btn-row"><button type="button" class="btn secondary" id="goEvent">Ver los regalos</button></div>` : ''}
+      ${soloYo(gid) ? `<div class="btn-row"><button type="button" class="btn secondary" id="unshareGroup">↩️ Dejar de compartir (quedármelo)</button></div>
+      <p class="muted small" style="margin-top:4px">Solo estás tú en este grupo: sus regalos vuelven a ser solo tuyos, en ${esc(info.person_name || 'su persona')}${info.event_name ? ' · ' + esc(info.event_name) : ''}, y el grupo se borra.</p>` : ''}
       <div class="btn-row"><button type="button" class="btn danger small" id="leaveGroup">🚪 Salir de este grupo</button></div>`,
     onOpen: f => {
       bindPays(f, gid);
@@ -1299,6 +1349,7 @@ function showGroup(gid) {
       };
       f.querySelector('#linkIt')?.addEventListener('click', () => linkGroupForm(gid));
       // Salir del grupo (versión 105): los regalos compartidos dejan de verse en este aparato; los demás siguen con ellos
+      f.querySelector('#unshareGroup')?.addEventListener('click', () => dejarDeCompartir(gid));
       f.querySelector('#leaveGroup').onclick = async () => {
         const mine = balance(uid);
         if (!confirm(`¿Salir del grupo de ${info.person_name}?${Math.abs(mine) > 0.01 ? `\n\nOjo: ${mine > 0 ? `te deben ${eur(mine)}` : `debes ${eur(-mine)}`}. Arregladlo antes.` : ''}\n\nDejarás de ver sus regalos compartidos; los demás seguirán con ellos.`)) return;
@@ -1422,7 +1473,7 @@ function newPasswordForm(fromEmail) {
 
 // 🎁 Novedades: se enseñan una vez al abrir cuando hay algo nuevo desde la última vez (localStorage.newsSeen).
 // Al cambiar la app con algo que se note, añadir una entrada arriba con el número de versión nuevo.
-const WEB_V = 147;
+const WEB_V = 149;
 const NEWS = [
   [147, ['🚚 Varios seguimientos en un mismo pedido: si el envío cambia de empresa (pasa mucho con los de China), toca el ✏️ junto a «Ver seguimiento» y añade el enlace nuevo. «Ver seguimiento» abre siempre el más reciente, y desde el ✏️ puedes abrir o quitar cualquiera de los guardados.']],
   [146, ['📜 Nuevo: el Historial de regalos, con su botón en la barra de abajo. Busca lo que ya has regalado (por ejemplo, «masajeador») y filtra por persona, año, evento, cómo acabó o quién lo regaló.', '🎄 Al día siguiente de cada evento te pregunta qué pasó con tus regalos: entregado, aún no, lo guardo para otra ocasión, es para otra persona o lo devolví. En la ficha de cada persona, lo de eventos pasados queda plegado por años, y aparte las 💡 ideas que no usaste.', '⚠️ Si apuntas algo parecido a lo que ya le regalaste a esa persona, te avisa.', '✍️ Puedes apuntar regalos de años anteriores, y 📄 enviar el historial en PDF por WhatsApp. Si quien lo recibe usa Mi Regalario, puede 📥 meterlo en su propio historial: le pregunta quién es quién y se acuerda para la próxima vez.']],
@@ -5343,6 +5394,9 @@ async function processShared(sh) {
   const fullText = [sh.title, sh.text, sh.url].filter(Boolean).join('\n').trim();
   const url = sh.url || (fullText.match(/https?:\/\/\S+/) || [])[0] || '';
   const cleanText = fullText.replace(/https?:\/\/\S+/g, '').trim();
+  // 🚚 ¿Es un enlace de seguimiento? (versión 148) → «¿De qué pedido es?»
+  const otraCosa = () => processShared({ ...sh, noTrack: true });
+  if (url && !images.length && !sh.noTrack && esSeguimiento(url, fullText) && pedidosParaTrack().length) return trackRecibido(url, otraCosa);
 
   openSheet({
     title: 'Recibido',
@@ -5354,7 +5408,8 @@ async function processShared(sh) {
       <div class="btn-row"><button type="button" class="btn" id="asWish">🕵️ Añadir a sus pistas</button></div>
       <div class="btn-row"><button type="button" class="btn secondary" id="asGift">🎁 Crear un regalo con esto</button></div>
       <div class="btn-row"><button type="button" class="btn secondary" id="asMine">⭐ A mis deseos (lo quiero yo)</button></div>
-      <div class="btn-row"><button type="button" class="btn secondary" id="asLetter">✉️ Guardar como carta</button></div>`,
+      <div class="btn-row"><button type="button" class="btn secondary" id="asLetter">✉️ Guardar como carta</button></div>
+      ${url && pedidosParaTrack().length ? `<div class="btn-row"><button type="button" class="btn secondary" id="asTrack">🚚 Es el seguimiento de un pedido</button></div>` : ''}`,
     onOpen: form => {
       form.querySelector('#asWish').onclick = async () => {
         const personId = form.personId.value;
@@ -5374,6 +5429,7 @@ async function processShared(sh) {
         go('lista', 'me');
         myWishForm({ title: (sh.title || (url ? '' : cleanText.split('\n')[0]) || '').slice(0, 90), url, image: images[0] || null, note: url ? cleanText.slice(0, 300) : '' });
       };
+      form.querySelector('#asTrack')?.addEventListener('click', () => trackRecibido(url, otraCosa));
       form.querySelector('#asLetter').onclick = async () => {
         const personId = form.personId.value;
         if (!personId) return toast('Elige la persona');
