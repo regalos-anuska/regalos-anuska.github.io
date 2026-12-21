@@ -44,23 +44,41 @@ function askIdeaNext(g) {
 }
 // 🚚 Seguimiento de un pedido (versión 121): campo `track` del regalo. Solo se enseña en «Pedido»; al pasar a otro estado no se borra.
 const trackOk = u => /^https?:\/\/\S+\.\S+/i.test(u) ? u : /^[\w-]+(\.[\w-]+)+(\/\S*)?$/.test(u) ? 'https://' + u : null;
+// Varios seguimientos (versión 147): si el envío cambia de empresa, se añade otro. `track` = el más reciente (lo que abre
+// «Ver seguimiento»; así todo lo demás sigue igual), `trackD` = su fecha, `trackOld` = [{u, d}] los anteriores, el más nuevo primero.
+const trackList = g => g.track ? [{ u: g.track, d: g.trackD || '' }, ...(g.trackOld || [])] : [];
+const trackNombre = u => { try { return new URL(u).hostname.replace(/^(www|m|t|track|tracking|global)\./, ''); } catch { return u; } };
+// Pone un enlace nuevo como el más reciente (el que había pasa a «anteriores»)
+const trackPoner = (g, u) => u === g.track ? {} : { track: u, trackD: todayISO(), trackOld: g.track ? [{ u: g.track, d: g.trackD || '' }, ...(g.trackOld || [])].filter(t => t.u !== u) : (g.trackOld || []).filter(t => t.u !== u) };
+// Quita uno (el n.º i de trackList); si era el más reciente, pasa a serlo el siguiente
+const trackQuitar = (g, i) => { const l = trackList(g); l.splice(i, 1); return { track: l[0]?.u || '', trackD: l[0]?.d || '', trackOld: l.slice(1) }; };
 function trackForm(g) {
+  const l = trackList(g);
   openSheet({
     title: '🚚 Seguimiento del pedido',
     body: `<p class="muted small" style="margin-top:0">${esc(g.title)}</p>
-      <label class="field"><span>Enlace de seguimiento (cópialo del correo o de la app de la tienda)</span>
-        <input name="track" value="${esc(g.track || '')}" placeholder="https://…" inputmode="url" autocomplete="off"></label>
-      ${g.track ? `<button type="button" class="btn secondary" id="trkOpen" style="width:100%">🚚 Ver seguimiento</button>
-      <button type="button" class="btn danger" id="trkDel" style="width:100%;margin-top:10px">Quitar el enlace</button>` : ''}`,
+      ${l.length ? `<div class="trk-list">${l.map((t, i) => `<div class="trk-row">
+        <div class="grow"><b>${esc(trackNombre(t.u))}</b>${i === 0 && l.length > 1 ? ' <span class="chip track trk-new">el más reciente</span>' : ''}<div class="muted small">${t.d ? 'Añadido el ' + fmtDate(t.d) : 'Añadido antes'}</div></div>
+        <button type="button" class="chip track" data-trk-go="${i}">🚚 Ver</button><button type="button" class="chip" data-trk-del="${i}" title="Quitar este enlace">🗑</button></div>`).join('')}</div>` : ''}
+      <label class="field"><span>${l.length ? '＋ Añadir otro enlace (si el envío ha cambiado de empresa)' : 'Enlace de seguimiento (cópialo del correo o de la app de la tienda)'}</span>
+        <input name="track" placeholder="https://…" inputmode="url" autocomplete="off"></label>
+      ${l.length > 1 ? '<p class="muted small">«Ver seguimiento» en la lista abre siempre el más reciente.</p>' : ''}`,
     onOpen: form => {
-      form.querySelector('#trkOpen')?.addEventListener('click', () => openExternal(g.track));
-      form.querySelector('#trkDel')?.addEventListener('click', async () => { await db.save({ ...db.items.get(g.id), track: '' }); closeSheet(); toast('Enlace quitado'); });
-      setTimeout(() => { if (!g.track) form.elements.track.focus(); }, 80);
+      form.querySelectorAll('[data-trk-go]').forEach(b => b.addEventListener('click', () => openExternal(l[+b.dataset.trkGo].u)));
+      form.querySelectorAll('[data-trk-del]').forEach(b => b.addEventListener('click', async () => {
+        const g2 = db.items.get(g.id), t = trackList(g2)[+b.dataset.trkDel];
+        if (!t || !confirm(`¿Quitar el enlace de ${trackNombre(t.u)}?`)) return;
+        await db.save({ ...g2, ...trackQuitar(g2, +b.dataset.trkDel) }); toast('Enlace quitado');
+        const g3 = db.items.get(g.id); if (trackList(g3).length) trackForm(g3); else closeSheet();
+      }));
+      setTimeout(() => { if (!l.length) form.elements.track.focus(); }, 80);
     },
     onSave: async fd => {
       const v = String(fd.get('track') || '').trim(), u = v ? trackOk(v) : '';
       if (u === null) throw new Error('Eso no parece un enlace. Pega la dirección completa (empieza por https://).');
-      await db.save({ ...db.items.get(g.id), track: u }); toast(u ? 'Seguimiento guardado 🚚' : 'Enlace quitado');
+      if (!u) return;
+      const g2 = db.items.get(g.id);
+      await db.save({ ...g2, ...trackPoner(g2, u) }); toast('Seguimiento guardado 🚚');
     },
   });
 }
@@ -621,7 +639,7 @@ function giftRow(g, showPerson = true, showEvent = true) {
       <div class="chips wrap" style="padding:5px 0 0">
         <button class="chip st-${st[0]}" data-act="cycle" data-id="${g.id}" title="Pulsa para pasar al siguiente estado">${st[2]} ${st[1]}</button>
         ${g.groupId ? `<span class="chip giver">🤝 ${bought(g) && g.payer ? 'pagó ' + esc(memberName(g.groupId, g.payer)) : 'compartido'}</span>` : isMine(g) ? '' : `<span class="chip giver">de ${esc(giverName(g))}${g.reimbursed ? ' ✔' : ''}</span>`}
-        ${g.status === 'pedido' ? (g.track ? `<button type="button" class="chip track" data-act="track-go" data-id="${g.id}" title="Abrir el seguimiento del envío">🚚 Ver seguimiento</button><button type="button" class="chip" data-act="track" data-id="${g.id}" title="Cambiar o quitar el enlace de seguimiento">✏️</button>${pedTarde(g)}`
+        ${g.status === 'pedido' ? (g.track ? `<button type="button" class="chip track" data-act="track-go" data-id="${g.id}" title="Abrir el seguimiento más reciente del envío">🚚 Ver seguimiento${g.trackOld?.length ? ` <small>·${g.trackOld.length + 1}</small>` : ''}</button><button type="button" class="chip" data-act="track" data-id="${g.id}" title="Ver todos los enlaces, añadir otro o quitarlos">✏️</button>${pedTarde(g)}`
           : g.entrega?.d ? `${entregaChip(g)}${pedTarde(g)}`
           : `<button type="button" class="chip" data-act="track" data-id="${g.id}" title="Pegar el enlace de seguimiento del envío">＋ 🚚 Seguimiento</button><button type="button" class="chip" data-act="entrega" data-id="${g.id}" title="Sin seguimiento: te lo traen o lo recoges un día acordado">＋ 📅 Entrega acordada</button>${preguntale(g)}${pedTarde(g)}`) : ''}
         ${g.luego && g.status !== 'entregado' && !g.final ? '<span class="chip" title="Me dijiste que aún no se lo habías dado">⏳ Aún sin dar</span>' : ''}
@@ -1404,8 +1422,9 @@ function newPasswordForm(fromEmail) {
 
 // 🎁 Novedades: se enseñan una vez al abrir cuando hay algo nuevo desde la última vez (localStorage.newsSeen).
 // Al cambiar la app con algo que se note, añadir una entrada arriba con el número de versión nuevo.
-const WEB_V = 146;
+const WEB_V = 147;
 const NEWS = [
+  [147, ['🚚 Varios seguimientos en un mismo pedido: si el envío cambia de empresa (pasa mucho con los de China), toca el ✏️ junto a «Ver seguimiento» y añade el enlace nuevo. «Ver seguimiento» abre siempre el más reciente, y desde el ✏️ puedes abrir o quitar cualquiera de los guardados.']],
   [146, ['📜 Nuevo: el Historial de regalos, con su botón en la barra de abajo. Busca lo que ya has regalado (por ejemplo, «masajeador») y filtra por persona, año, evento, cómo acabó o quién lo regaló.', '🎄 Al día siguiente de cada evento te pregunta qué pasó con tus regalos: entregado, aún no, lo guardo para otra ocasión, es para otra persona o lo devolví. En la ficha de cada persona, lo de eventos pasados queda plegado por años, y aparte las 💡 ideas que no usaste.', '⚠️ Si apuntas algo parecido a lo que ya le regalaste a esa persona, te avisa.', '✍️ Puedes apuntar regalos de años anteriores, y 📄 enviar el historial en PDF por WhatsApp. Si quien lo recibe usa Mi Regalario, puede 📥 meterlo en su propio historial: le pregunta quién es quién y se acuerda para la próxima vez.']],
   [143, ['📅 Pedidos sin seguimiento con «Entrega acordada»: si te lo traen a casa o lo recoges en la tienda un día concreto, ponle la fecha (y la hora o el sitio). Sale aparte en «📦 Pedidos que espero», te avisa en la campanita el día antes y ese mismo día, y al abrir la app te sale un aviso grande. Con las notificaciones activadas, también te suena en el móvil ese día.']],
   [142, ['🧳 En «¿Dónde lo has guardado?», ✏️ Mis sitios: cambia el icono de cada sitio o bórralo. Tus sitios se ven igual en el móvil y en el PC.', '💻 En el ordenador, las filas de botones que no caben bajan a otra línea en vez de cortarse.']],
@@ -4402,7 +4421,8 @@ function giftForm(g = {}, defaults = {}, opts = {}) {
       </div></div>
       <div class="field" id="trackRow" ${g.status === 'pedido' ? '' : 'hidden'}><label class="field" style="margin:0"><span>🚚 Enlace de seguimiento (opcional)</span>
         <input name="track" value="${esc(g.track || '')}" placeholder="Pega aquí el enlace del envío" inputmode="url" autocomplete="off"></label>
-        ${g.track ? `<button type="button" class="link small" id="trackGo" style="margin-top:4px">🚚 Ver seguimiento ↗</button>` : ''}</div>
+        ${g.track ? `<button type="button" class="link small" id="trackGo" style="margin-top:4px">🚚 Ver seguimiento ↗</button>` : ''}
+        ${g.trackOld?.length ? `<div class="muted small">Hay ${g.trackOld.length === 1 ? 'otro enlace anterior guardado' : g.trackOld.length + ' enlaces anteriores guardados'}: los ves con el ✏️ junto a «Ver seguimiento» en la lista. Si cambias este enlace, el de ahora pasa a «anteriores».</div>` : ''}</div>
       ${guardField(g)}
       <label class="field"><span>¿Para qué evento?</span><select name="eventId" id="evSel"></select></label>
       ${g.groupId ? `<p class="muted small" style="margin:-6px 0 12px">🤝 Regalo compartido: la persona y el evento no se pueden cambiar.</p>` : ''}
@@ -4700,8 +4720,13 @@ ${shopField(g)}
       const status = fd.get('status') || 'idea';
       let pr = parsePrice(priceInput(fd));
       // 🚚 El enlace solo se cambia si está en «Pedido» (si no, se guarda el que tenía, por si vuelve a «Pedido»)
-      let track = g.track || '';
-      if (status === 'pedido') { const v = String(fd.get('track') || '').trim(); track = v ? trackOk(v) : ''; if (track === null) throw new Error('El enlace de seguimiento no parece un enlace: pega la dirección completa (https://…).'); }
+      let trk = {};
+      if (status === 'pedido') {
+        const v = String(fd.get('track') || '').trim(), u = v ? trackOk(v) : '';
+        if (u === null) throw new Error('El enlace de seguimiento no parece un enlace: pega la dirección completa (https://…).');
+        // Enlace nuevo → pasa a ser el más reciente (el de antes queda en «anteriores»); vacío → se quita y pasa a serlo el anterior
+        trk = u ? trackPoner(g, u) : g.track ? trackQuitar(g, 0) : {};
+      }
       // Un rango solo vale para ideas: al comprarlo, se pide el precio exacto (si no se ha escrito)
       if (status !== 'idea' && (isRange(pr) || (pr.price === null && isIdea(g)))) {
         const p = await askBoughtPrice({ title, ...pr });
@@ -4725,7 +4750,7 @@ ${shopField(g)}
         links: fd.getAll('link').map(s => s.trim()).filter(Boolean),
         shop: (fd.get('shop') || '').trim(),
         shopLoc: st.loc || null,
-        track,
+        ...trk,
         notes: fd.get('notes').trim(),
         photo: st.photo,
         // En el móvil el formulario ya ha buscado la foto; si en el PC no ha salido, el móvil lo intentará luego
