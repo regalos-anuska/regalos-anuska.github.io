@@ -288,18 +288,30 @@ function personStats(pid, evId = null) {
 const famLeftNote = st => st.famLeft ? `💶 te quedan ${eur(st.famLeft)} de la familia para sus regalos` : '';
 const familyNote = st => st.family ? `<div class="muted small" style="margin-top:4px">${st.famUsed ? `🛍 Comprado ${eur(st.bought)} − 💶 familia ${eur(st.famUsed)}${st.ms.some(m => !isReceived(m)) ? ' (previsto)' : ''} = <b>tu parte ${eur(st.spent)}</b>` : ''}${st.famUsed && st.famLeft ? '<br>' : ''}${famLeftNote(st)}</div>` : '';
 
-// Barra de presupuesto: verde = gastado; rayado claro = lo que sumarían las ideas
+// Color según lo gastado (versión 152): verde clarito que se oscurece poco a poco hasta el 100 %; hasta un 10 % de más, naranja; más, rojo
+const B_MARGEN = 0.10;
+function bNivel(spent, max) { return !max || spent <= max + 0.005 ? '' : spent <= max * (1 + B_MARGEN) + 0.005 ? 'poco' : 'mucho'; }
+const bTinta = (spent, max) => ({ poco: 'var(--orange-txt)', mucho: 'var(--red)' })[bNivel(spent, max)] || 'inherit';
+function bColor(spent, max) {
+  const n = bNivel(spent, max);
+  if (n) return n === 'poco' ? 'var(--orange)' : 'var(--red)';
+  const t = Math.min(1, spent / max), a = [143, 203, 168], b = [31, 77, 58];
+  return `rgb(${a.map((x, i) => Math.round(x + (b[i] - x) * t)).join(',')})`;
+}
+// Con rango: aviso si aún no se llega al mínimo
+const bFalta = (spent, min, max) => min && min < max && spent < min - 0.005 ? `<b class="b-falta">⚠️ faltan ${eur(min - spent)} para el mínimo</b>` : '';
+// Barra de presupuesto: color = gastado (bColor); rayado claro = lo que sumarían las ideas
 function budgetBar(spent, budget, ideas = 0, min = 0) {
   if (!budget) return '';
   spent = Math.max(0, spent);
   const pct = Math.min(100, spent / budget * 100);
   const pctI = Math.min(100 - pct, ideas / budget * 100);
-  return `<div class="bar ${spent > budget ? 'over' : ''}"><i style="width:${pct}%"></i><i class="ideas" style="width:${pctI}%"></i>${min && min < budget ? `<b class="minmark" style="left:${min / budget * 100}%"></b>` : ''}</div>`;
+  return `<div class="bar"><i style="width:${pct}%;background:${bColor(spent, budget)}"></i><i class="ideas" style="width:${pctI}%"></i>${min && min < budget ? `<b class="minmark" style="left:${min / budget * 100}%"></b>` : ''}</div>`;
 }
 // Presupuesto con rango (versión 105): «30–40 €» o «40 €»; y el estado: te pasas / te faltan para el mínimo / quedan
 const bTxt = (min, max) => min && min < max ? `${eur(min).replace(/\s*€$/, '')}–${eur(max)}` : eur(max);
-const bState = (spent, min, max) => spent > max ? `<b style="color:var(--red)">te pasas ${eur(spent - max)}</b>`
-  : min && spent < min ? `te faltan ${eur(min - spent)} para llegar a ${eur(min)}` : `quedan ${eur(max - spent)}`;
+const bState = (spent, min, max) => bNivel(spent, max) ? `<b style="color:${bTinta(spent, max)}">te pasas ${eur(spent - max)}</b>`
+  : bFalta(spent, min, max) || `quedan ${eur(max - spent)}`;
 // «30-40» → { min: 30, max: 40 }; «40» → { min: 0, max: 40 }; vacío → null
 function rangeIn(a, b) {
   a = num(String(a || '').replace(',', '.')); b = num(String(b || '').replace(',', '.'));
@@ -596,7 +608,7 @@ function viewPersonas() {
   ${fl.length ? `<button type="button" class="ped-line" data-act="faltan">🤔 Te falta pensar algo para <b>${[flP ? `${flP} ${flP === 1 ? 'persona' : 'personas'}` : '', flE ? `${flE} ${flE === 1 ? 'evento' : 'eventos'}` : ''].filter(Boolean).join(' y ')}</b><span class="ped-go">›</span></button>` : ''}
   <div class="stats" style="margin-bottom:4px">
     <div class="stat"><span class="muted">Presupuesto</span><b>${eur(totalBudget)}</b></div>
-    <div class="stat"><span class="muted">${totalFamily ? 'Tu parte' : 'Gastado (tuyo)'}</span><b style="color:${totalSpent > totalBudget && totalBudget ? 'var(--red)' : 'inherit'}">${eur(totalSpent)}</b>
+    <div class="stat"><span class="muted">${totalFamily ? 'Tu parte' : 'Gastado (tuyo)'}</span><b style="color:${bTinta(totalSpent, totalBudget)}">${eur(totalSpent)}</b>
       ${totalIdeas ? `<span class="muted small">+ ${eur(totalIdeas)} en ideas</span>` : ''}</div>
   </div>
   <p class="muted small" style="margin:0 4px 10px">${soonEvents().length ? 'Cuentan los próximos eventos: ' + soonEvents().map(e => esc(evName(e))).join(', ') + '.' : 'No hay eventos en los próximos meses.'}</p>
@@ -613,8 +625,8 @@ function viewPersonas() {
         <div class="title">${esc(p.name)}${!cumpleHoy && bdayTxt(p) ? ` <span class="chip" style="font-size:.72rem;padding:1px 7px;vertical-align:middle">🎂 ${bdayTxt(p)}</span>` : ''}</div>
         ${cumpleHoy ? `<div><span class="chip bday-chip">🎉 ¡Hoy cumple${nb.age ? ' ' + nb.age : ''}!</span></div>` : ''}
         <div class="muted small">${gs.length} regalo${gs.length === 1 ? '' : 's'}${evs.length ? ' · ' + evs.map(e => `${e.icon || '📅'}${gs.filter(g => g.eventId === e.id).length}`).join(' ') : ''}${pend ? ` · ${pend} sin envolver` : ''}</div>
-        <div class="muted small">${eur(spent)}${budget ? ` de ${bTxt(st.budgetMin, budget)}` : ''}${family ? ` · 💶 ${eur(family)} de la familia${st.famLeft ? ` (te quedan ${eur(st.famLeft)})` : ''}` : ''}${ideas ? ` · 💡 ${eur(ideas)} en ideas` : ''}${(() => { const k = wishesOf(p.id).filter(w => w.status === 'pending').length; return k ? ` · 🕵️ ${k} pista${k === 1 ? '' : 's'} por revisar` : ''; })()}</div>
-        ${budgetBar(spent, budget, ideas)}
+        <div class="muted small">${eur(spent)}${budget ? ` de ${bTxt(st.budgetMin, budget)}` : ''}${bFalta(spent, st.budgetMin, budget) ? ` · ${bFalta(spent, st.budgetMin, budget)}` : ''}${family ? ` · 💶 ${eur(family)} de la familia${st.famLeft ? ` (te quedan ${eur(st.famLeft)})` : ''}` : ''}${ideas ? ` · 💡 ${eur(ideas)} en ideas` : ''}${(() => { const k = wishesOf(p.id).filter(w => w.status === 'pending').length; return k ? ` · 🕵️ ${k} pista${k === 1 ? '' : 's'} por revisar` : ''; })()}</div>
+        ${budgetBar(spent, budget, ideas, st.budgetMin)}
       </div>
     </div>`;
   }).join('')}
@@ -926,7 +938,7 @@ function viewPersona(p) {
     <div class="muted">${budget ? `${st.family ? 'Tu parte' : 'Gastado'} ${eur(spent)} de ${bTxt(st.budgetMin, budget)} · ${bState(spent, st.budgetMin, budget)}` : `Gastado ${eur(spent)} (sin presupuesto)`}</div>
     ${budgetBar(spent, budget, ideas, st.budgetMin)}
     ${familyNote(st)}
-    ${ideas ? `<div class="muted small" style="margin-top:6px">💡 Ideas sin comprar: ${eur(ideas)}${budget ? ` · si las compras todas: ${eur(spent + ideas)} de ${eur(budget)}${spent + ideas > budget ? ' <b style="color:var(--red)">(te pasarías)</b>' : ''}` : ''}</div>` : ''}
+    ${ideas ? `<div class="muted small" style="margin-top:6px">💡 Ideas sin comprar: ${eur(ideas)}${budget ? ` · si las compras todas: ${eur(spent + ideas)} de ${eur(budget)}${bNivel(spent + ideas, budget) ? ` <b style="color:${bTinta(spent + ideas, budget)}">(te pasarías)</b>` : ''}` : ''}</div>` : ''}
     ${others ? `<div class="muted small" style="margin-top:6px">Además, encargos de otros: ${eur(others)}</div>` : ''}
     <div class="chips" style="justify-content:center;flex-wrap:wrap;margin-top:8px">${myEvents.length ? myEvents.map(e => `<button class="chip" data-act="open-event" data-id="${e.id}">${esc(evName(e))}</button>`).join('') : '<span class="muted small">No está en ningún evento próximo</span>'}</div>
     ${(n => n ? `<div class="small" style="margin-top:8px">🎂 Cumple el ${p.bday.d} de ${MESES[p.bday.m - 1]}${n.age ? ` (${n.age} años)` : ''} · ${whenTxt(n.days)}${!bdayEvent(p, n.iso) && n.days <= 90 ? ` <button class="chip" data-act="bday-event" data-id="${p.id}">＋ Crear evento</button>` : ''}</div>` : '')(nextBday(p))}
@@ -954,7 +966,7 @@ function viewPersona(p) {
     const s = personStats(p.id, e.id);
     return `<h2><span class="clickable" data-act="open-event" data-id="${e.id}">${esc(evName(e))}</span> (${l.length})${isPast(e) ? ' <span class="muted small">· pasado</span>' : ''}</h2>
       <div class="muted small" style="margin:-4px 4px 8px;display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-        ${s.budget || s.bought ? `<span>${eur(s.spent)}${s.budget ? ` de ${bTxt(s.budgetMin, s.budget)}` : ''}${s.family ? ` (💶 ${eur(s.family)} de la familia)` : ''}</span>` : ''}
+        ${s.budget || s.bought ? `<span>${eur(s.spent)}${s.budget ? ` de ${bTxt(s.budgetMin, s.budget)}` : ''}${!isPast(e) && bFalta(s.spent, s.budgetMin, s.budget) ? ` · ${bFalta(s.spent, s.budgetMin, s.budget)}` : ''}${s.family ? ` (💶 ${eur(s.family)} de la familia)` : ''}</span>` : ''}
         ${isPast(e) ? '' : `<button class="chip" data-act="edit-budget" data-person="${p.id}" data-event="${e.id}">€ ${s.budget ? 'Presupuesto' : 'Poner presupuesto'}</button>${shareChip(p.id, e.id)}`}
       </div>
       ${l.map(g => giftRow(g, false, false)).join('') || '<div class="muted small" style="margin:0 4px 10px">Sin regalos todavía.</div>'}`;
@@ -988,7 +1000,7 @@ function eventCard(ev) {
     <div class="grow">
       <div class="title">${esc(ev.name)}</div>
       <div class="muted small">${when}</div>
-      <div class="muted small">${s.n} persona${s.n === 1 ? '' : 's'} · ${s.gifts} regalo${s.gifts === 1 ? '' : 's'} · ${eur(s.spent)}${s.budget ? ` de ${bTxt(s.budgetMin, s.budget)}` : ''}${s.ideas ? ` · 💡 ${eur(s.ideas)}` : ''}</div>
+      <div class="muted small">${s.n} persona${s.n === 1 ? '' : 's'} · ${s.gifts} regalo${s.gifts === 1 ? '' : 's'} · ${eur(s.spent)}${s.budget ? ` de ${bTxt(s.budgetMin, s.budget)}` : ''}${!isPast(ev) && bFalta(s.spent, s.budgetMin, s.budget) ? ` · ${bFalta(s.spent, s.budgetMin, s.budget)}` : ''}${s.ideas ? ` · 💡 ${eur(s.ideas)}` : ''}</div>
       ${budgetBar(s.spent, s.budget, s.ideas, s.budgetMin)}
     </div>
   </div>`;
@@ -1037,7 +1049,7 @@ function viewEvento(ev) {
       <div class="ev-head" data-act="ev-fold" data-id="${p.id}" data-ev="${ev.id}">
         <div class="row">${avatar(p)}
           <div class="grow"><div class="title">${esc(p.name)} <span class="muted small">· ${st.gs.length} regalo${st.gs.length === 1 ? '' : 's'}</span></div>
-            <div class="muted small">${eur(st.spent)}${st.budget ? ` de ${bTxt(st.budgetMin, st.budget)}` : ' (sin presupuesto)'}${st.family ? ` · 💶 ${eur(st.family)} de la familia${st.famLeft ? ` (te quedan ${eur(st.famLeft)})` : ''}` : ''}${st.ideas ? ` · 💡 ${eur(st.ideas)} en ideas` : ''}</div>
+            <div class="muted small">${eur(st.spent)}${st.budget ? ` de ${bTxt(st.budgetMin, st.budget)}` : ' (sin presupuesto)'}${!isPast(ev) && bFalta(st.spent, st.budgetMin, st.budget) ? ` · ${bFalta(st.spent, st.budgetMin, st.budget)}` : ''}${st.family ? ` · 💶 ${eur(st.family)} de la familia${st.famLeft ? ` (te quedan ${eur(st.famLeft)})` : ''}` : ''}${st.ideas ? ` · 💡 ${eur(st.ideas)} en ideas` : ''}</div>
             ${budgetBar(st.spent, st.budget, st.ideas, st.budgetMin)}</div>
           <span class="ev-chev">${shut ? '▸' : '▾'}</span></div>
         <div class="chips" style="padding:8px 0 0;flex-wrap:wrap">
@@ -1497,7 +1509,7 @@ function newPasswordForm(fromEmail) {
 
 // 🎁 Novedades: se enseñan una vez al abrir cuando hay algo nuevo desde la última vez (localStorage.newsSeen).
 // Al cambiar la app con algo que se note, añadir una entrada arriba con el número de versión nuevo.
-const WEB_V = 151;
+const WEB_V = 152;
 const NEWS = [
   [150, ['💰 Nuevo: el Bote en los regalos a medias. Si dais dinero por adelantado a alguien para que compre los regalos, en 🤝 Compartido → «＋ Crear un bote» apuntas quién lo guarda y cuánto pone cada uno. En cada regalo, en «Lo pagó», eliges «💰 Del bote» y ese regalo no crea deudas; verás lo gastado y lo que queda. Sigue funcionando como siempre: si lo paga una persona, las demás le debéis vuestra parte.']],
   [147, ['🚚 Varios seguimientos en un mismo pedido: si el envío cambia de empresa (pasa mucho con los de China), toca el ✏️ junto a «Ver seguimiento» y añade el enlace nuevo. «Ver seguimiento» abre siempre el más reciente, y desde el ✏️ puedes abrir o quitar cualquiera de los guardados.']],
@@ -3383,7 +3395,7 @@ function moneySection(ps, famPending, evId = null) {
   return `${famPending ? `<div class="muted small" style="margin:0 4px 8px">Pendiente de que te den: <b>${eur(famPending)}</b> (previsto)</div>` : ''}
   ${withMoney.map(([p, st]) => `<div class="card">
       <div class="row">${avatar(p)}<div class="grow"><div class="title">${esc(p.name)}</div>
-        <div class="muted small">🛍 ${eur(st.bought)} − 💶 ${eur(st.famUsed)} = tu parte <b style="color:${st.budget && st.spent > st.budget ? 'var(--red)' : 'inherit'}">${eur(st.spent)}</b>${st.budget ? ` de ${eur(st.budget)}` : ''}${st.famLeft ? `<br>${famLeftNote(st)}` : ''}</div></div></div>
+        <div class="muted small">🛍 ${eur(st.bought)} − 💶 ${eur(st.famUsed)} = tu parte <b style="color:${bTinta(st.spent, st.budget)}">${eur(st.spent)}</b>${st.budget ? ` de ${eur(st.budget)}` : ''}${st.famLeft ? `<br>${famLeftNote(st)}` : ''}</div></div></div>
       <div style="margin-top:8px">
       ${st.ms.map(m => `<div class="money-line clickable" data-act="edit-money" data-id="${m.id}" style="gap:8px">
         <span class="grow">${esc(m.from || '¿?')}${evId ? '' : ` <span class="muted small">· ${esc(evName(eventOf(m.eventId)))}</span>`}</span>

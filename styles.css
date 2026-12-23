@@ -1,7 +1,7 @@
 :root {
   --green: #1f4d3a;
   --green-2: #2f6b52;
-  --red: #b3261e;
+  --red: #b3261e; --orange: #e08a1e; --orange-txt: #a85a00;
   --gold: #d9a441;
   --bg: #f6f3ee;
   --card: #ffffff;
@@ -87,7 +87,7 @@ h2 { font-size: 1rem; margin: 18px 4px 8px; color: var(--green); }
 .bar { display: flex; }
 .bar > i { display: block; height: 100%; background: var(--green-2); }
 .bar > i.ideas { background: repeating-linear-gradient(45deg, #c9d8cf 0 4px, #e6eee9 4px 8px); }
-.bar.over > i { background: var(--red); }
+.b-falta { color: var(--orange-txt); font-weight: 600; }
 
 .chip { display: inline-flex; align-items: center; gap: 4px; border-radius: 999px; padding: 3px 10px; font-size: .78rem; border: 1px solid var(--line); background: #fff; white-space: nowrap; }
 button.chip { cursor: pointer; }
