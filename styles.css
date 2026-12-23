@@ -347,3 +347,5 @@ h2.hist-year { margin: 18px 4px 4px; color: var(--green); }
 details.bote-per summary { cursor: pointer; margin-top: 6px; color: var(--muted, #6b6b6b); }
 details.bote-per .money-line span:last-child { text-align: right; }
 .money-line.pago-bote { opacity: .6; }
+#cloudWarn { max-width: 736px; margin: 10px max(12px, calc(50% - 368px)) 0; padding: 12px 14px; border-radius: var(--radius); background: #fdecea; border: 2px solid var(--red); }
+#cloudWarn .small { margin-top: 4px; }

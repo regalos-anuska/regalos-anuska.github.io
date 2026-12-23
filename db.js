@@ -88,7 +88,15 @@ export const isConfigured = () => !!(cfg().url && cfg().key);
 export const getSession = () => { try { return JSON.parse(localStorage.sbSession || 'null'); } catch { return null; } };
 
 export const syncState = { status: 'off', message: '', last: localStorage.lastSync || '' };
-function setStatus(status, message = '') { syncState.status = status; syncState.message = message; emit(); }
+// errDesde: desde cuándo falla la sincronización teniendo internet (para el aviso grande, versión 154)
+function setStatus(status, message = '') {
+  syncState.status = status; syncState.message = message;
+  if (status === 'ok' || status === 'off' || !navigator.onLine) syncState.errDesde = 0;
+  else if (status === 'error') syncState.errDesde ||= Date.now();
+  emit();
+}
+// Este aparato tenía cuenta y la sesión se ha cerrado sola (no con «Salir»): lo que se apunta no se sube
+export const sessionLost = () => !getSession() && !!localStorage.dataOwner && !localStorage.salioSolo;
 
 async function authReq(path, body) {
   const r = await fetch(cfg().url + '/auth/v1/' + path, {
@@ -97,7 +105,7 @@ async function authReq(path, body) {
     body: JSON.stringify(body),
   });
   const j = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(traduce(j.error_description || j.msg || j.message || ('Error ' + r.status)));
+  if (!r.ok) throw Object.assign(new Error(traduce(j.error_description || j.msg || j.message || ('Error ' + r.status))), { status: r.status });
   return j;
 }
 function traduce(m) {
@@ -118,6 +126,7 @@ function storeSession(j, email) {
     email: j.user?.email || email,
   };
   localStorage.sbSession = JSON.stringify(s);
+  localStorage.removeItem('salioSolo');
   return s;
 }
 // Los datos del dispositivo son de UNA cuenta (dataOwner). Si se entra con otra, se quitan de aquí
@@ -182,22 +191,31 @@ export async function setPassword(password) {
 }
 export async function logout() {
   localStorage.removeItem('sbSession');
+  localStorage.salioSolo = '1';
   setStatus('off');
 }
 async function resetPullMark() { await idb.del('meta', 'pulledUntil'); }
 
+// Renovar la sesión: una sola petición a la vez, y solo se cierra si el servidor dice que ya no vale
+// (versión 154: antes bastaba un fallo pasajero de la red o del servidor para quedarse sin sesión)
+let renovando = null;
+function renovar(s) {
+  return renovando ||= (async () => {
+    try {
+      return storeSession(await authReq('token?grant_type=refresh_token', { refresh_token: s.refresh_token }), s.email);
+    } catch (e) {
+      const now = getSession();
+      if (now && now.refresh_token !== s.refresh_token) return now;   // la ha renovado otra pestaña, o se ha vuelto a entrar
+      if (![400, 401, 403].includes(e.status)) throw new Error('No se ha podido conectar con la nube. Se volverá a intentar solo.');
+      if (now) localStorage.removeItem('sbSession');
+      throw new Error('La sesión ha caducado. Vuelve a entrar en Ajustes.');
+    } finally { renovando = null; }
+  })();
+}
 async function token() {
   let s = getSession();
   if (!s) return null;
-  if (Date.now() > s.expires_at) {
-    try {
-      const j = await authReq('token?grant_type=refresh_token', { refresh_token: s.refresh_token });
-      s = storeSession(j, s.email);
-    } catch (e) {
-      if (navigator.onLine) localStorage.removeItem('sbSession');
-      throw new Error('La sesión ha caducado. Vuelve a entrar en Ajustes.');
-    }
-  }
+  if (Date.now() > s.expires_at) s = await renovar(s);
   return s.access_token;
 }
 
@@ -316,8 +334,12 @@ export function userId() {
 export const pullGroup = groupId => pullWhere('group_id', groupId);
 // Igual, para una lista de deseos que me han compartido
 export const pullList = listId => pullWhere('list_id', listId);
-async function pullWhere(col, id) {
-  const rows = await rest(`items?select=id,data,updated_at&${col}=eq.` + encodeURIComponent(id));
+// Baja unos elementos concretos (los que faltan de una lista que sigo)
+export async function pullIds(ids) {
+  for (let i = 0; i < ids.length; i += 40) await applyRows(await rest('items?select=id,data,updated_at&id=in.(' + ids.slice(i, i + 40).join(',') + ')'));
+}
+const pullWhere = async (col, id) => applyRows(await rest(`items?select=id,data,updated_at&${col}=eq.` + encodeURIComponent(id)));
+async function applyRows(rows) {
   let changed = false;
   for (const row of rows) {
     const local = items.get(row.id);

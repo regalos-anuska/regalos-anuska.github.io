@@ -383,7 +383,30 @@ function render() {
   renderBell();
 }
 
+// Aviso grande en todas las pantallas (versión 154): la sesión se ha cerrado sola, o hace rato que no se puede subir nada.
+// Sin internet no sale: eso se arregla solo al volver la conexión.
+const sinSubir = () => db.sessionLost() || (navigator.onLine && db.syncState.errDesde && Date.now() - db.syncState.errDesde > 90000);
+function renderCloudWarn() {
+  let c = $('#cloudWarn');
+  if (!c) { c = document.createElement('div'); c.id = 'cloudWarn'; c.setAttribute('role', 'alert'); $('#view').before(c); }
+  c.hidden = !sinSubir();
+  if (c.hidden) { c.innerHTML = ''; return; }
+  const lost = db.sessionLost(), n = db.pendingCount();
+  const html = `<b>⚠️ Tus cambios no se están guardando en la nube</b>
+    <div class="small">${lost ? 'Se ha cerrado tu sesión.' : 'Algo falla al conectar.'} Los demás no ven lo que añades${n ? ` (tienes <b>${n} cambio${n === 1 ? '' : 's'} sin subir</b>)` : ''}, y tú no ves lo suyo.${lost ? ' Entra con tu cuenta de siempre y se subirá todo.' : ''}</div>
+    ${lost ? (ui.view === 'ajustes' ? '' : '<div class="btn-row"><button class="btn small" data-act="volver-entrar">Entrar</button></div>')
+      : '<div class="btn-row"><button class="btn small" data-act="sync-now">Volver a intentarlo</button></div>'}`;
+  if (c.dataset.h !== html || !c.innerHTML) { c.innerHTML = html; c.dataset.h = html; }
+}
+// Al guardar un deseo: si no se está subiendo, decirlo claro
+function toastLista(msg, ms) {
+  if (sinSubir()) toast('⚠️ Guardado solo en este aparato: los demás aún no lo ven.' + (db.sessionLost() ? ' Entra con tu cuenta en ⚙️ Ajustes.' : ''), 7000);
+  else if (db.getSession() && !navigator.onLine) toast('Guardado. Los demás lo verán cuando vuelva la conexión.', 4000);
+  else toast(msg, ms);
+}
+
 function renderSyncDot() {
+  renderCloudWarn();
   const d = $('#syncDot');
   d.className = 'sync-dot ' + ({ ok: 'ok', busy: 'busy', error: 'error' }[db.syncState.status] || '');
   d.title = db.syncState.status === 'error' ? db.syncState.message : 'Sincronización';
@@ -399,7 +422,7 @@ const movedCard = () => !['regalos-anuska.pages.dev', 'regalos-anuska.github.io'
   : `<div class="card" style="border:2px solid var(--gold);background:#fffbea"><b>📦 La app se ha mudado a ${NEW_HOME.replace('https://', '')}</b>
       <div class="small" style="margin:4px 0 8px">Ábrela en la dirección nueva y entra con tu cuenta: verás lo mismo.${db.getSession() ? '' : ' <b>Si usas la app sin cuenta, crea una antes aquí</b> (Ajustes) para no perder tus datos al cambiar.'}</div>
       <div class="btn-row"><a class="btn small" href="${NEW_HOME}/">Ir a la dirección nueva</a></div></div>`;
-const noAccountCard = () => db.getSession() ? '' : `<div class="card" style="border:2px solid var(--gold);background:#fffbea">
+const noAccountCard = () => db.getSession() || db.sessionLost() ? '' : `<div class="card" style="border:2px solid var(--gold);background:#fffbea">
   <b>⚠️ Estás usando la app sin cuenta.</b>
   <div class="small" style="margin:4px 0 8px">Tus datos solo están en este aparato: si lo pierdes o se borran, se pierden. Y sin cuenta no puedes compartir regalos ni listas de deseos, ni organizar un amigo invisible.</div>
   <div class="btn-row"><button class="btn small" data-act="welcome">Crear cuenta o entrar</button></div></div>`;
@@ -1511,7 +1534,7 @@ function newPasswordForm(fromEmail) {
 
 // 🎁 Novedades: se enseñan una vez al abrir cuando hay algo nuevo desde la última vez (localStorage.newsSeen).
 // Al cambiar la app con algo que se note, añadir una entrada arriba con el número de versión nuevo.
-const WEB_V = 153;
+const WEB_V = 154;
 const NEWS = [
   [150, ['💰 Nuevo: el Bote en los regalos a medias. Si dais dinero por adelantado a alguien para que compre los regalos, en 🤝 Compartido → «＋ Crear un bote» apuntas quién lo guarda y cuánto pone cada uno. En cada regalo, en «Lo pagó», eliges «💰 Del bote» y ese regalo no crea deudas; verás lo gastado y lo que queda. Sigue funcionando como siempre: si lo paga una persona, las demás le debéis vuestra parte.']],
   [147, ['🚚 Varios seguimientos en un mismo pedido: si el envío cambia de empresa (pasa mucho con los de China), toca el ✏️ junto a «Ver seguimiento» y añade el enlace nuevo. «Ver seguimiento» abre siempre el más reciente, y desde el ✏️ puedes abrir o quitar cualquiera de los guardados.']],
@@ -1936,7 +1959,7 @@ const myPaused = () => allMyWishes().filter(w => w.paused);
 async function pauseWish(w, on) {
   if (on) await db.save({ ...w, paused: true, pausedList: w.listId || '', listId: '' });
   else { const { pausedList, ...rest } = w; await db.save({ ...rest, paused: false, listId: pausedList || myListId() }); }
-  toast(on ? '⏸ Pausado: ya no lo ve nadie. Está al final de tu lista.' : '▶ Activado: vuelve a estar en tu lista para todos', 4000);
+  (on ? toast : toastLista)(on ? '⏸ Pausado: ya no lo ve nadie. Está al final de tu lista.' : '▶ Activado: vuelve a estar en tu lista para todos', 4000);
 }
 const followedLists = () => Object.values(listInfo.lists || {}).sort((a, b) => (a.owner_name || '').localeCompare(b.owner_name || '', 'es'));
 const listWishes = lid => db.list('mywish').filter(w => w.listId === lid).sort(byNew);
@@ -1971,6 +1994,7 @@ const wishLinks = w => (w.links?.length ? w.links : (w.url ? [w.url] : [])).filt
 const myWishLabel = w => w.title || (w.url ? shortLink(w.url) : 'Sin nombre');
 const linkList = ls => ls.map(u => `<a class="link small" href="${esc(u)}" target="_blank" rel="noopener" style="display:block">↗ Abrir ${esc(shortLink(u))}</a>`).join('');
 
+const pedidosYa = new Set();   // para no pedir sin parar el mismo
 async function refreshLists() {
   if (!db.getSession()) return;
   try {
@@ -1995,9 +2019,18 @@ async function refreshLists() {
     const pulled = JSON.parse(localStorage.pulledLists || '[]').filter(id => keep.has(id));
     for (const id of Object.keys(info.lists)) if (!pulled.includes(id)) { await db.pullList(id); pulled.push(id); }
     localStorage.pulledLists = JSON.stringify(pulled);
+    // Deseos míos que se guardaron antes de saber cuál es mi lista: yo los veía, pero no salían para nadie (versión 154)
+    if (mine) for (const w of db.list('mywish').filter(w => !w.listId && !w.paused)) await db.save({ ...w, listId: mine.id });
     // Deseos que la dueña ha pausado: el servidor ya no los manda; se olvidan aquí (vuelven si los activa)
     for (const id of Object.keys(info.lists)) {
-      const have = new Set((await db.api('items?select=id&list_id=eq.' + encodeURIComponent(id))).map(r => r.id));
+      const srv = await db.api('items?select=id,updated_at,deleted&list_id=eq.' + encodeURIComponent(id)), have = new Set(srv.map(r => r.id));
+      // Los que me faltan o tengo antiguos (la sincronización se los pudo saltar): se piden otra vez (versión 154)
+      const falta = srv.filter(r => {
+        const mio = db.items.get(r.id), k = r.id + r.updated_at;
+        if (mio ? Date.parse(r.updated_at) - Date.parse(mio.updated_at || 0) <= 1000 : r.deleted) return false;
+        return !pedidosYa.has(k) && pedidosYa.add(k);
+      }).map(r => r.id);
+      if (falta.length) { await db.pullIds(falta); diag(`Lista ${info.lists[id].owner_name || ''}: recuperados ${falta.length} cambios`); }
       const hid = listWishes(id).filter(w => !w.deleted && !have.has(w.id)).map(w => w.id);
       if (hid.length) await db.forget(hid);
     }
@@ -2151,7 +2184,7 @@ Si alguien ya lo tenía apuntado, se le avisará.`)) return;
         // En el móvil el formulario ya ha leído la tienda; si se guarda en el PC, el móvil lo intentará luego
         ...(st.photo || !url ? { previewTried: true } : tried(false)),
       });
-      toast('Guardado en tu lista');
+      toastLista('Guardado en tu lista');
     },
   });
 }
@@ -3477,7 +3510,7 @@ function viewAjustes() {
           <label class="field"><span>Dirección (Project URL)</span><input name="url" value="${esc(c.url)}" placeholder="https://xxxx.supabase.co" autocomplete="off"></label>
           <label class="field"><span>Clave pública (publishable / anon key)</span><input name="key" value="${esc(c.key)}" autocomplete="off"></label>
         </details>
-        <label class="field"><span>Correo</span><input name="email" type="email" autocomplete="username"></label>
+        <label class="field"><span>Correo</span><input name="email" type="email" autocomplete="username" value="${esc(db.dataOwnerEmail())}"></label>
         ${pwField('Contraseña (para cuentas nuevas, mínimo 8 caracteres)', 'password', 'current-password')}
         <div id="pw2Row" hidden>${pwField('Repite la contraseña (para crear la cuenta)', 'password2', 'new-password')}</div>
         <div class="btn-row"><button class="btn" data-act="login">Entrar</button><button class="btn secondary" data-act="signup">Crear cuenta</button></div>
@@ -5371,7 +5404,7 @@ async function chatSheet(raw, imageFiles, nameHint, opts = {}) {
         if (personId === '__me') {
           const n = await addMyWishes(items);
           closeSheet(); go('lista', 'me');
-          return toast(`${n} deseo${n === 1 ? '' : 's'} añadido${n === 1 ? '' : 's'} a tu lista${CAN_READ && links.length ? '. Buscando las fotos de las tiendas…' : ''}`, 4000);
+          return toastLista(`${n} deseo${n === 1 ? '' : 's'} añadido${n === 1 ? '' : 's'} a tu lista${CAN_READ && links.length ? '. Buscando las fotos de las tiendas…' : ''}`, 4000);
         }
         const n = await addWishes(personId, items);
         closeSheet(); go('persona', personId);
@@ -5464,7 +5497,7 @@ async function processShared(sh) {
       form.querySelector('#asMine').onclick = async () => {
         if (images.length > 1) {
           for (const [i, image] of images.entries()) await db.save({ kind: 'mywish', listId: myListId(), title: '', url: i === 0 ? url : '', image, price: null, note: cleanText.slice(0, 300), previewTried: true });
-          closeSheet(); go('lista', 'me'); toast(`${images.length} deseos añadidos a tu lista`); return;
+          closeSheet(); go('lista', 'me'); toastLista(`${images.length} deseos añadidos a tu lista`); return;
         }
         go('lista', 'me');
         myWishForm({ title: (sh.title || (url ? '' : cleanText.split('\n')[0]) || '').slice(0, 90), url, image: images[0] || null, note: url ? cleanText.slice(0, 300) : '' });
@@ -5862,6 +5895,7 @@ document.addEventListener('click', async e => {
     case 'map': openMap(db.items.get(id)); break;
     case 'photo-search': searchByPhoto(el); break;
     case 'welcome': welcomeSheet(); break;
+    case 'volver-entrar': go('ajustes'); setTimeout(() => $('#loginForm')?.scrollIntoView({ block: 'center' }), 200); break;
     case 'intro': introSheet(); break;
     case 'ev-tab': localStorage.evTab = el.dataset.v; render(); break;
     case 'ev-fold': {
