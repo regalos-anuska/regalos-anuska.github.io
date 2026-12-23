@@ -288,25 +288,27 @@ function personStats(pid, evId = null) {
 const famLeftNote = st => st.famLeft ? `💶 te quedan ${eur(st.famLeft)} de la familia para sus regalos` : '';
 const familyNote = st => st.family ? `<div class="muted small" style="margin-top:4px">${st.famUsed ? `🛍 Comprado ${eur(st.bought)} − 💶 familia ${eur(st.famUsed)}${st.ms.some(m => !isReceived(m)) ? ' (previsto)' : ''} = <b>tu parte ${eur(st.spent)}</b>` : ''}${st.famUsed && st.famLeft ? '<br>' : ''}${famLeftNote(st)}</div>` : '';
 
-// Color según lo gastado (versión 152): verde clarito que se oscurece poco a poco hasta el 100 %; hasta un 10 % de más, naranja; más, rojo
+// Hasta el 100 %, verde; hasta un 10 % de más, naranja; más, rojo (versión 152)
 const B_MARGEN = 0.10;
 function bNivel(spent, max) { return !max || spent <= max + 0.005 ? '' : spent <= max * (1 + B_MARGEN) + 0.005 ? 'poco' : 'mucho'; }
 const bTinta = (spent, max) => ({ poco: 'var(--orange-txt)', mucho: 'var(--red)' })[bNivel(spent, max)] || 'inherit';
-function bColor(spent, max) {
-  const n = bNivel(spent, max);
-  if (n) return n === 'poco' ? 'var(--orange)' : 'var(--red)';
-  const t = Math.min(1, spent / max), a = [143, 203, 168], b = [31, 77, 58];
-  return `rgb(${a.map((x, i) => Math.round(x + (b[i] - x) * t)).join(',')})`;
+// Degradado de la barra entera (versión 153): el oscuro está en el 100 % del presupuesto y se va destapando al gastar
+function bFondo(spent, max) {
+  const n = bNivel(spent, max), v = '#8fcba8 0%, #1f4d3a';
+  if (n === 'poco') return `linear-gradient(90deg, ${v} 65%, var(--orange) 88%)`;
+  if (n === 'mucho') return `linear-gradient(90deg, ${v} 45%, var(--orange) 68%, var(--red) 88%)`;
+  const pct = Math.max(0.1, Math.min(100, spent / max * 100));
+  return `linear-gradient(90deg, ${v} 100%) 0 0 / ${10000 / pct}% 100% no-repeat`;
 }
 // Con rango: aviso si aún no se llega al mínimo
 const bFalta = (spent, min, max) => min && min < max && spent < min - 0.005 ? `<b class="b-falta">⚠️ faltan ${eur(min - spent)} para el mínimo</b>` : '';
-// Barra de presupuesto: color = gastado (bColor); rayado claro = lo que sumarían las ideas
+// Barra de presupuesto: color = gastado (bFondo); rayado claro = lo que sumarían las ideas
 function budgetBar(spent, budget, ideas = 0, min = 0) {
   if (!budget) return '';
   spent = Math.max(0, spent);
   const pct = Math.min(100, spent / budget * 100);
   const pctI = Math.min(100 - pct, ideas / budget * 100);
-  return `<div class="bar"><i style="width:${pct}%;background:${bColor(spent, budget)}"></i><i class="ideas" style="width:${pctI}%"></i>${min && min < budget ? `<b class="minmark" style="left:${min / budget * 100}%"></b>` : ''}</div>`;
+  return `<div class="bar"><i style="width:${pct}%;background:${bFondo(spent, budget)}"></i><i class="ideas" style="width:${pctI}%"></i>${min && min < budget ? `<b class="minmark" style="left:${min / budget * 100}%"></b>` : ''}</div>`;
 }
 // Presupuesto con rango (versión 105): «30–40 €» o «40 €»; y el estado: te pasas / te faltan para el mínimo / quedan
 const bTxt = (min, max) => min && min < max ? `${eur(min).replace(/\s*€$/, '')}–${eur(max)}` : eur(max);
@@ -1509,7 +1511,7 @@ function newPasswordForm(fromEmail) {
 
 // 🎁 Novedades: se enseñan una vez al abrir cuando hay algo nuevo desde la última vez (localStorage.newsSeen).
 // Al cambiar la app con algo que se note, añadir una entrada arriba con el número de versión nuevo.
-const WEB_V = 152;
+const WEB_V = 153;
 const NEWS = [
   [150, ['💰 Nuevo: el Bote en los regalos a medias. Si dais dinero por adelantado a alguien para que compre los regalos, en 🤝 Compartido → «＋ Crear un bote» apuntas quién lo guarda y cuánto pone cada uno. En cada regalo, en «Lo pagó», eliges «💰 Del bote» y ese regalo no crea deudas; verás lo gastado y lo que queda. Sigue funcionando como siempre: si lo paga una persona, las demás le debéis vuestra parte.']],
   [147, ['🚚 Varios seguimientos en un mismo pedido: si el envío cambia de empresa (pasa mucho con los de China), toca el ✏️ junto a «Ver seguimiento» y añade el enlace nuevo. «Ver seguimiento» abre siempre el más reciente, y desde el ✏️ puedes abrir o quitar cualquiera de los guardados.']],
