@@ -157,6 +157,9 @@ const STATUS = [
   ['envuelto', 'Envuelto', '🎀'],
   ['entregado', 'Entregado', '✅'],
 ];
+// Filtros de estado (versión 155): se pueden marcar varios a la vez; volver a tocar uno lo desmarca; vacío = todos
+const marcar = (l, v) => !v ? [] : l.includes(v) ? l.filter(x => x !== v) : [...l, v];
+const conEstado = (g, l) => !l.length || l.includes(g.status || 'idea');
 const statusOf = k => STATUS.find(s => s[0] === k) || STATUS[0];
 // Orden por estado (idea → pedido → en casa → envuelto → entregado), y dentro, por nombre
 const statusIdx = g => Math.max(0, STATUS.findIndex(s => s[0] === (g.status || 'idea')));
@@ -328,7 +331,7 @@ const rangeField = (label, min, max, names = ['bmin', 'bmax']) => `<div class="f
 
 // ---------- Estado de la pantalla ----------
 // personId: en la vista 'persona' es la persona; en la vista 'evento', el evento
-const ui = { view: 'personas', personId: null, fStatus: '', fPlace: '', fEvent: 'next', cEvent: '', fPerson: '', search: '', showDiscarded: false };
+const ui = { view: 'personas', personId: null, fStatus: [], fPlace: '', fEvent: 'next', cEvent: '', fPerson: '', search: '', showDiscarded: false };
 
 function go(view, personId = null, push = true) {
   ui.view = view; ui.personId = personId;
@@ -934,24 +937,24 @@ function viewPersona(p) {
   const st = personStats(p.id);
   const { spent, ideas, others, budget } = st;
   const allP = gifts().filter(g => isFor(g, p.id));
-  if (ui.pStatus?.pid !== p.id) ui.pStatus = { pid: p.id, v: '' };
+  if (ui.pStatus?.pid !== p.id) ui.pStatus = { pid: p.id, v: [] };
   const fv = ui.pStatus.v;
-  const all = allP.filter(g => !fv || (g.status || 'idea') === fv);
+  const all = allP.filter(g => conEstado(g, fv));
   if (sortByStatus()) all.sort(byStatus);
   const pcnt = k => allP.filter(g => (g.status || 'idea') === k).length;
   const filterBar = allP.length > 1 ? `<h2>🎁 Regalos (${allP.length})</h2>
     <div class="chips" style="flex-wrap:wrap">
-      <button class="chip ${!fv ? 'on' : ''}" data-act="p-status" data-v="">Todos</button>
-      ${STATUS.filter(s => pcnt(s[0]) || fv === s[0]).map(s => `<button class="chip ${fv === s[0] ? 'on' : ''}" data-act="p-status" data-v="${s[0]}">${s[2]} ${s[1]} (${pcnt(s[0])})</button>`).join('')}
+      <button class="chip ${!fv.length ? 'on' : ''}" data-act="p-status" data-v="">Todos</button>
+      ${STATUS.filter(s => pcnt(s[0]) || fv.includes(s[0])).map(s => `<button class="chip ${fv.includes(s[0]) ? 'on' : ''}" aria-pressed="${fv.includes(s[0])}" data-act="p-status" data-v="${s[0]}">${s[2]} ${s[1]} (${pcnt(s[0])})</button>`).join('')}
       ${sortChip()}
-    </div>${fv && !all.length ? `<div class="muted small" style="margin:0 4px 10px">Ningún regalo «${statusOf(fv)[1]}».</div>` : ''}` : '';
+    </div>${fv.length > 1 && all.length ? marcados(all.length) : ''}${fv.length && !all.length ? `<div class="muted small" style="margin:0 4px 10px">Ningún regalo «${fv.map(k => statusOf(k)[1]).join('» ni «')}».</div>` : ''}` : '';
   const letters = db.list('letter').filter(l => l.personId === p.id)
     .sort((a, b) => (a.created_at || '').localeCompare(b.created_at || ''));
   // Regalos agrupados por evento: próximos, sin evento y, al final, los de eventos pasados
   const evs = events().filter(e => inEvent(e, p.id) || allP.some(g => g.eventId === e.id));
   const groups = [...evs.filter(e => !isPast(e)), null, ...evs.filter(isPast).reverse()]
     .map(e => [e, all.filter(g => e ? g.eventId === e.id : !eventOf(g.eventId))])
-    .filter(([e, l]) => l.length || (e && !isPast(e) && !fv));
+    .filter(([e, l]) => l.length || (e && !isPast(e) && !fv.length));
   const myEvents = activeEvents().filter(e => inEvent(e, p.id));
   // 🕰 Historial (1.ª tanda): los eventos pasados van plegados al final, por años; las ideas de eventos pasados, aparte («💡 Ideas sin usar»)
   const futuros = groups.filter(([e]) => !e || !isPast(e));
@@ -981,8 +984,8 @@ function viewPersona(p) {
   </div>
 
   ${filterBar}
-  ${futuros.length || pasados.length || sinUsar.length || hgifts().some(h => h.personId === p.id) ? futuros.map(grp).join('') + histPersona(pasados, sinUsar, grp, !!fv) + histPersonaBoton(p.id)
-    : fv ? '' : `<div class="empty">Todavía no hay regalos para ${esc(p.name)}.<br>Pulsa <b style="display:inline;font-size:1rem">+</b> para añadir uno.</div>`}
+  ${futuros.length || pasados.length || sinUsar.length || hgifts().some(h => h.personId === p.id) ? futuros.map(grp).join('') + histPersona(pasados, sinUsar, grp, !!fv.length) + histPersonaBoton(p.id)
+    : fv.length ? '' : `<div class="empty">Todavía no hay regalos para ${esc(p.name)}.<br>Pulsa <b style="display:inline;font-size:1rem">+</b> para añadir uno.</div>`}
 
   ${wishSection(p)}
   `;
@@ -1534,7 +1537,7 @@ function newPasswordForm(fromEmail) {
 
 // 🎁 Novedades: se enseñan una vez al abrir cuando hay algo nuevo desde la última vez (localStorage.newsSeen).
 // Al cambiar la app con algo que se note, añadir una entrada arriba con el número de versión nuevo.
-const WEB_V = 154;
+const WEB_V = 155;
 const NEWS = [
   [150, ['💰 Nuevo: el Bote en los regalos a medias. Si dais dinero por adelantado a alguien para que compre los regalos, en 🤝 Compartido → «＋ Crear un bote» apuntas quién lo guarda y cuánto pone cada uno. En cada regalo, en «Lo pagó», eliges «💰 Del bote» y ese regalo no crea deudas; verás lo gastado y lo que queda. Sigue funcionando como siempre: si lo paga una persona, las demás le debéis vuestra parte.']],
   [147, ['🚚 Varios seguimientos en un mismo pedido: si el envío cambia de empresa (pasa mucho con los de China), toca el ✏️ junto a «Ver seguimiento» y añade el enlace nuevo. «Ver seguimiento» abre siempre el más reciente, y desde el ✏️ puedes abrir o quitar cualquiera de los guardados.']],
@@ -3278,8 +3281,8 @@ function viewRegalos() {
   return `
   <input class="search" id="search" type="search" placeholder="Buscar regalo…" value="${esc(ui.search)}">
   <div class="chips">
-    <button class="chip ${ui.fStatus === '' ? 'on' : ''}" data-act="f-status" data-v="">Todos (${all.length})</button>
-    ${STATUS.map(s => `<button class="chip ${ui.fStatus === s[0] ? 'on' : ''}" data-act="f-status" data-v="${s[0]}">${s[2]} ${s[1]} (${cnt(s[0])})</button>`).join('')}
+    <button class="chip ${!ui.fStatus.length ? 'on' : ''}" data-act="f-status" data-v="">Todos (${all.length})</button>
+    ${STATUS.map(s => `<button class="chip ${ui.fStatus.includes(s[0]) ? 'on' : ''}" aria-pressed="${ui.fStatus.includes(s[0])}" data-act="f-status" data-v="${s[0]}">${s[2]} ${s[1]} (${cnt(s[0])})</button>`).join('')}
     ${sortChip()}
   </div>
   ${guardFiltro(all)}
@@ -3305,17 +3308,25 @@ function evFilter(g) {
   return g.eventId === ui.fEvent;
 }
 
+// Cuántos hay en total con varios estados marcados
+const marcados = n => `<p class="small" style="margin:0 4px 10px">🎁 <b>${n} regalo${n === 1 ? '' : 's'}</b> con lo que has marcado</p>`;
+// Repintar sin que las filas de botones vuelvan al principio
+function renderFiltros() {
+  const x = [...document.querySelectorAll('#view .chips')].map(c => c.scrollLeft);
+  render();
+  document.querySelectorAll('#view .chips').forEach((c, i) => { c.scrollLeft = x[i] || 0; });
+}
 function renderGiftList() {
   const box = $('#giftList'); if (!box) return;
   const q = ui.search.trim().toLowerCase();
   const list = gifts().filter(g =>
-    (!ui.fStatus || (g.status || 'idea') === ui.fStatus) &&
+    conEstado(g, ui.fStatus) &&
     evFilter(g) && placeOk(g) &&
     (!ui.fPerson || isFor(g, ui.fPerson)) &&
     (!q || (g.title + ' ' + (g.notes || '') + ' ' + (g.giver || '') + ' ' + (person(g.personId)?.name || '')).toLowerCase().includes(q))
   ).sort((a, b) => (sortByStatus() ? statusIdx(a) - statusIdx(b) : 0) || (person(a.personId)?.name || '~').localeCompare(person(b.personId)?.name || '~', 'es') || a.title.localeCompare(b.title, 'es'));
   // 📦 Viendo los pedidos: primero los que no tienen seguimiento (puede que aún no se hayan enviado), y los de evento más cercano arriba
-  if (ui.fStatus === 'pedido' && list.length) {
+  if (ui.fStatus.join() === 'pedido' && list.length) {
     const fecha = g => eventOf(g.eventId)?.date || '9999', porFecha = (a, b) => fecha(a).localeCompare(fecha(b));
     const sin = list.filter(g => !g.track && !g.entrega?.d).sort(porFecha), con = list.filter(g => g.track).sort(porFecha);
     const acord = list.filter(g => !g.track && g.entrega?.d).sort((a, b) => a.entrega.d.localeCompare(b.entrega.d));
@@ -3324,7 +3335,7 @@ function renderGiftList() {
       + (con.length ? `<h2 class="ped-h">🚚 Enviados, con seguimiento (${con.length})</h2>${con.map(g => giftRow(g)).join('')}` : '');
     return;
   }
-  box.innerHTML = list.length ? list.map(g => giftRow(g)).join('')
+  box.innerHTML = list.length ? (ui.fStatus.length > 1 ? marcados(list.length) : '') + list.map(g => giftRow(g)).join('')
     : `<div class="empty"><b>🎁</b>${gifts().length ? 'Ningún regalo con estos filtros.' : 'Aún no hay regalos. Pulsa + para añadir el primero.'}</div>`;
 }
 
@@ -5792,13 +5803,13 @@ document.addEventListener('click', async e => {
       offerUnmark(db.items.get(id));
       break;
     }
-    case 'f-status': ui.fStatus = el.dataset.v; render(); break;
-    case 'p-status': ui.pStatus = { pid: ui.personId, v: el.dataset.v }; render(); break;
+    case 'f-status': ui.fStatus = marcar(ui.fStatus, el.dataset.v); renderFiltros(); break;
+    case 'p-status': ui.pStatus = { pid: ui.personId, v: marcar(ui.pStatus?.pid === ui.personId ? ui.pStatus.v : [], el.dataset.v) }; renderFiltros(); break;
     case 'gift-sort': if (sortByStatus()) localStorage.removeItem('giftSort'); else localStorage.giftSort = 'status'; render(); break;
     case 'f-event': ui.fEvent = el.dataset.v; render(); break;
     case 'c-event': ui.cEvent = el.dataset.v; render(); break;
     case 'f-person': ui.fPerson = el.dataset.v; render(); break;
-    case 'f-place': ui.fPlace = el.dataset.v; if (ui.fPlace && ui.fStatus && !puedeGuardar(ui.fStatus)) ui.fStatus = ''; render(); break;
+    case 'f-place': ui.fPlace = el.dataset.v; if (ui.fPlace) ui.fStatus = ui.fStatus.filter(k => puedeGuardar(k)); render(); break;
     case 'guardar': guardarVentana(db.items.get(id)); break;
     case 'entrega': entregaForm(db.items.get(id)); break;
     case 'faltan': faltanVentana(); break;
@@ -5811,8 +5822,8 @@ document.addEventListener('click', async e => {
     case 'h-clear': ui.hQ = ui.hFin = ui.hPerson = ui.hYear = ui.hTipo = ui.hWho = ''; render(); break;
     case 'confirmar': { const e = eventOf(el.dataset.id); if (e) confirmarEvento(e); } break;
     case 'falta-add': closeSheet(); giftForm({}, { personId: el.dataset.person || '', eventId: el.dataset.event }); break;
-    case 'pedidos': ui.fStatus = 'pedido'; ui.fEvent = 'all'; ui.fPerson = ''; ui.search = ''; go('regalos'); break;
-    case 'goto-status': ui.fStatus = el.dataset.v; ui.fEvent = ui.cEvent || 'next'; ui.fPerson = ''; go('regalos'); break;
+    case 'pedidos': ui.fStatus = ['pedido']; ui.fEvent = 'all'; ui.fPerson = ''; ui.search = ''; go('regalos'); break;
+    case 'goto-status': ui.fStatus = [el.dataset.v]; ui.fEvent = ui.cEvent || 'next'; ui.fPerson = ''; go('regalos'); break;
     case 'add-letter': addLetterFiles(ui.personId); break;
     case 'open-wish': wishView(db.items.get(id)); break;
     case 'wish-gift': wishToGift(id); break;
@@ -6049,7 +6060,7 @@ async function pushSetup() {
     });
     P.addListener('registrationError', e => diag('Notificaciones: error al registrar ' + JSON.stringify(e)));
     // Al tocar una notificación: abrir donde toque (los avisos llevan data.view y data.id)
-    P.addListener('pushNotificationActionPerformed', a => { const d = a?.notification?.data || {}; if (d.view === 'entrega') { const g = db.items.get(d.id); if (g && !g.deleted) giftForm(viewGift(g)); else { ui.fStatus = 'pedido'; ui.fEvent = 'all'; go('regalos'); } } else if (d.view) go(d.view, d.id || null); else noticeSheet(); });
+    P.addListener('pushNotificationActionPerformed', a => { const d = a?.notification?.data || {}; if (d.view === 'entrega') { const g = db.items.get(d.id); if (g && !g.deleted) giftForm(viewGift(g)); else { ui.fStatus = ['pedido']; ui.fEvent = 'all'; go('regalos'); } } else if (d.view) go(d.view, d.id || null); else noticeSheet(); });
   }
   let st = await P.checkPermissions();
   if (st.receive === 'prompt' || st.receive === 'prompt-with-rationale') st = await P.requestPermissions();
