@@ -331,7 +331,7 @@ const rangeField = (label, min, max, names = ['bmin', 'bmax']) => `<div class="f
 
 // ---------- Estado de la pantalla ----------
 // personId: en la vista 'persona' es la persona; en la vista 'evento', el evento
-const ui = { view: 'personas', personId: null, fStatus: [], fPlace: '', fEvent: 'next', cEvent: '', fPerson: '', search: '', showDiscarded: false };
+const ui = { view: 'personas', personId: null, fStatus: [], fPlace: [], fEvent: [], cEvent: '', fPerson: [], hFin: [], hPerson: [], hYear: [], hTipo: [], hWho: [], search: '', showDiscarded: false };
 
 function go(view, personId = null, push = true) {
   ui.view = view; ui.personId = personId;
@@ -1537,7 +1537,7 @@ function newPasswordForm(fromEmail) {
 
 // 🎁 Novedades: se enseñan una vez al abrir cuando hay algo nuevo desde la última vez (localStorage.newsSeen).
 // Al cambiar la app con algo que se note, añadir una entrada arriba con el número de versión nuevo.
-const WEB_V = 155;
+const WEB_V = 156;
 const NEWS = [
   [150, ['💰 Nuevo: el Bote en los regalos a medias. Si dais dinero por adelantado a alguien para que compre los regalos, en 🤝 Compartido → «＋ Crear un bote» apuntas quién lo guarda y cuánto pone cada uno. En cada regalo, en «Lo pagó», eliges «💰 Del bote» y ese regalo no crea deudas; verás lo gastado y lo que queda. Sigue funcionando como siempre: si lo paga una persona, las demás le debéis vuestra parte.']],
   [147, ['🚚 Varios seguimientos en un mismo pedido: si el envío cambia de empresa (pasa mucho con los de China), toca el ✏️ junto a «Ver seguimiento» y añade el enlace nuevo. «Ver seguimiento» abre siempre el más reciente, y desde el ✏️ puedes abrir o quitar cualquiera de los guardados.']],
@@ -3274,10 +3274,14 @@ async function migrateToEvents() {
 }
 
 function viewRegalos() {
+  // Lo marcado que ya no existe se quita solo
+  ui.fPerson = ui.fPerson.filter(person);
+  ui.fEvent = ui.fEvent.filter(v => ['all', 'none', 'past'].includes(v) || eventOf(v));
   const all = gifts().filter(evFilter);
   const cnt = k => all.filter(g => (g.status || 'idea') === k).length;
   const hasPast = events().some(isPast);
-  const chip = (v, label) => `<button class="chip ${ui.fEvent === v ? 'on' : ''}" data-act="f-event" data-v="${v}">${label}</button>`;
+  const evOn = v => v === 'next' ? !ui.fEvent.length : ui.fEvent.includes(v);
+  const chip = (v, label) => `<button class="chip ${evOn(v) ? 'on' : ''}" aria-pressed="${evOn(v)}" data-act="f-event" data-v="${v}">${label}</button>`;
   return `
   <input class="search" id="search" type="search" placeholder="Buscar regalo…" value="${esc(ui.search)}">
   <div class="chips">
@@ -3287,25 +3291,22 @@ function viewRegalos() {
   </div>
   ${guardFiltro(all)}
   <div class="chips">
-    ${ui.fEvent === 'all' ? chip('all', 'Todos los eventos') : ''}${chip('next', 'Próximos eventos')}
-    ${activeEvents().map(e => chip(e.id, esc(evName(e)))).join('')}
+    ${ui.fEvent.includes('all') ? chip('all', 'Todos los eventos') : ''}${chip('next', 'Próximos eventos')}
+    ${activeEvents().concat(ui.fEvent.map(eventOf).filter(e => e && isPast(e))).map(e => chip(e.id, esc(evName(e)))).join('')}
     ${chip('none', '❔ Sin evento')}
     ${hasPast ? chip('past', '🕰 Anteriores') : ''}
   </div>
   <div class="chips">
-    <button class="chip ${ui.fPerson === '' ? 'on' : ''}" data-act="f-person" data-v="">Todas las personas</button>
-    ${people().map(p => `<button class="chip ${ui.fPerson === p.id ? 'on' : ''}" data-act="f-person" data-v="${p.id}">${esc(p.name)}</button>`).join('')}
+    <button class="chip ${!ui.fPerson.length ? 'on' : ''}" data-act="f-person" data-v="">Todas las personas</button>
+    ${people().map(p => `<button class="chip ${ui.fPerson.includes(p.id) ? 'on' : ''}" aria-pressed="${ui.fPerson.includes(p.id)}" data-act="f-person" data-v="${p.id}">${esc(p.name)}</button>`).join('')}
   </div>
   <div id="giftList"></div>`;
 }
 
 function evFilter(g) {
   const e = eventOf(g.eventId);
-  if (ui.fEvent === 'all') return true;
-  if (ui.fEvent === 'next') return !e || isSoon(e);
-  if (ui.fEvent === 'none') return !e;
-  if (ui.fEvent === 'past') return !!e && isPast(e);
-  return g.eventId === ui.fEvent;
+  if (!ui.fEvent.length) return !e || isSoon(e);   // nada marcado = «Próximos eventos»
+  return ui.fEvent.some(v => v === 'all' || (v === 'none' ? !e : v === 'past' ? !!e && isPast(e) : g.eventId === v));
 }
 
 // Cuántos hay en total con varios estados marcados
@@ -3322,7 +3323,7 @@ function renderGiftList() {
   const list = gifts().filter(g =>
     conEstado(g, ui.fStatus) &&
     evFilter(g) && placeOk(g) &&
-    (!ui.fPerson || isFor(g, ui.fPerson)) &&
+    (!ui.fPerson.length || ui.fPerson.some(p => isFor(g, p))) &&
     (!q || (g.title + ' ' + (g.notes || '') + ' ' + (g.giver || '') + ' ' + (person(g.personId)?.name || '')).toLowerCase().includes(q))
   ).sort((a, b) => (sortByStatus() ? statusIdx(a) - statusIdx(b) : 0) || (person(a.personId)?.name || '~').localeCompare(person(b.personId)?.name || '~', 'es') || a.title.localeCompare(b.title, 'es'));
   // 📦 Viendo los pedidos: primero los que no tienen seguimiento (puede que aún no se hayan enviado), y los de evento más cercano arriba
@@ -3335,7 +3336,7 @@ function renderGiftList() {
       + (con.length ? `<h2 class="ped-h">🚚 Enviados, con seguimiento (${con.length})</h2>${con.map(g => giftRow(g)).join('')}` : '');
     return;
   }
-  box.innerHTML = list.length ? (ui.fStatus.length > 1 ? marcados(list.length) : '') + list.map(g => giftRow(g)).join('')
+  box.innerHTML = list.length ? ([ui.fStatus, ui.fPlace, ui.fEvent, ui.fPerson].some(l => l.length > 1) ? marcados(list.length) : '') + list.map(g => giftRow(g)).join('')
     : `<div class="empty"><b>🎁</b>${gifts().length ? 'Ningún regalo con estos filtros.' : 'Aún no hay regalos. Pulsa + para añadir el primero.'}</div>`;
 }
 
@@ -5806,24 +5807,24 @@ document.addEventListener('click', async e => {
     case 'f-status': ui.fStatus = marcar(ui.fStatus, el.dataset.v); renderFiltros(); break;
     case 'p-status': ui.pStatus = { pid: ui.personId, v: marcar(ui.pStatus?.pid === ui.personId ? ui.pStatus.v : [], el.dataset.v) }; renderFiltros(); break;
     case 'gift-sort': if (sortByStatus()) localStorage.removeItem('giftSort'); else localStorage.giftSort = 'status'; render(); break;
-    case 'f-event': ui.fEvent = el.dataset.v; render(); break;
+    case 'f-event': { const v = el.dataset.v; ui.fEvent = v === 'next' ? [] : v === 'all' ? marcar(ui.fEvent, v) : marcar(ui.fEvent.filter(x => x !== 'all'), v); renderFiltros(); break; }
     case 'c-event': ui.cEvent = el.dataset.v; render(); break;
-    case 'f-person': ui.fPerson = el.dataset.v; render(); break;
-    case 'f-place': ui.fPlace = el.dataset.v; if (ui.fPlace) ui.fStatus = ui.fStatus.filter(k => puedeGuardar(k)); render(); break;
+    case 'f-person': ui.fPerson = marcar(ui.fPerson, el.dataset.v); renderFiltros(); break;
+    case 'f-place': ui.fPlace = marcar(ui.fPlace, el.dataset.v); if (ui.fPlace.length) ui.fStatus = ui.fStatus.filter(k => puedeGuardar(k)); renderFiltros(); break;
     case 'guardar': guardarVentana(db.items.get(id)); break;
     case 'entrega': entregaForm(db.items.get(id)); break;
     case 'faltan': faltanVentana(); break;
-    case 'h-f': ui[el.dataset.k] = el.dataset.v; render(); break;
+    case 'h-f': ui[el.dataset.k] = marcar(ui[el.dataset.k], el.dataset.v); renderFiltros(); break;
     case 'h-manual': histManualForm(); break;
     case 'h-edit': histVer(db.items.get(id)); break;
     case 'h-pdf': histPdfVentana(); break;
     case 'h-import': histImportarBoton(); break;
-    case 'h-persona': ui.hQ = ui.hFin = ui.hYear = ui.hTipo = ui.hWho = ''; ui.hPerson = id; go('historial'); break;
-    case 'h-clear': ui.hQ = ui.hFin = ui.hPerson = ui.hYear = ui.hTipo = ui.hWho = ''; render(); break;
+    case 'h-persona': histLimpiar(); ui.hPerson = [id]; go('historial'); break;
+    case 'h-clear': histLimpiar(); render(); break;
     case 'confirmar': { const e = eventOf(el.dataset.id); if (e) confirmarEvento(e); } break;
     case 'falta-add': closeSheet(); giftForm({}, { personId: el.dataset.person || '', eventId: el.dataset.event }); break;
-    case 'pedidos': ui.fStatus = ['pedido']; ui.fEvent = 'all'; ui.fPerson = ''; ui.search = ''; go('regalos'); break;
-    case 'goto-status': ui.fStatus = [el.dataset.v]; ui.fEvent = ui.cEvent || 'next'; ui.fPerson = ''; go('regalos'); break;
+    case 'pedidos': ui.fStatus = ['pedido']; ui.fEvent = ['all']; ui.fPerson = []; ui.fPlace = []; ui.search = ''; go('regalos'); break;
+    case 'goto-status': ui.fStatus = [el.dataset.v]; ui.fEvent = ui.cEvent ? [ui.cEvent] : []; ui.fPerson = []; ui.fPlace = []; go('regalos'); break;
     case 'add-letter': addLetterFiles(ui.personId); break;
     case 'open-wish': wishView(db.items.get(id)); break;
     case 'wish-gift': wishToGift(id); break;
@@ -6010,7 +6011,7 @@ $('#fab').onclick = () => {
   else if (ui.view === 'evento') giftForm({}, { eventId: ui.personId });
   else if (ui.view === 'listas' || ui.view === 'lista') myWishForm();
   else if (ui.view === 'cuentas') moneyForm({}, null, ui.cEvent || '');
-  else giftForm({}, { personId: ui.fPerson || '', eventId: eventOf(ui.fEvent) ? ui.fEvent : '' });
+  else giftForm({}, { personId: ui.fPerson.length === 1 ? ui.fPerson[0] : '', eventId: ui.fEvent.length === 1 && eventOf(ui.fEvent[0]) ? ui.fEvent[0] : '' });
 };
 
 // Volver a pintar cuando cambian los datos (sin estropear lo que se está escribiendo)
@@ -6060,7 +6061,7 @@ async function pushSetup() {
     });
     P.addListener('registrationError', e => diag('Notificaciones: error al registrar ' + JSON.stringify(e)));
     // Al tocar una notificación: abrir donde toque (los avisos llevan data.view y data.id)
-    P.addListener('pushNotificationActionPerformed', a => { const d = a?.notification?.data || {}; if (d.view === 'entrega') { const g = db.items.get(d.id); if (g && !g.deleted) giftForm(viewGift(g)); else { ui.fStatus = ['pedido']; ui.fEvent = 'all'; go('regalos'); } } else if (d.view) go(d.view, d.id || null); else noticeSheet(); });
+    P.addListener('pushNotificationActionPerformed', a => { const d = a?.notification?.data || {}; if (d.view === 'entrega') { const g = db.items.get(d.id); if (g && !g.deleted) giftForm(viewGift(g)); else { ui.fStatus = ['pedido']; ui.fEvent = ['all']; ui.fPerson = []; ui.fPlace = []; go('regalos'); } } else if (d.view) go(d.view, d.id || null); else noticeSheet(); });
   }
   let st = await P.checkPermissions();
   if (st.receive === 'prompt' || st.receive === 'prompt-with-rationale') st = await P.requestPermissions();
@@ -7166,7 +7167,7 @@ function guardarVentana(g) {
         if (!confirm(usan.length ? `Hay ${usan.length === 1 ? '1 regalo guardado' : usan.length + ' regalos guardados'} en «${n}». Si lo borras, se les quita la marca. ¿Borrarlo?` : `¿Borrar «${n}» de tus sitios?`)) return;
         for (const x of db.list('gsave').filter(x => !x.deleted && x.place === n)) await db.remove(x.id);
         await guardarSitios(l => { const k = l.findIndex(x => x.n === n); if (k >= 0) l.splice(k, 1); });
-        if (ui.fPlace === n) ui.fPlace = ''; toast('Sitio borrado'); reabrir(); }));
+        ui.fPlace = ui.fPlace.filter(x => x !== n); toast('Sitio borrado'); reabrir(); }));
       form.querySelectorAll('[data-sitio]').forEach(b => b.addEventListener('click', async () => { await setGuardado(g.id, b.dataset.sitio); closeSheet(); toast(icoSitio(b.dataset.sitio) + ' Guardado en ' + b.dataset.sitio); }));
       form.querySelector('#guardQuitar')?.addEventListener('click', async () => { await setGuardado(g.id, ''); closeSheet(); toast('Marca quitada'); });
     },
@@ -7178,18 +7179,19 @@ function guardarVentana(g) {
   });
 }
 function placeOk(g) {
-  if (!ui.fPlace) return true;
+  if (!ui.fPlace.length) return true;
   if (!puedeGuardar(g.status)) return false;
-  return ui.fPlace === '__none' ? !guardadoDe(g) : guardadoDe(g) === ui.fPlace;
+  return ui.fPlace.includes(guardadoDe(g) || '__none');
 }
 function guardFiltro(all) {
   const gs = all.filter(g => puedeGuardar(g.status));
-  if (!db.list('gsave').some(x => !x.deleted) && !ui.fPlace) return '';
+  if (!db.list('gsave').some(x => !x.deleted) && !ui.fPlace.length) return '';
   const n = k => gs.filter(g => k === '__none' ? !guardadoDe(g) : guardadoDe(g) === k).length;
-  const sitios = sitiosGuardado().filter(x => n(x) || ui.fPlace === x);
-  const c = (v, l) => `<button class="chip ${ui.fPlace === v ? 'on' : ''}" data-act="f-place" data-v="${esc(v)}">${l}</button>`;
+  const sitios = sitiosGuardado().filter(x => n(x) || ui.fPlace.includes(x));
+  const on = v => v ? ui.fPlace.includes(v) : !ui.fPlace.length;
+  const c = (v, l) => `<button class="chip ${on(v) ? 'on' : ''}" aria-pressed="${on(v)}" data-act="f-place" data-v="${esc(v)}">${l}</button>`;
   return `<div class="chips"><span class="muted small" style="align-self:center">🧳 Dónde está:</span>${c('', 'Da igual')}${sitios.map(x => c(x, `${icoSitio(x)} ${esc(x)} (${n(x)})`)).join('')}${c('__none', `Sin guardar (${n('__none')})`)}</div>
-    ${ui.fPlace === '__none' ? `<p class="muted small" style="margin:-4px 4px 8px">En casa o envueltos que aún no has guardado${ui.fEvent !== 'all' ? ' (de los eventos elegidos abajo)' : ''}.</p>` : ''}`;
+    ${ui.fPlace.join() === '__none' ? `<p class="muted small" style="margin:-4px 4px 8px">En casa o envueltos que aún no has guardado${!ui.fEvent.includes('all') ? ' (de los eventos elegidos abajo)' : ''}.</p>` : ''}`;
 }
 
 // ---------- 📅 Entrega acordada (versión 143) ----------
@@ -7359,15 +7361,17 @@ function histFiltrar(sinFin = false) {
   const q = normText(ui.hQ || '');
   return histTodos().filter(g => {
     const fin = histFin(g);
-    if (!sinFin && (ui.hFin ? fin !== ui.hFin : fin === 'idea')) return false;   // «Todos» = todo menos las ideas sin usar
-    if (ui.hPerson && !histPids(g).includes(ui.hPerson)) return false;
-    if (ui.hYear && histFecha(g).slice(0, 4) !== ui.hYear) return false;
-    if (ui.hTipo && histTipo(histEv(g)) !== ui.hTipo) return false;
-    if (ui.hWho && histQuien(g) !== ui.hWho) return false;
+    if (!sinFin && (ui.hFin.length ? !ui.hFin.includes(fin) : fin === 'idea')) return false;   // «Todos» = todo menos las ideas sin usar
+    if (ui.hPerson.length && !histPids(g).some(p => ui.hPerson.includes(p))) return false;
+    if (ui.hYear.length && !ui.hYear.includes(histFecha(g).slice(0, 4))) return false;
+    if (ui.hTipo.length && !ui.hTipo.includes(histTipo(histEv(g)))) return false;
+    if (ui.hWho.length && !ui.hWho.includes(histQuien(g))) return false;
     if (q && !normText([g.title, g.shop, g.notes, g.quien, ...histPids(g).map(pid => person(pid)?.name)].filter(Boolean).join(' ')).includes(q)) return false;
     return true;
   });
 }
+const H_FILTROS = ['hFin', 'hPerson', 'hYear', 'hTipo', 'hWho'];
+const histLimpiar = () => { ui.hQ = ''; for (const k of H_FILTROS) ui[k] = []; };
 function viewHistorial() {
   const todos = histTodos();
   if (!todos.length) return histBotones() + `<div class="empty"><b>📜</b>Aún no hay nada en el historial.<br>
@@ -7375,9 +7379,15 @@ function viewHistorial() {
   const years = [...new Set(todos.map(g => histFecha(g).slice(0, 4)).filter(Boolean))].sort().reverse();
   const tipos = [...new Set(todos.map(g => histTipo(histEv(g))))].sort((a, b) => a.localeCompare(b, 'es'));
   const pids = [...new Set(todos.flatMap(histPids))].filter(person).sort((a, b) => person(a).name.localeCompare(person(b).name, 'es'));
-  const chip = (k, v, l) => `<button class="chip ${(ui[k] || '') === v ? 'on' : ''}" data-act="h-f" data-k="${k}" data-v="${esc(v)}">${l}</button>`;
-  const sel = (k, l, opts) => `<select data-hsel="${k}" style="width:100%;min-width:0;padding:6px 8px">${[['', l], ...opts].map(([v, t]) => `<option value="${esc(v)}" ${(ui[k] || '') === v ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select>`;
-  const hay = ui.hQ || ui.hFin || ui.hPerson || ui.hYear || ui.hTipo || ui.hWho;
+  const on = (k, v) => v ? ui[k].includes(v) : !ui[k].length;
+  const chip = (k, v, l) => `<button class="chip ${on(k, v) ? 'on' : ''}" aria-pressed="${on(k, v)}" data-act="h-f" data-k="${k}" data-v="${esc(v)}">${l}</button>`;
+  // Desplegables: cada cosa que se elige se suma y sale debajo como botón; elegirla otra vez o tocar su ✕ la quita
+  const puestos = [];
+  const sel = (k, l, opts) => {
+    puestos.push(...opts.filter(([v]) => ui[k].includes(v)).map(([v, t]) => `<button class="chip on" data-act="h-f" data-k="${k}" data-v="${esc(v)}" aria-label="Quitar ${esc(t)}">${esc(t)} ✕</button>`));
+    return `<select data-hsel="${k}" style="width:100%;min-width:0;padding:6px 8px">${[['', l + (ui[k].length ? ` (${ui[k].length})` : '')], ...opts].map(([v, t]) => `<option value="${esc(v)}">${v && ui[k].includes(v) ? '✔ ' : ''}${esc(t)}</option>`).join('')}</select>`;
+  };
+  const hay = ui.hQ || H_FILTROS.some(k => ui[k].length);
   return histBotones() + `<input id="hSearch" type="search" placeholder="🔍 Buscar: masajeador, libro, una tienda…" value="${esc(ui.hQ || '')}" autocomplete="off" style="width:100%;padding:10px 12px;border:1px solid var(--line);border-radius:12px;font-size:1rem;background:#fff;margin-bottom:10px">
     <div class="chips wrap">${HIST_FIN.map(([v, l]) => chip('hFin', v, l)).join('')}</div>
     <div class="hist-sels">
@@ -7386,6 +7396,7 @@ function viewHistorial() {
       ${tipos.length > 1 ? sel('hTipo', '📅 Eventos', tipos.map(t => [t, t])) : ''}
       ${sel('hWho', '🎁 Quién lo regaló', [['yo', 'Lo regalaba yo'], ['encargo', '🧑‍🎄 Encargos u otra persona'], ['medias', '🤝 A medias'], ['otros', '📥 Del historial de otros']])}
     </div>
+    ${puestos.length ? `<div class="chips wrap">${puestos.join('')}</div>` : ''}
     ${hay ? `<div style="margin:2px 4px 8px"><button class="link small" data-act="h-clear">✕ Quitar los filtros</button></div>` : ''}
     <div id="histList"></div>`;
 }
@@ -7412,7 +7423,7 @@ function bindHistorial() {
   renderHistList();
   const s = $('#hSearch');
   s?.addEventListener('input', () => { ui.hQ = s.value; renderHistList(); });
-  document.querySelectorAll('[data-hsel]').forEach(x => x.addEventListener('change', () => { ui[x.dataset.hsel] = x.value; render(); }));
+  document.querySelectorAll('[data-hsel]').forEach(x => x.addEventListener('change', () => { ui[x.dataset.hsel] = marcar(ui[x.dataset.hsel], x.value); render(); }));
 }
 
 // ---------- 📜 Historial: lo que faltaba (3.ª tanda, 18 dic 2026) ----------
@@ -7459,7 +7470,7 @@ function histManualForm(h = {}) {
   openSheet({
     title: h.id ? '✍️ Regalo de otros años' : '✍️ Apuntar un regalo de otros años',
     body: `<p class="muted small" style="margin-top:0">Para que el historial también tenga lo que regalaste antes de usar la app.</p>
-      <label class="field"><span>¿Para quién?</span><select name="pid">${people().map(p => `<option value="${p.id}" ${p.id === (h.personId || ui.hPerson) ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select></label>
+      <label class="field"><span>¿Para quién?</span><select name="pid">${people().map(p => `<option value="${p.id}" ${p.id === (h.personId || ui.hPerson[0]) ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select></label>
       <label class="field"><span>¿Qué le regalaron?</span><input name="t" value="${esc(h.title || '')}" placeholder="Por ejemplo, masajeador de cuello" maxlength="120"></label>
       <div style="display:grid;grid-template-columns:1fr 2fr;gap:8px">
         <label class="field"><span>Año</span><input name="y" type="number" min="1950" max="2100" value="${esc(anio)}" inputmode="numeric"></label>
@@ -7493,22 +7504,23 @@ function histVer(h) {
 
 // 📄 Historial en PDF (con lo que se ve en la pantalla, según los filtros) para mandarlo por WhatsApp
 const miNombre = () => (localStorage.myName || listInfo.mine?.owner_name || '').trim();
+const histNombres = () => ui.hPerson.map(p => person(p)?.name).filter(Boolean).join(', ').replace(/, ([^,]*)$/, ' y $1');
 function histPdfVentana() {
-  const base = ui.hFin ? histFiltrar() : histFiltrar(true);
+  const base = ui.hFin.length ? histFiltrar() : histFiltrar(true);
   if (!base.filter(g => !(g._h && g.de)).length) return toast('No hay nada que enviar con estos filtros.', 3000);
   const hay = f => base.some(g => histFin(g) === f);
   openSheet({
     title: '📄 Historial en PDF', saveLabel: 'Preparar',
-    body: `<p class="muted small" style="margin-top:0">Sale lo que tienes en la pantalla con los filtros puestos${ui.hPerson ? ` (solo ${esc(person(ui.hPerson)?.name || '')})` : ''}. Lo que te pasaron otras personas no se incluye.</p>
+    body: `<p class="muted small" style="margin-top:0">Sale lo que tienes en la pantalla con los filtros puestos${ui.hPerson.length ? ` (solo ${esc(histNombres())})` : ''}. Lo que te pasaron otras personas no se incluye.</p>
       <label class="field"><span>Tu nombre (para que sepan de quién es)</span><input name="yo" value="${esc(miNombre())}" maxlength="40" placeholder="Por ejemplo, Anuska"></label>
       <label class="check"><input type="checkbox" name="pr"> 💶 Con los precios</label>
-      ${!ui.hFin && hay('idea') ? '<label class="check"><input type="checkbox" name="id"> 💡 Con las ideas sin usar</label>' : ''}
-      ${!ui.hFin && (hay('nodado') || hay('guardo')) ? '<label class="check"><input type="checkbox" name="nd"> 🗑 Con los que no se llegaron a dar</label>' : ''}
+      ${!ui.hFin.length && hay('idea') ? '<label class="check"><input type="checkbox" name="id"> 💡 Con las ideas sin usar</label>' : ''}
+      ${!ui.hFin.length && (hay('nodado') || hay('guardo')) ? '<label class="check"><input type="checkbox" name="nd"> 🗑 Con los que no se llegaron a dar</label>' : ''}
       <p class="muted small">Si quien lo recibe usa Mi Regalario, puede meterlo en su historial: en el móvil, compartiendo el PDF con la app; en el PC, con «📥 Importar un historial».</p>`,
     onSave: async fd => {
       const yo = String(fd.get('yo') || '').trim(); if (!yo) throw new Error('Escribe tu nombre.');
       if (!localStorage.myName) localStorage.myName = yo;
-      const gs = base.filter(g => !(g._h && g.de)).filter(g => ui.hFin || ['dado', 'pend'].includes(histFin(g)) || (fd.get('id') && histFin(g) === 'idea') || (fd.get('nd') && ['nodado', 'guardo'].includes(histFin(g))));
+      const gs = base.filter(g => !(g._h && g.de)).filter(g => ui.hFin.length || ['dado', 'pend'].includes(histFin(g)) || (fd.get('id') && histFin(g) === 'idea') || (fd.get('nd') && ['nodado', 'guardo'].includes(histFin(g))));
       if (!gs.length) throw new Error('Con esas casillas no queda nada que enviar.');
       setTimeout(() => histPdfEnviar(gs, yo, !!fd.get('pr')), 50);
     },
@@ -7517,7 +7529,7 @@ function histPdfVentana() {
 const b64Utf8 = s => { const b = new TextEncoder().encode(s); let r = ''; for (let i = 0; i < b.length; i += 8192) r += String.fromCharCode(...b.subarray(i, i + 8192)); return btoa(r); };
 async function histPdf(gs, yo, precios) {
   const JsPDF = await cargarJspdf(), d = new JsPDF({ unit: 'mm', format: 'a4', compress: true });
-  const M = 14, FOTO = 18, FILA = 23, PT = .3528, para = ui.hPerson && person(ui.hPerson)?.name;
+  const M = 14, FOTO = 18, FILA = 23, PT = .3528, para = histNombres();
   const titulo = pdfTxt(`Historial de regalos${para ? ' de ' + para : ''}`), fecha = new Date().toLocaleDateString('es-ES', { day: 'numeric', month: 'long', year: 'numeric' });
   const letra = (pt, color, negrita) => { d.setFont('helvetica', negrita ? 'bold' : 'normal'); d.setFontSize(pt); d.setTextColor(color); };
   const corta = (t, ancho) => { t = pdfTxt(t); if (d.getTextWidth(t) <= ancho) return t; while (t && d.getTextWidth(t + '…') > ancho) t = t.slice(0, -1); return t.trimEnd() + '…'; };
@@ -7639,7 +7651,7 @@ function importarHistorial(d) {
         ya && !ya.deleted ? cambiados++ : nuevos++;
       }
       toast(nuevos || cambiados ? `📥 ${nuevos} regalo${nuevos === 1 ? '' : 's'} añadido${nuevos === 1 ? '' : 's'} a tu historial${cambiados ? ` (${cambiados} ya estaban)` : ''}` : 'No se ha importado nada', 4500);
-      ui.hQ = ui.hFin = ui.hPerson = ui.hYear = ui.hTipo = ui.hWho = ''; setTimeout(() => go('historial'), 100);
+      histLimpiar(); setTimeout(() => go('historial'), 100);
     },
   });
 }
