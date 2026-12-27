@@ -719,8 +719,8 @@ function giftRow(g, showPerson = true, showEvent = true) {
         ${hasShop(g) ? `<button type="button" class="chip shop-chip" data-act="map" data-id="${g.id}" title="Ver en Google Maps"><span class="shop-n">${shopTxt(g)}</span>${(g.shop || '').trim() ? ' ' + mapTag : ''}</button>` : ''}
         ${g.links?.length ? `<span class="chip">🔗 ${g.links.length}</span>` : ''}
         ${shareN(g) > 1 && !showPerson ? `<span class="chip" title="Regalo para varias personas: el precio se reparte">👫 Para ${esc(forNames(g))}</span>` : ''}
-        ${g.fromWish?.gone ? '<span class="chip" title="Ya no está en la lista de deseos de donde lo sacaste">⚠️ ya no está en su lista</span>' : ''}
-        ${g.fromWish && !g.fromWish.gone ? `<span class="chip" title="Está en su lista de deseos${wishHearts(g) ? ' (cuánto lo desea)' : ''}">⭐ De su lista${wishHearts(g) ? ` <span class="hearts">${wishHearts(g)}</span>` : ''}</span>` : ''}
+        ${g.fromWish?.gone && !dadoYa(g) ? '<span class="chip" title="Ya no está en la lista de deseos de donde lo sacaste">⚠️ ya no está en su lista</span>' : ''}
+        ${g.fromWish && (!g.fromWish.gone || dadoYa(g)) ? `<span class="chip" title="${dadoYa(g) ? 'Lo sacaste de' : 'Está en'} su lista de deseos${wishHearts(g) ? ' (cuánto lo desea)' : ''}">⭐ De su lista${wishHearts(g) ? ` <span class="hearts">${wishHearts(g)}</span>` : ''}</span>` : ''}
       </div>
     </div>
   </div>`;
@@ -858,10 +858,12 @@ async function addWishes(personId, list) {
 
 // Igual, para Mis deseos
 async function addMyWishes(list) {
-  const have = new Set(allMyWishes().filter(w => w.url).map(w => normLink(w.url)));
+  const have = new Set(allMyWishes().filter(w => w.url && !isGot(w)).map(w => normLink(w.url)));
   let n = 0;
   for (const it of list) {
     if (it.url) { const k = normLink(it.url); if (have.has(k)) continue; have.add(k); }
+    const ya = gotDup(it.title, it.url ? [it.url] : []);
+    if (ya && !gotAsk(it.title || '', ya)) continue;
     await db.save({ kind: 'mywish', listId: myListId(), url: it.url || '', image: it.image || null, title: it.title || '', price: it.price ?? null, note: it.note || '', previewTried: !it.url || !!it.image });
     n++;
   }
@@ -1537,8 +1539,9 @@ function newPasswordForm(fromEmail) {
 
 // 🎁 Novedades: se enseñan una vez al abrir cuando hay algo nuevo desde la última vez (localStorage.newsSeen).
 // Al cambiar la app con algo que se note, añadir una entrada arriba con el número de versión nuevo.
-const WEB_V = 156;
+const WEB_V = 157;
 const NEWS = [
+  [157, ['🎁 En «Mis deseos», botón «🎁 Ya lo tengo» para lo que ya te han regalado: sale de tu lista, pero te queda guardado al final, con quién te lo regaló y cuándo. Solo lo ves tú, y si vuelves a pedir lo mismo, la app te avisa.', '🔕 Si alguien quita de su lista algo que ya le has regalado, no te llega el aviso.']],
   [150, ['💰 Nuevo: el Bote en los regalos a medias. Si dais dinero por adelantado a alguien para que compre los regalos, en 🤝 Compartido → «＋ Crear un bote» apuntas quién lo guarda y cuánto pone cada uno. En cada regalo, en «Lo pagó», eliges «💰 Del bote» y ese regalo no crea deudas; verás lo gastado y lo que queda. Sigue funcionando como siempre: si lo paga una persona, las demás le debéis vuestra parte.']],
   [147, ['🚚 Varios seguimientos en un mismo pedido: si el envío cambia de empresa (pasa mucho con los de China), toca el ✏️ junto a «Ver seguimiento» y añade el enlace nuevo. «Ver seguimiento» abre siempre el más reciente, y desde el ✏️ puedes abrir o quitar cualquiera de los guardados.']],
   [146, ['📜 Nuevo: el Historial de regalos, con su botón en la barra de abajo. Busca lo que ya has regalado (por ejemplo, «masajeador») y filtra por persona, año, evento, cómo acabó o quién lo regaló.', '🎄 Al día siguiente de cada evento te pregunta qué pasó con tus regalos: entregado, aún no, lo guardo para otra ocasión, es para otra persona o lo devolví. En la ficha de cada persona, lo de eventos pasados queda plegado por años, y aparte las 💡 ideas que no usaste.', '⚠️ Si apuntas algo parecido a lo que ya le regalaste a esa persona, te avisa.', '✍️ Puedes apuntar regalos de años anteriores, y 📄 enviar el historial en PDF por WhatsApp. Si quien lo recibe usa Mi Regalario, puede 📥 meterlo en su propio historial: le pregunta quién es quién y se acuerda para la próxima vez.']],
@@ -1958,10 +1961,53 @@ const isMyWish = w => !w.listId || w.listId === myListId();
 // Pausados (versión 84): paused = true y listId vacío, así el servidor no los manda a quien sigue la lista (pausedList = la lista para volver)
 const allMyWishes = () => db.list('mywish').filter(isMyWish).sort(byNew);
 const myWishes = () => allMyWishes().filter(w => !w.paused);
-const myPaused = () => allMyWishes().filter(w => w.paused);
+const myPaused = () => allMyWishes().filter(w => w.paused && !w.got);
+// 🎁 Ya me lo han regalado (versión 157): got = { q: quién, d: fecha, o: ocasión }. Va también con paused = true, así nadie más lo ve
+// (ni en las apps sin actualizar) y a quien sigue la lista le consta como quitado, sin decirle el motivo.
+const isGot = w => !!(w.paused && w.got);
+const myGot = () => allMyWishes().filter(isGot).sort((a, b) => (b.got.d || '').localeCompare(a.got.d || ''));
+const gotTxt = w => [w.got.q && `de ${w.got.q}`, w.got.o, w.got.d && fmtDate(w.got.d)].filter(Boolean).join(' · ');
+// ¿Ya me regalaron esto? Por el mismo enlace o un nombre muy parecido
+function gotDup(title, links = []) {
+  const ls = links.map(normLink).filter(l => l.includes('/'));
+  return myGot().find(w => wishLinks(w).some(l => ls.includes(normLink(l))) || (title && w.title && (normName(title) === normName(w.title) || pedParecido(title, w.title) >= .7)));
+}
+const gotAsk = (w, d) => confirm(`🎁 Esto ya te lo regalaron${d.got.q ? ` (${d.got.q})` : ''}: «${myWishLabel(d)}»${gotTxt({ got: { ...d.got, q: '' } }) ? '\n' + gotTxt({ got: { ...d.got, q: '' } }) : ''}.\n\n¿Quieres ponerlo${w ? ` («${w}»)` : ''} en tu lista igualmente?`);
+function gotForm(w) {
+  const g = w.got || { d: todayISO() }, ya = isGot(w);
+  openSheet({
+    title: '🎁 Ya me lo han regalado',
+    body: `<div class="row" style="gap:10px;margin-bottom:12px">${w.image ? `<img class="thumb" src="${w.image}" alt="">` : '<div class="thumb">🎁</div>'}<div class="grow"><div class="title" style="white-space:normal">${esc(myWishLabel(w))}</div>${hasPrice(w) ? `<div class="muted small">${priceTxt(w)}</div>` : ''}</div></div>
+      <p class="muted small" style="margin-top:0">${ya ? 'Solo lo ves tú.' : 'Sale de tu lista y los demás dejan de verlo, sin saber por qué. Aquí te queda guardado, solo para ti.'} Puedes dejar en blanco lo que quieras.</p>
+      <label class="field"><span>¿Quién te lo regaló?</span><input name="q" list="gotQ" value="${esc(g.q || '')}" maxlength="60"><datalist id="gotQ">${people().map(p => `<option value="${esc(p.name)}">`).join('')}</datalist></label>
+      <label class="field"><span>¿Por qué ocasión?</span><input name="o" list="gotO" value="${esc(g.o || '')}" placeholder="Navidad, cumpleaños…" maxlength="40"><datalist id="gotO">${OCASIONES.map(o => `<option value="${o[0]}">`).join('')}</datalist></label>
+      <label class="field"><span>¿Cuándo?</span><input name="d" type="date" value="${esc(g.d || '')}"></label>
+      ${ya ? `${linkList(wishLinks(w))}${w.note ? `<p class="small" style="white-space:pre-wrap">💬 ${esc(w.note)}</p>` : ''}
+      <button type="button" class="btn secondary" id="gotBack" style="width:100%;margin-top:10px">↩️ Me equivoqué: devolverlo a mi lista</button>
+      <button type="button" class="btn secondary" id="gotMore" style="width:100%;margin-top:10px">➕ Quiero otro igual (este se queda aquí)</button>
+      <button type="button" class="btn danger" id="gotDel" style="width:100%;margin-top:10px">🗑 Borrarlo del todo</button>` : ''}`,
+    onOpen: f => {
+      const cur = () => db.items.get(w.id) || w;
+      f.querySelector('#gotBack')?.addEventListener('click', async () => { await pauseWish(cur(), false); closeSheet(); });
+      f.querySelector('#gotMore')?.addEventListener('click', async () => {
+        const { id, got, paused, pausedList, created_at, updated_at, ...rest } = cur();
+        await db.save({ ...rest, listId: pausedList || myListId() }); closeSheet(); toastLista('Otro igual, en tu lista para todos');
+      });
+      f.querySelector('#gotDel')?.addEventListener('click', async () => {
+        if (!confirm(`¿Borrar «${myWishLabel(w)}» del todo? No quedará constancia de que ya te lo regalaron.`)) return;
+        await db.remove(w.id); closeSheet(); toast('Borrado');
+      });
+    },
+    onSave: async fd => {
+      const c = db.items.get(w.id) || w, t = k => String(fd.get(k) || '').trim();
+      await db.save({ ...c, got: { q: t('q'), o: t('o'), d: t('d') }, paused: true, pausedList: c.listId || c.pausedList || '', listId: '' });
+      toast(ya ? 'Guardado' : '🎁 Guardado en «Ya me lo han regalado», al final de tu lista', 4000);
+    },
+  });
+}
 async function pauseWish(w, on) {
   if (on) await db.save({ ...w, paused: true, pausedList: w.listId || '', listId: '' });
-  else { const { pausedList, ...rest } = w; await db.save({ ...rest, paused: false, listId: pausedList || myListId() }); }
+  else { const { pausedList, got, ...rest } = w; await db.save({ ...rest, paused: false, listId: pausedList || myListId() }); }
   (on ? toast : toastLista)(on ? '⏸ Pausado: ya no lo ve nadie. Está al final de tu lista.' : '▶ Activado: vuelve a estar en tu lista para todos', 4000);
 }
 const followedLists = () => Object.values(listInfo.lists || {}).sort((a, b) => (a.owner_name || '').localeCompare(b.owner_name || '', 'es'));
@@ -2065,7 +2111,8 @@ function myWishRow(w, actions = '') {
       ${w.title && w.url ? `<div class="muted small" style="${line}">${esc(shortLink(w.url))}${wishLinks(w).length > 1 ? ` <b>+${wishLinks(w).length - 1}</b>` : ''}</div>` : ''}
       ${hasShop(w) ? `<div class="muted small" style="${line}">${shopTxt(w)} ${mapBtn(w)}</div>` : ''}
       ${w.note ? `<div class="muted small" style="${line}">💬 ${esc(w.note)}</div>` : ''}
-    </div>${actions}</div>`;
+      ${isGot(w) && gotTxt(w) ? `<div class="small">🎁 ${esc(gotTxt(w))}</div>` : ''}
+    </div>${actions && isMyWish(w) ? `<div class="wish-acts">${actions}</div>` : actions}</div>`;
 }
 
 function viewListas() {
@@ -2097,7 +2144,8 @@ function viewListas() {
 }
 
 function viewMyList() {
-  const ws = myWishes(), ps = myPaused(), fs = listInfo.followers || [];
+  const ws = myWishes(), ps = myPaused(), gs = myGot(), fs = listInfo.followers || [];
+  const gotBtn = w => `<button class="btn small secondary" data-act="wish-got" data-id="${w.id}" title="Ya me lo han regalado: guardarlo aparte">🎁 Ya lo tengo</button>`;
   return `<div class="card">
     <div class="muted small">Ve apuntando lo que te gustaría que te regalaran, en cualquier momento del año. No cuenta en ningún presupuesto.</div>
     <div class="small" style="margin-top:6px">${fs.length ? '👀 La ven: <b>' + esc(fs.map(f => f.name || '¿?').join(', ')) + '</b>' : '<span class="muted">Todavía no la has compartido con nadie.</span>'}</div>
@@ -2105,10 +2153,13 @@ function viewMyList() {
   </div>
   <button class="btn secondary small" data-act="paste-chat" data-id="__me" style="margin-bottom:8px">📋 Pegar mensajes de WhatsApp</button>
     <button class="btn secondary small" data-act="chat-file" data-id="__me" style="margin-bottom:8px">📂 Abrir chat exportado</button>
-  ${ws.map(w => myWishRow(w, `<button class="btn small secondary" data-act="wish-pause" data-id="${w.id}" title="Pausar: que nadie lo vea por ahora">⏸ Pausar</button>`)).join('') || '<div class="empty">Aún no hay nada.<br>Pulsa <b style="display:inline;font-size:1rem">+</b> para añadir un deseo.</div>'}
+  ${ws.map(w => myWishRow(w, `<button class="btn small secondary" data-act="wish-pause" data-id="${w.id}" title="Pausar: que nadie lo vea por ahora">⏸ Pausar</button>${gotBtn(w)}`)).join('') || '<div class="empty">Aún no hay nada.<br>Pulsa <b style="display:inline;font-size:1rem">+</b> para añadir un deseo.</div>'}
   ${ps.length ? `<h2>⏸ Pausados (${ps.length})</h2>
     <p class="muted small" style="margin:-4px 4px 8px">Nadie más los ve, así que nadie te los regalará. Actívalos cuando te decidas.</p>
-    <div class="paused">${ps.map(w => myWishRow(w, `<button class="btn small" data-act="wish-unpause" data-id="${w.id}">▶ Activar</button>`)).join('')}</div>` : ''}`;
+    <div class="paused">${ps.map(w => myWishRow(w, `<button class="btn small" data-act="wish-unpause" data-id="${w.id}">▶ Activar</button>${gotBtn(w)}`)).join('')}</div>` : ''}
+  ${gs.length ? `<details class="hist" id="gotBox" ${ui.gotOpen ? 'open' : ''}><summary>🎁 Ya me lo han regalado (${gs.length})</summary>
+    <p class="muted small" style="margin:8px 4px">Solo lo ves tú. Toca uno para cambiarlo o volver a pedirlo.</p>
+    ${gs.map(w => myWishRow(w)).join('')}</details>` : ''}`;
 }
 
 function viewOtherList(l) {
@@ -2150,6 +2201,7 @@ ${shopField(w)}
       ${priceField(w, 'Precio aproximado (€)')}
       <label class="field"><span>Notas (talla, color, modelo…)</span><textarea name="note">${esc(w.note || '')}</textarea></label>
       ${w.id ? `<button type="button" class="btn secondary" id="pauseW" style="width:100%;margin-top:10px">${w.paused ? '▶ Activar (que vuelvan a verlo)' : '⏸ Pausar (que nadie lo vea por ahora)'}</button>
+      <button type="button" class="btn secondary" id="gotW" style="width:100%;margin-top:10px">🎁 Ya me lo han regalado</button>
       <button type="button" class="btn danger" id="delW" style="width:100%;margin-top:10px">Quitar de mi lista</button>` : ''}`,
     onOpen: form => {
       const show = bindPhoto(form, st, 800, '⭐');
@@ -2171,6 +2223,7 @@ ${shopField(w)}
       });
       if (!w.id && w.url && !st.photo) fillFromLink(form, st, show, w.url);
       form.querySelector('#pauseW')?.addEventListener('click', async () => { await pauseWish(db.items.get(w.id) || w, !w.paused); closeSheet(); });
+      form.querySelector('#gotW')?.addEventListener('click', () => gotForm(db.items.get(w.id) || w));
       form.querySelector('#delW')?.addEventListener('click', async () => {
         if (!confirm(`¿Quitar «${myWishLabel(w)}» de tu lista? Dejará de verse para todos.
 
@@ -2181,6 +2234,8 @@ Si alguien ya lo tenía apuntado, se le avisará.`)) return;
     onSave: async fd => {
       const title = fd.get('title').trim(), links = fd.getAll('link').map(x => x.trim()).filter(Boolean), url = links[0] || '';
       if (!title && !url) throw new Error('Escribe qué te gustaría (o pega un enlace).');
+      const ya = (!w.id || title !== (w.title || '') || links.join() !== wishLinks(w).join()) && gotDup(title, links);
+      if (ya && !gotAsk('', ya)) return false;
       await db.save({
         ...w, kind: 'mywish', listId: w.paused ? '' : (w.listId || myListId()), title, url, links,
         ...parsePrice(priceInput(fd)), stars: st.stars || 0, note: fd.get('note').trim(), shop: (fd.get('shop') || '').trim(), shopLoc: st.loc || null, image: st.photo,
@@ -2280,13 +2335,29 @@ async function offerUnmark(g) {
   }
 }
 
+// ¿Ya se lo he dado? Entregado, o comprado para un evento que ya pasó (salvo «no se lo di», «aún sin dar» o guardado para otra vez)
+const dadoYa = g => g.final !== 'nodado' && !g.eraPara && (g.status === 'entregado' || (bought(g) && !g.luego && isPast(eventOf(g.eventId))));
+// ¿Este deseo de una lista ajena ya se lo he regalado yo? Entonces que lo quite de su lista es lo normal: sin avisos (versión 157).
+// Por el enlace con el regalo; si lo apunté a mano, por la misma persona y el mismo nombre (y que lo pidiera antes de dárselo).
+function deseoDado(lid, wid, title, creado = '') {   // creado: por si el deseo ya se ha olvidado en este aparato
+  const linked = gifts().filter(g => g.fromWish?.wishId === wid);
+  if (linked.length) return linked.every(dadoYa);
+  const pid = wlinkOf(lid)?.personId, t = normName(title);
+  if (!pid || !t) return false;
+  const same = gifts().filter(g => isFor(g, pid) && normName(g.title) === t);
+  if (!same.every(dadoYa)) return false;
+  const desde = (db.items.get(wid)?.created_at || creado).slice(0, 10), aTiempo = d => !d || desde <= d;
+  return same.some(g => aTiempo(eventOf(g.eventId)?.date || g.dadoEl))
+    || hgifts().some(h => h.personId === pid && !h.de && (h.fin || 'dado') === 'dado' && normName(h.title) === t && aTiempo(h.d));
+}
+
 // Regalo sacado de una lista ajena cuyo deseo ya no está (la dueña lo borró u otra persona lo marcó como cogido).
 // Mismo aviso en los dos casos, para no dar pistas del motivo. Se avisa una vez (fromWish.gone, se sincroniza).
 async function checkGoneWishes() {
   const pulled = JSON.parse(localStorage.pulledLists || '[]'), news = [];
   for (const g0 of gifts()) {
     const fw = g0.fromWish;
-    if (!fw?.listId || !listInfo.lists?.[fw.listId] || !pulled.includes(fw.listId)) continue;
+    if (!fw?.listId || !listInfo.lists?.[fw.listId] || !pulled.includes(fw.listId) || dadoYa(g0)) continue;
     const w = db.items.get(fw.wishId), mk = w && markOf(w.id);
     const gone = !w || !!w.deleted || !!(mk && !mk.mine);
     if (gone === !!fw.gone) continue;
@@ -2992,7 +3063,7 @@ function renderBell() {
 }
 
 // Cambios en las listas de deseos que sigo: se compara con lo último que vio este aparato (localStorage.wishSnap)
-const wishSig = w => ({ t: myWishLabel(w), p: hasPrice(w) ? priceTxt(w) : '', s: +w.stars || 0, n: w.note || '', l: wishLinks(w).join(' '), sh: (w.shop || '') + (w.shopLoc ? ' @' + w.shopLoc.lat + ',' + w.shopLoc.lng + (w.shopLoc.q || '') : ''), i: w.image ? w.image.length + ':' + w.image.slice(-24) : '' });
+const wishSig = w => ({ c: (w.created_at || '').slice(0, 10), t: myWishLabel(w), p: hasPrice(w) ? priceTxt(w) : '', s: +w.stars || 0, n: w.note || '', l: wishLinks(w).join(' '), sh: (w.shop || '') + (w.shopLoc ? ' @' + w.shopLoc.lat + ',' + w.shopLoc.lng + (w.shopLoc.q || '') : ''), i: w.image ? w.image.length + ':' + w.image.slice(-24) : '' });
 async function detectListChanges() {
   const lists = listInfo.lists || {}, pulled = JSON.parse(localStorage.pulledLists || '[]');
   const snap = JSON.parse(localStorage.wishSnap || '{}'), next = {};
@@ -3029,6 +3100,7 @@ async function detectListChanges() {
     for (const [id, o] of Object.entries(old)) if (!cur[id]) {
       const last = lastOf(id, o.t);
       if (last?.ev === 'gone') continue;   // ya se avisó en otro aparato
+      if (deseoDado(lid, id, o.t, o.c)) continue;   // ya se lo regalé
       list.push({ id, ev: 'gone', key: `list:${id}:gone:${last?.at || ''}`, text: `«${o.t}» ya no está`, hl: null });
     }
     if (!list.length) continue;
@@ -4534,7 +4606,7 @@ function giftForm(g = {}, defaults = {}, opts = {}) {
   openSheet({
     title: g.id ? 'Editar regalo' : 'Nuevo regalo',
     body: `
-      ${g.fromWish?.gone ? `<p class="card small" style="margin:0 0 12px">⚠️ Ya no está en la lista de deseos de ${esc(listInfo.lists?.[g.fromWish.listId]?.owner_name || 'esa persona')}: puede que ya no lo quiera o que alguien se haya adelantado. ${bought(g) ? 'Si ya lo has comprado, mira si puedes devolverlo o cambiarlo.' : 'Mejor no lo compres.'}</p>` : ''}
+      ${g.fromWish?.gone && !dadoYa(g) ? `<p class="card small" style="margin:0 0 12px">⚠️ Ya no está en la lista de deseos de ${esc(listInfo.lists?.[g.fromWish.listId]?.owner_name || 'esa persona')}: puede que ya no lo quiera o que alguien se haya adelantado. ${bought(g) ? 'Si ya lo has comprado, mira si puedes devolverlo o cambiarlo.' : 'Mejor no lo compres.'}</p>` : ''}
       ${photoField(st.photo, false, '🎁')}
       <label class="field"><span>¿Qué es?</span><input name="title" value="${esc(g.title)}" placeholder="Ej: Lego Ciudad" required></label>
       <div id="fromWishRow" class="small" style="margin:-4px 0 12px"></div>
@@ -5954,7 +6026,8 @@ document.addEventListener('click', async e => {
     case 'star': { const w = db.items.get(id), n = +el.dataset.n; await db.save({ ...w, stars: (+w.stars || 0) === n ? 0 : n }); break; }
     case 'gone-amigo-del': { const e = db.items.get(id); if (e && confirm(`¿Borrar «${e.name}»?`)) { await removeEvent(e); go('eventos'); toast('Evento borrado'); } break; }
     case 'open-person-wishes': go('persona', id); setTimeout(() => $('#wishes')?.scrollIntoView({ behavior: 'smooth' }), 80); break;
-    case 'edit-mywish': myWishForm(db.items.get(id)); break;
+    case 'edit-mywish': { const w = db.items.get(id); isGot(w) ? gotForm(w) : myWishForm(w); break; }
+    case 'wish-got': gotForm(db.items.get(id)); break;
     case 'view-mywish': otherWishView(db.items.get(id)); break;
     case 'share-list': shareMyList(); break;
     case 'pdf-list': await enviarListaPdf(id); break;
@@ -7655,3 +7728,6 @@ function importarHistorial(d) {
     },
   });
 }
+
+// Recordar si «🎁 Ya me lo han regalado» está abierto al volver a dibujar la lista
+document.addEventListener('toggle', e => { if (e.target.id === 'gotBox') ui.gotOpen = e.target.open; }, true);
