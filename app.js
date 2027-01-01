@@ -81,6 +81,55 @@ function trackRecibido(url, otraCosa) {
     },
   });
 }
+// 🔗 Compartir un enlace de tienda que es de un regalo que ya tengo (versión 158): se elige el regalo y el enlace se suma a los suyos.
+// `foto`: la que venga con lo compartido; solo se usa si el regalo no tiene ninguna.
+function enlaceARegalo(url, pid, foto, volver) {
+  const orden = g => (g.status === 'entregado' || g.final ? 2 : isPast(eventOf(g.eventId)) ? 1 : 0);
+  const todos = gifts().sort((a, b) => orden(a) - orden(b) || String(b.created_at || '').localeCompare(String(a.created_at || '')));
+  let quien = person(pid) && todos.some(g => isFor(g, pid)) ? pid : '';
+  openSheet({
+    title: '🔗 ¿De qué regalo es?', cancelLabel: 'Volver',
+    body: `<p class="muted small" style="margin-top:0;overflow-wrap:anywhere">Enlace de <b>${esc(trackNombre(url))}</b>. Toca el regalo y se añade a los enlaces que ya tenga:</p>
+      <input class="search" type="search" id="egQ" placeholder="🔍 Buscar regalo o persona…" autocomplete="off">
+      <div id="egWho"></div><div id="egL"></div>`,
+    onOpen: form => {
+      const pinta = () => {
+        const q = normText(form.querySelector('#egQ').value);
+        const l = todos.filter(g => (!quien || isFor(g, quien)) && (!q || normText([g.title, forNames(g), evName(eventOf(g.eventId))].join(' ')).includes(q)));
+        form.querySelector('#egWho').innerHTML = quien ? `<div class="chips wrap" style="padding:0 0 10px"><button type="button" class="chip" id="egTodos">Solo los de ${esc(person(quien).name)} · ver todos</button></div>` : '';
+        form.querySelector('#egTodos')?.addEventListener('click', () => { quien = ''; pinta(); });
+        form.querySelector('#egL').innerHTML = l.map(g => `<button type="button" class="card row clickable" data-pick="${g.id}" style="width:100%;text-align:left;border:0">
+          ${g.photo ? `<img class="thumb" src="${g.photo}" alt="">` : '<div class="thumb">🎁</div>'}
+          <div class="grow"><div class="title">${esc(g.title)}</div><div class="muted small">${esc([forNames(g), eventOf(g.eventId) && evName(eventOf(g.eventId))].filter(Boolean).join(' · '))}</div>
+          <div class="muted small">${statusOf(g.status)[2]} ${statusOf(g.status)[1]}${g.links?.length ? ` · 🔗 ${g.links.length}` : ''}</div></div></button>`).join('') || '<p class="muted small">Ningún regalo con ese nombre.</p>';
+      };
+      form.querySelector('#egQ').oninput = pinta; pinta();
+      let guardando = false;
+      form.querySelector('#egL').addEventListener('click', async e => {
+        const b = e.target.closest('[data-pick]'), g = b && db.items.get(b.dataset.pick); if (!g || guardando) return;
+        const ls = (g.links || []).filter(Boolean);
+        if (ls.includes(url)) return toast(`Ese enlace ya estaba en «${g.title}»`, 3500);
+        // Misma página y solo cambia lo de después de «?»: casi siempre es el mismo artículo, pero en alguna tienda no
+        if (ls.some(x => normLink(x) === normLink(url)) && !confirm(`Parece que ese enlace ya está en «${g.title}». ¿Añadirlo de todas formas?`)) return;
+        guardando = true;
+        const photo = g.photo || foto || null;
+        await db.save({ ...g, links: [...ls, url], photo }); closeSheet(); render();
+        toast(`🔗 Enlace añadido a «${g.title}»`, 3500);
+        if (!photo && CAN_READ) fotoDeEnlace(g.id, url);
+      });
+      sheet.querySelector('[data-close]').onclick = volver;
+    },
+  });
+}
+// Foto de la tienda para un regalo que no tiene (solo la foto: el precio no se toca)
+async function fotoDeEnlace(id, url) {
+  try {
+    const pv = await withTimeout(linkPreview(url), 15000), ph = pv?.image && await imageFromUrl(pv.image).catch(() => null);
+    const cur = db.items.get(id);
+    if (!ph || !cur || cur.deleted || cur.photo) return;
+    await db.save({ ...cur, photo: ph, previewTried: true }); render();
+  } catch { }
+}
 function trackForm(g) {
   const l = trackList(g);
   openSheet({
@@ -1539,7 +1588,7 @@ function newPasswordForm(fromEmail) {
 
 // 🎁 Novedades: se enseñan una vez al abrir cuando hay algo nuevo desde la última vez (localStorage.newsSeen).
 // Al cambiar la app con algo que se note, añadir una entrada arriba con el número de versión nuevo.
-const WEB_V = 157;
+const WEB_V = 158;
 const NEWS = [
   [157, ['🎁 En «Mis deseos», botón «🎁 Ya lo tengo» para lo que ya te han regalado: sale de tu lista, pero te queda guardado al final, con quién te lo regaló y cuándo. Solo lo ves tú, y si vuelves a pedir lo mismo, la app te avisa.', '🔕 Si alguien quita de su lista algo que ya le has regalado, no te llega el aviso.']],
   [150, ['💰 Nuevo: el Bote en los regalos a medias. Si dais dinero por adelantado a alguien para que compre los regalos, en 🤝 Compartido → «＋ Crear un bote» apuntas quién lo guarda y cuánto pone cada uno. En cada regalo, en «Lo pagó», eliges «💰 Del bote» y ese regalo no crea deudas; verás lo gastado y lo que queda. Sigue funcionando como siempre: si lo paga una persona, las demás le debéis vuestra parte.']],
@@ -5564,6 +5613,7 @@ async function processShared(sh) {
         ${people().map(p => `<option value="${p.id}">${esc(p.name)}</option>`).join('')}</select></label>
       <div class="btn-row"><button type="button" class="btn" id="asWish">🕵️ Añadir a sus pistas</button></div>
       <div class="btn-row"><button type="button" class="btn secondary" id="asGift">🎁 Crear un regalo con esto</button></div>
+      ${url && gifts().length ? `<div class="btn-row"><button type="button" class="btn secondary" id="asLink">🔗 Es de un regalo que ya tengo</button></div>` : ''}
       <div class="btn-row"><button type="button" class="btn secondary" id="asMine">⭐ A mis deseos (lo quiero yo)</button></div>
       <div class="btn-row"><button type="button" class="btn secondary" id="asLetter">✉️ Guardar como carta</button></div>
       ${url && pedidosParaTrack().length ? `<div class="btn-row"><button type="button" class="btn secondary" id="asTrack">🚚 Es el seguimiento de un pedido</button></div>` : ''}`,
@@ -5586,6 +5636,7 @@ async function processShared(sh) {
         go('lista', 'me');
         myWishForm({ title: (sh.title || (url ? '' : cleanText.split('\n')[0]) || '').slice(0, 90), url, image: images[0] || null, note: url ? cleanText.slice(0, 300) : '' });
       };
+      form.querySelector('#asLink')?.addEventListener('click', () => enlaceARegalo(url, form.personId.value, images[0], otraCosa));
       form.querySelector('#asTrack')?.addEventListener('click', () => trackRecibido(url, otraCosa));
       form.querySelector('#asLetter').onclick = async () => {
         const personId = form.personId.value;
